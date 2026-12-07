@@ -42,6 +42,39 @@ describe("managed agent-server runtime", () => {
     expect(calls.some((call) => call.includes("api") && call.includes("knowledge-worker"))).toBe(true);
   });
 
+  it("force-removes leftover project containers and networks after down", async () => {
+    dir = await mkdtemp(join(tmpdir(), "evals-runtime-"));
+    const runtimesPath = join(dir, "runtimes.json");
+    await writeFile(runtimesPath, JSON.stringify({
+      runtimes: [{
+        id: "run-2",
+        projectName: "run-2",
+        composeFile: join(dir, "docker-compose.yml"),
+        overrideFile: join(dir, "override.yaml"),
+        profile: "full",
+        hostPort: 4200,
+        baseUrl: "http://127.0.0.1:4200",
+        status: "ready",
+        keepVolumes: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }],
+    }), "utf8");
+    const calls: string[][] = [];
+    const runner = async (command: string, args: string[]) => {
+      calls.push([command, ...args]);
+      if (args[0] === "info") return { code: 0, stdout: "info", stderr: "" };
+      if (args[0] === "compose" && args[1] === "version") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "compose" && args.includes("down")) return { code: 0, stdout: "down", stderr: "" };
+      if (args[0] === "ps" && args[1] === "-aq") return { code: 0, stdout: "container-1", stderr: "" };
+      if (args[0] === "network" && args[1] === "ls") return { code: 0, stdout: "network-1", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    await stopManagedRuntime("run-2", { runtimesPath, runner });
+    expect(calls.some((call) => call.includes("rm") && call.includes("container-1"))).toBe(true);
+    expect(calls.some((call) => call.includes("network") && call.includes("network-1"))).toBe(true);
+  });
+
   it("stops a managed runtime and removes volumes by default", async () => {
     dir = await mkdtemp(join(tmpdir(), "evals-runtime-"));
     const runtimesPath = join(dir, "runtimes.json");
