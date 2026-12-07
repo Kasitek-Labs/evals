@@ -143,6 +143,8 @@ checksums.sha256
 - **Run detail** — Summary, Trials, Config, and Artifacts tabs
 - **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files
 
+The topbar theme toggle switches between the white light theme and a dark theme; the choice is stored in `localStorage`.
+
 Single manual tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs. Task selections run as one bundle and can contain one task or many.
 
 Tasks are presented as files in a Harbor-style table with source, turn count, environment, and grader columns. The nine pre-made templates live in `suites/templates/templates.yaml`: direct answer, JSON contract, multi-turn continuity, tool discipline, ground-truth state, file output, approval safety, mock MCP CRUD, and budget limits. Imported `.yaml`, `.yml`, and `.json` task or suite files are written to `suites/imported/` and appear in the same table. Selecting rows and running them does not copy the task.

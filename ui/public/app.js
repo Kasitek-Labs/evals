@@ -22,6 +22,32 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function savedTheme() {
+  try {
+    return localStorage.getItem("evals-theme");
+  } catch {
+    return null;
+  }
+}
+
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const button = $("theme-toggle");
+  if (!button) return;
+  button.textContent = dark ? "Light" : "Dark";
+  button.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+  button.setAttribute("aria-pressed", String(dark));
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(next);
+  try {
+    localStorage.setItem("evals-theme", next);
+  } catch {}
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     headers: { "content-type": "application/json", ...(options.headers || {}) },
@@ -990,6 +1016,8 @@ async function route() {
 }
 
 function bind() {
+  applyTheme(savedTheme() === "dark" ? "dark" : "light");
+  $("theme-toggle").addEventListener("click", toggleTheme);
   $("refresh-runs").addEventListener("click", () => void loadResults());
   $("compare-selected").addEventListener("click", compareSelected);
   $("clear-selection").addEventListener("click", () => {
