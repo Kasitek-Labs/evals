@@ -246,6 +246,20 @@ export function createUiServer(options = {}) {
         const connections = await core.loadConnections(connectionsPath(root));
         return send(response, 200, { connections: connections.map(core.publicConnection) });
       }
+      if (url.pathname === "/api/connections/local" && request.method === "POST") {
+        const input = await body(request);
+        const core = await coreModule();
+        const result = await core.connectAgentServer({
+          baseUrl: String(input.baseUrl ?? "http://127.0.0.1:3100"),
+          apiKey: process.env.EVALS_AGENT_SERVER_API_KEY ?? "dev-key",
+          label: String(input.label ?? "Local agent server"),
+          path: connectionsPath(root),
+        });
+        return send(response, 201, {
+          connection: core.publicConnection(result.connection),
+          agents: result.agents,
+        });
+      }
       if (url.pathname === "/api/connections" && request.method === "POST") {
         const input = await body(request);
         const core = await coreModule();

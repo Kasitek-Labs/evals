@@ -88,7 +88,7 @@ Every task needs a `referenceSolution` so `validate` can prove that the graders 
 The primary UI flow is connection-based, not target-file-based.
 
 1. Open **Agents**.
-2. Enter the agent-server URL and API key, or choose **Sign in with browser**.
+2. Enter the agent-server URL and API key, choose **Sign in with browser**, or use **Connect local** for the default local server.
 3. The harness lists agents for the authenticated tenant.
 4. Apply an agent profile, or select an existing agent.
 5. Open **Launch**, select tasks and the agent, and run.
