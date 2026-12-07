@@ -184,6 +184,7 @@ async function runCommand(parsed: Parsed): Promise<number> {
       suite,
       suitePath,
       target: targetConfig,
+      targetPath,
       targetAdapter: target,
       environmentResolver,
       k,

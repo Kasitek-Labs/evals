@@ -1,10 +1,10 @@
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PUBLIC = join(ROOT, "ui", "public");
@@ -110,9 +110,68 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
+      if (url.pathname.startsWith("/api/results/") && url.pathname.endsWith("/file") && request.method === "GET") {
+        const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length, -"/file".length));
+        const file = url.searchParams.get("path") ?? "";
+        if (basename(bundle) !== bundle || bundle.includes("..")) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+        const bundleDir = join(resultsDir, bundle);
+        const filePath = join(bundleDir, file);
+        if (!inside(bundleDir, filePath) || file.includes("..")) throw Object.assign(new Error("invalid file"), { statusCode: 400 });
+        const content = await readFile(filePath);
+        response.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-disposition": `attachment; filename="${basename(file)}"`,
+        });
+        response.end(content);
+        return;
+      }
       if (url.pathname.startsWith("/api/results/") && request.method === "GET") {
         const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length));
         return send(response, 200, await resultDetailFor(root, bundle));
+      }
+      if (url.pathname.startsWith("/api/results/") && request.method === "DELETE") {
+        const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length));
+        if (basename(bundle) !== bundle || bundle.includes("..")) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+        const dir = join(resultsDir, bundle);
+        if (!inside(resultsDir, dir)) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+        await rm(dir, { recursive: true, force: true });
+        return send(response, 200, { deleted: bundle });
+      }
+      if (url.pathname === "/api/tasks" && request.method === "POST") {
+        const input = await body(request);
+        const slug = String(input.id ?? "").trim().toLowerCase();
+        const title = String(input.title ?? "").trim();
+        const prompt = String(input.prompt ?? "").trim();
+        const expected = String(input.expectedContains ?? "").trim();
+        if (!/^[a-z0-9][a-z0-9._-]{0,80}$/.test(slug)) throw Object.assign(new Error("task id must use letters, digits, dots, dashes or underscores"), { statusCode: 400 });
+        if (!title || !prompt || !expected) throw Object.assign(new Error("title, prompt and expectedContains are required"), { statusCode: 400 });
+        const tasksDir = join(root, "suites", "tasks");
+        await mkdir(tasksDir, { recursive: true });
+        const path = join(tasksDir, `${slug}.yaml`);
+        if (!inside(join(root, "suites"), path)) throw Object.assign(new Error("invalid task path"), { statusCode: 400 });
+        try {
+          await stat(path);
+          throw Object.assign(new Error("a task with that id already exists"), { statusCode: 409 });
+        } catch (error) {
+          if (error.statusCode) throw error;
+        }
+        const suite = {
+          schemaVersion: "1.0",
+          id: `task-${slug}`,
+          title,
+          description: `Single task created from the Evals UI`,
+          suiteKind: "capability",
+          tags: Array.isArray(input.tags) ? input.tags.map(String) : ["single-task"],
+          tasks: [{
+            id: slug,
+            title,
+            turns: [{ content: prompt }],
+            graders: [{ type: "text", op: "contains", value: expected }],
+            referenceSolution: { finalOutput: expected },
+          }],
+        };
+        await writeFile(path, stringifyYaml(suite), "utf8");
+        return send(response, 201, { path: relative(root, path), suite });
       }
       if (url.pathname === "/api/compare" && request.method === "POST") {
         const input = await body(request);
@@ -147,7 +206,7 @@ export function createUiServer(options = {}) {
         const id = randomUUID();
         const out = join(resultsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${id.slice(0, 8)}`);
         const args = [
-          "run", suiteAbs, "--target", targetAbs,
+          "run", relative(root, suiteAbs), "--target", relative(root, targetAbs),
           "--trials", String(Number(input.trials ?? 1)),
           "--concurrency", String(Number(input.concurrency ?? 4)),
           "--out", out,
@@ -237,7 +296,14 @@ async function listResultsFor(root) {
     if (!entry.isDirectory()) continue;
     try {
       const summary = await jsonFile(join(root, "results", entry.name, "summary.json"));
-      out.push({ bundle: entry.name, summary });
+      let source;
+      try {
+        const manifest = await jsonFile(join(root, "results", entry.name, "manifest.json"));
+        source = manifest.source;
+      } catch {
+        // Optional for older bundles.
+      }
+      out.push({ bundle: entry.name, summary, ...(source ? { source } : {}) });
     } catch {
       // Incomplete bundle.
     }
@@ -249,10 +315,17 @@ async function resultDetailFor(root, bundle) {
   if (basename(bundle) !== bundle || bundle.includes("..")) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
   const dir = join(root, "results", bundle);
   if (!inside(join(root, "results"), dir)) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+  const files = [];
+  for (const path of await walk(dir)) {
+    const info = await stat(path);
+    files.push({ path: relative(dir, path).split(sep).join("/"), size: info.size });
+  }
   return {
     manifest: await jsonFile(join(dir, "manifest.json")),
     summary: await jsonFile(join(dir, "summary.json")),
+    suite: await jsonFile(join(dir, "suite.snapshot.json")).catch(() => null),
     trials: (await readFile(join(dir, "trials.jsonl"), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+    files: files.sort((a, b) => a.path.localeCompare(b.path)),
   };
 }
 

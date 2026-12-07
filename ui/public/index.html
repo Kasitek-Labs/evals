@@ -3,101 +3,260 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KasiTek Evals Harness</title>
+  <title>KasiTek Evals</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header>
-    <div>
-      <p class="kicker">KasiTek Labs</p>
-      <h1>Evals Harness</h1>
-      <p class="sub">Local agent evaluations. Suites, targets, trials, graders, and Run Bundles.</p>
-    </div>
+  <header class="topbar">
+    <a class="brand" href="#/runs">KasiTek Evals</a>
+    <nav class="topnav" aria-label="Main">
+      <a href="#/runs" data-nav="runs">Runs</a>
+      <a href="#/launch" data-nav="launch">Launch</a>
+      <a href="#/tasks" data-nav="tasks">Tasks</a>
+      <a href="#/targets" data-nav="targets">Targets</a>
+    </nav>
     <span class="badge">localhost only</span>
   </header>
 
-  <main>
-    <section class="panel" id="run-panel">
-      <div class="panel-head">
-        <h2>Run</h2>
-        <span id="run-status" class="status idle">idle</span>
-      </div>
-      <form id="run-form">
-        <label class="wide">Suite<select id="suite" required></select></label>
-        <label class="wide">Target<select id="target" required></select></label>
-        <label>Trials <input id="trials" type="number" min="1" value="1"></label>
-        <label>Concurrency <input id="concurrency" type="number" min="1" value="4"></label>
-        <label>Tags <input id="tags" placeholder="smoke, regression"></label>
-        <div class="actions">
-          <button type="submit" id="start">Start run</button>
-          <button type="button" id="validate" class="secondary">Validate</button>
-          <button type="button" id="stop" class="secondary" disabled>Stop</button>
+  <main id="app">
+    <section id="view-runs" class="view">
+      <div class="page-head">
+        <div>
+          <p class="kicker">Evaluation runs</p>
+          <h1>Runs</h1>
+          <p class="sub">Every bundle is a reproducible record of a suite, target, trials, and graders.</p>
         </div>
-      </form>
-      <pre id="log" class="log" aria-live="polite">Ready.</pre>
+        <a class="button primary" href="#/launch">New run</a>
+      </div>
+
+      <section id="active-run" class="active-run" hidden>
+        <div class="active-run-head">
+          <div>
+            <p class="kicker">Active run</p>
+            <strong id="active-run-title">Starting…</strong>
+          </div>
+          <div class="actions">
+            <span id="active-run-status" class="pill running">running</span>
+            <button type="button" id="active-run-stop" class="button secondary">Stop</button>
+          </div>
+        </div>
+        <pre id="active-run-log" class="log">Starting…</pre>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Results</h2>
+          <div class="actions">
+            <span id="selection-label" class="meta">0 selected</span>
+            <button type="button" id="compare-selected" class="button secondary" disabled>Compare</button>
+            <button type="button" id="clear-selection" class="button secondary" disabled>Clear</button>
+            <button type="button" id="refresh-runs" class="button secondary">Refresh</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="check-col"></th>
+                <th>Run</th>
+                <th>Status</th>
+                <th>Target</th>
+                <th>Suite</th>
+                <th>Result</th>
+                <th>pass@k</th>
+                <th>Safety</th>
+                <th>p50</th>
+                <th>Started</th>
+                <th class="actions-col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="results"></tbody>
+          </table>
+        </div>
+        <div id="runs-empty" class="empty-state" hidden>
+          <h3>No runs yet</h3>
+          <p>Start with the fixture target or create a single task.</p>
+          <a class="button primary" href="#/launch">Launch a run</a>
+        </div>
+      </section>
     </section>
 
-    <section class="panel" id="results-panel">
-      <div class="panel-head">
-        <h2>Results</h2>
+    <section id="view-run" class="view" hidden>
+      <div class="breadcrumb"><a href="#/runs">Runs</a><span>/</span><span id="run-breadcrumb">Bundle</span></div>
+      <div class="page-head compact">
+        <div>
+          <p class="kicker" id="run-kicker">Run</p>
+          <h1 id="run-title">Run</h1>
+          <p class="sub" id="run-sub"></p>
+        </div>
         <div class="actions">
-          <button type="button" id="refresh" class="secondary">Refresh</button>
-          <button type="button" id="compare-button" class="secondary" disabled>Compare selected</button>
+          <button type="button" id="run-rerun" class="button secondary">Re-run</button>
+          <button type="button" id="run-compare" class="button secondary">Compare</button>
+          <button type="button" id="run-delete" class="button danger">Delete</button>
         </div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Select</th>
-              <th>Started</th>
-              <th>Target</th>
-              <th>Suite</th>
-              <th>Tasks</th>
-              <th>pass@1</th>
-              <th>pass@k</th>
-              <th>pass^k</th>
-              <th>Safety</th>
-              <th>p50</th>
-              <th>Cost/pass</th>
-            </tr>
-          </thead>
-          <tbody id="results"><tr><td colspan="11" class="empty">No results yet.</td></tr></tbody>
-        </table>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-run-tab="summary">Summary</button>
+        <button type="button" class="tab" data-run-tab="trials">Trials</button>
+        <button type="button" class="tab" data-run-tab="config">Config</button>
+        <button type="button" class="tab" data-run-tab="artifacts">Artifacts</button>
       </div>
-    </section>
-
-    <section class="panel" id="compare-panel">
-      <div class="panel-head"><h2>Compare</h2><span id="compare-status" class="meta">Select two or more runs.</span></div>
-      <div id="compare-body" class="empty">No comparison selected.</div>
-    </section>
-
-    <section class="panel" id="inspector-panel">
-      <div class="panel-head">
-        <h2>Transcript &amp; Grader Inspector</h2>
-        <span id="inspector-title" class="meta">Select a result.</span>
-      </div>
-      <div id="inspector-empty" class="empty">Select a run from Results.</div>
-      <div id="inspector-content" hidden>
-        <div class="inspector-summary" id="inspector-summary"></div>
-        <div class="inspector-filters">
-          <button type="button" id="filter-all" class="secondary active">All trials</button>
-          <button type="button" id="filter-failed" class="secondary">Failed only</button>
+      <section class="tab-panel" data-run-panel="summary">
+        <div id="summary-cards" class="metric-grid"></div>
+        <section class="panel">
+          <div class="panel-head"><h2>Tasks</h2></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Task</th><th>Passed</th><th>pass@k</th><th>pass^k</th><th>Hard gates</th><th>p50</th><th>Cost</th></tr></thead>
+              <tbody id="task-summary"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+      <section class="tab-panel" data-run-panel="trials" hidden>
+        <div class="trial-toolbar">
+          <button type="button" id="trial-filter-all" class="button secondary active">All trials</button>
+          <button type="button" id="trial-filter-failed" class="button secondary">Failed only</button>
         </div>
         <div class="inspector-grid">
           <div id="trial-list" class="trial-list"></div>
           <div id="trial-detail" class="trial-detail"><p class="empty">Select a trial.</p></div>
         </div>
+      </section>
+      <section class="tab-panel" data-run-panel="config" hidden>
+        <section class="panel"><div class="panel-head"><h2>Manifest</h2></div><pre id="run-manifest" class="code"></pre></section>
+        <section class="panel"><div class="panel-head"><h2>Suite snapshot</h2></div><pre id="run-suite" class="code"></pre></section>
+      </section>
+      <section class="tab-panel" data-run-panel="artifacts" hidden>
+        <section class="panel">
+          <div class="panel-head"><h2>Bundle files</h2></div>
+          <div class="table-wrap">
+            <table class="data-table"><thead><tr><th>Path</th><th>Size</th><th></th></tr></thead><tbody id="artifact-list"></tbody></table>
+          </div>
+        </section>
+      </section>
+    </section>
+
+    <section id="view-launch" class="view" hidden>
+      <div class="page-head">
+        <div>
+          <p class="kicker">New evaluation</p>
+          <h1>Launch</h1>
+          <p class="sub">Choose a suite or create one task, then run it against a target.</p>
+        </div>
+      </div>
+      <div class="launch-grid">
+        <aside class="launch-intro">
+          <h2>What runs</h2>
+          <p id="launch-intro-copy">A suite is an immutable set of tasks and graders. A single task is a quick ad-hoc check written to <code>suites/tasks/</code>.</p>
+          <div class="launch-steps">
+            <div><span>01</span><p>Pick a source: a suite or one task.</p></div>
+            <div><span>02</span><p>Pick the agent target.</p></div>
+            <div><span>03</span><p>Set trials and concurrency.</p></div>
+            <div><span>04</span><p>Run and inspect the bundle.</p></div>
+          </div>
+        </aside>
+        <form id="launch-form" class="launch-form">
+          <div class="source-tabs" role="tablist">
+            <button type="button" class="source-tab active" data-source="suite">Suite</button>
+            <button type="button" class="source-tab" data-source="single">Single task</button>
+          </div>
+
+          <section id="suite-source">
+            <label class="field">Suite
+              <select id="launch-suite"></select>
+            </label>
+            <p class="field-hint" id="suite-hint">Choose a versioned suite from <code>suites/</code>.</p>
+          </section>
+
+          <section id="single-source" hidden>
+            <div class="form-grid">
+              <label class="field">Task id<input id="task-id" placeholder="refund-window" autocomplete="off"></label>
+              <label class="field">Title<input id="task-title" placeholder="Explains the refund window" autocomplete="off"></label>
+            </div>
+            <label class="field">Prompt<textarea id="task-prompt" rows="3" placeholder="Ask the agent one clear question."></textarea></label>
+            <label class="field">Expected text<input id="task-expected" placeholder="30 days" autocomplete="off"></label>
+            <p class="field-hint">Creates <code>suites/tasks/&lt;id&gt;.yaml</code> with one contains grader. The task is kept for later runs.</p>
+          </section>
+
+          <div class="form-divider"></div>
+
+          <label class="field">Target<select id="launch-target"></select></label>
+          <div class="form-grid three">
+            <label class="field">Trials<input id="launch-trials" type="number" min="1" value="1"></label>
+            <label class="field">Concurrency<input id="launch-concurrency" type="number" min="1" value="4"></label>
+            <label class="field">Tags<input id="launch-tags" placeholder="smoke, regression"></label>
+          </div>
+
+          <div class="actions launch-actions">
+            <button type="submit" class="button primary" id="launch-run">Start run</button>
+            <button type="button" class="button secondary" id="launch-validate">Validate suite</button>
+            <a class="button secondary" href="#/runs">Cancel</a>
+          </div>
+          <pre id="launch-log" class="log" hidden></pre>
+        </form>
       </div>
     </section>
 
-    <section class="panel" id="health-panel">
-      <div class="panel-head"><h2>Health</h2><span class="meta">Check target connectivity.</span></div>
-      <div id="health-buttons" class="actions"></div>
-      <pre id="health-log" class="log">Choose a target.</pre>
+    <section id="view-tasks" class="view" hidden>
+      <div class="page-head">
+        <div>
+          <p class="kicker">Test corpus</p>
+          <h1>Tasks &amp; suites</h1>
+          <p class="sub">Versioned suites and the single tasks created from the UI.</p>
+        </div>
+        <a class="button primary" href="#/launch?mode=single">New task</a>
+      </div>
+      <section class="panel">
+        <div class="panel-head"><h2>Suites</h2></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Title</th><th>Kind</th><th>Tasks</th><th>Tags</th><th>Path</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="tasks-list"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <section id="view-targets" class="view" hidden>
+      <div class="page-head">
+        <div>
+          <p class="kicker">Execution targets</p>
+          <h1>Targets</h1>
+          <p class="sub">Agents, CLIs, and model endpoints that suites can run against.</p>
+        </div>
+      </div>
+      <section class="panel">
+        <div class="panel-head"><h2>Configured targets</h2></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Title</th><th>Adapter</th><th>Config</th><th>Health</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="targets-list"></tbody>
+          </table>
+        </div>
+        <pre id="health-log" class="log">Choose Health on a target.</pre>
+      </section>
+    </section>
+
+    <section id="view-compare" class="view" hidden>
+      <div class="breadcrumb"><a href="#/runs">Runs</a><span>/</span><span>Compare</span></div>
+      <div class="page-head compact">
+        <div>
+          <p class="kicker">Side by side</p>
+          <h1>Compare</h1>
+          <p class="sub" id="compare-sub">Select two or more runs.</p>
+        </div>
+        <a class="button secondary" href="#/runs">Back to runs</a>
+      </div>
+      <section class="panel"><div id="compare-body" class="empty">No comparison selected.</div></section>
+    </section>
+
+    <section id="view-not-found" class="view" hidden>
+      <div class="empty-state"><h3>Not found</h3><p>That view does not exist.</p><a class="button primary" href="#/runs">Back to runs</a></div>
     </section>
   </main>
 
+  <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -54,7 +54,7 @@ async function startRun() {
 describe("Evals UI server", () => {
   it("serves the static cockpit and configuration", async () => {
     const page = await fetch(`${baseUrl}/`);
-    expect(await page.text()).toContain("Evals Harness");
+    expect(await page.text()).toContain("KasiTek Evals");
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
@@ -82,6 +82,25 @@ describe("Evals UI server", () => {
     expect(detail.body.trials).toHaveLength(9);
   });
 
+  it("creates a single task that can be launched", async () => {
+    const id = `ui-task-${Date.now()}`;
+    const created = await json("/api/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id,
+        title: "UI single task",
+        prompt: "Reply with hello.",
+        expectedContains: "hello",
+      }),
+    });
+    expect(created.response.status).toBe(201);
+    expect(created.body.path).toBe(`suites/tasks/${id}.yaml`);
+    const suites = await json("/api/suites");
+    expect(suites.body.suites.some((suite) => suite.path === created.body.path)).toBe(true);
+    await rm(join(process.cwd(), created.body.path), { force: true });
+  });
+
   it("checks health and rejects path traversal", async () => {
     const health = await json("/api/health?target=targets/fixture.yaml");
     expect(health.body.code).toBe(0);
@@ -91,7 +110,7 @@ describe("Evals UI server", () => {
     expect(invalidHealth.response.status).toBe(400);
   });
 
-  it("compares selected bundles", async () => {
+  it("compares selected bundles and deletes a run", async () => {
     const run = await startRun();
     const compared = await json("/api/compare", {
       method: "POST",
@@ -100,5 +119,9 @@ describe("Evals UI server", () => {
     });
     expect(compared.response.status).toBe(200);
     expect(compared.body.data.runs).toHaveLength(2);
+    const deleted = await json(`/api/results/${encodeURIComponent(run.bundle)}`, { method: "DELETE" });
+    expect(deleted.response.status).toBe(200);
+    const results = await json("/api/results");
+    expect(results.body.results.some((result) => result.bundle === run.bundle)).toBe(false);
   });
 });
