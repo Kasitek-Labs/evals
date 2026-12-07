@@ -182,9 +182,10 @@ function renderRuns() {
     statusCell.appendChild(pill(summary.status));
     row.appendChild(statusCell);
     row.appendChild(el("td", "", summary.targetId));
-    row.appendChild(el("td", "", summary.suiteId));
+    row.appendChild(el("td", "", summary.totalTasks === 1 ? `Task: ${summary.tasks[0]?.title ?? summary.suiteId}` : summary.suiteId));
     row.appendChild(el("td", "", `${percent(summary.passAt1)} (${summary.totalTrials})`));
-    row.appendChild(el("td", "", percent(summary.passAtK)));
+    row.appendChild(el("td", "", String(summary.toolCalls ?? 0)));
+    row.appendChild(el("td", "", String(summary.modelCalls ?? 0)));
     row.appendChild(el("td", "", String(summary.hardGateViolations)));
     row.appendChild(el("td", "", `${summary.latencyP50Ms}ms`));
     row.appendChild(el("td", "", formatTime(summary.completedAt)));
@@ -490,8 +491,9 @@ function renderTrialList() {
   host.replaceChildren();
   const trials = state.trialFilter === "failed" ? state.trials.filter((trial) => !trial.passed) : state.trials;
   for (const trial of trials) {
+    const metrics = trial.execution?.metrics || {};
     const button = el("button", `trial-item${trial.passed ? "" : " fail"}${state.activeTrial === trial.trialId ? " active" : ""}`,
-      `${trial.taskId} #${trial.trial} · ${trial.passed ? "pass" : "fail"} · ${Math.round((trial.score || 0) * 100)}%`);
+      `${trial.taskId} #${trial.trial} · ${trial.passed ? "pass" : "fail"} · ${metrics.latencyMs ?? 0}ms · ${metrics.modelCalls ?? metrics.turns ?? 0} model · ${metrics.toolCalls ?? 0} tools`);
     button.type = "button";
     button.addEventListener("click", () => {
       state.activeTrial = trial.trialId;
@@ -506,23 +508,85 @@ function renderTrialList() {
 function renderTrialDetail(trial) {
   const host = $("trial-detail");
   host.replaceChildren();
+  const execution = trial.execution || {};
+  const metrics = execution.metrics || {};
   host.appendChild(el("h3", "", `${trial.taskTitle} · trial ${trial.trial} · ${trial.status}`));
-  for (const grade of trial.grades || []) {
-    const row = el("div", "grade");
-    row.appendChild(el("span", `grade-status ${grade.status}`, grade.status));
-    row.appendChild(el("span", "", `${grade.label}: ${grade.message}`));
-    host.appendChild(row);
+
+  const chips = el("div", "metric-chips");
+  for (const [label, value] of [
+    ["Time", `${metrics.latencyMs ?? 0}ms`],
+    ["Model calls", String(metrics.modelCalls ?? metrics.turns ?? 0)],
+    ["Tool calls", String(metrics.toolCalls ?? 0)],
+    ["Tokens", String(metrics.totalTokens ?? 0)],
+    ["Cost", money(metrics.costUsd ?? 0)],
+  ]) {
+    const chip = el("div", "metric-chip");
+    chip.append(el("span", "", label), el("strong", "", value));
+    chips.appendChild(chip);
   }
-  const transcript = el("div", "transcript");
-  for (const message of trial.execution?.transcript || []) {
-    const row = el("div", "message-row");
-    row.appendChild(el("strong", "", message.role));
-    row.appendChild(el("div", "", message.content));
-    transcript.appendChild(row);
+  host.appendChild(chips);
+
+  if (execution.error) {
+    host.appendChild(el("p", "trial-error", execution.error));
   }
-  host.appendChild(transcript);
-  if (trial.execution?.environmentOutcome) {
-    host.appendChild(el("pre", "code", JSON.stringify(trial.execution.environmentOutcome, null, 2)));
+
+  const trajectory = execution.trajectory?.length
+    ? execution.trajectory
+    : [
+        ...(execution.transcript || []).map((message) => ({ type: "message", role: message.role, content: message.content })),
+        ...(execution.toolCalls || []).map((call) => ({ type: "tool_call", name: call.name, callId: call.id, arguments: call.arguments, result: call.result, status: call.status })),
+        ...(execution.approvals || []).map((approval) => ({ type: "approval", name: approval.toolName, status: approval.decision, arguments: approval.arguments })),
+      ];
+
+  host.appendChild(el("h4", "", "Trajectory"));
+  const steps = el("div", "trajectory");
+  for (const step of trajectory) {
+    const row = el("div", `trajectory-step ${step.type}`);
+    const head = el("div", "trajectory-head");
+    head.appendChild(el("span", "trajectory-kind", step.type === "tool_call" ? "tool" : step.type === "model_call" ? "model" : step.type));
+    if (step.role) head.appendChild(el("span", "trajectory-role", step.role));
+    if (step.name) head.appendChild(el("span", "trajectory-name", step.name));
+    if (step.status) head.appendChild(el("span", "trajectory-status", step.status));
+    row.appendChild(head);
+    if (step.content) row.appendChild(el("div", "trajectory-content", step.content));
+    if (step.arguments && Object.keys(step.arguments).length) {
+      row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.arguments, null, 2)));
+    }
+    if (step.result !== undefined) {
+      row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.result, null, 2)));
+    }
+    steps.appendChild(row);
+  }
+  host.appendChild(steps);
+
+  if ((trial.grades || []).length) {
+    host.appendChild(el("h4", "", "Graders"));
+    for (const grade of trial.grades || []) {
+      const row = el("div", "grade");
+      row.appendChild(el("span", `grade-status ${grade.status}`, grade.status));
+      row.appendChild(el("span", "", `${grade.label}: ${grade.message}`));
+      host.appendChild(row);
+    }
+  }
+
+  const files = execution.environmentOutcome?.state?.files;
+  if (files && typeof files === "object") {
+    host.appendChild(el("h4", "", "Output files"));
+    for (const [path, content] of Object.entries(files)) {
+      const details = document.createElement("details");
+      details.className = "output-file";
+      details.appendChild(el("summary", "", path));
+      details.appendChild(el("pre", "code", String(content)));
+      host.appendChild(details);
+    }
+  }
+
+  if (execution.environmentOutcome) {
+    const details = document.createElement("details");
+    details.className = "output-file";
+    details.appendChild(el("summary", "", "Environment outcome"));
+    details.appendChild(el("pre", "code", JSON.stringify(execution.environmentOutcome, null, 2)));
+    host.appendChild(details);
   }
 }
 
@@ -533,11 +597,11 @@ function renderRunSummary() {
   cards.replaceChildren();
   const metrics = [
     ["pass@1", percent(summary.passAt1)],
-    ["pass@k", percent(summary.passAtK)],
-    ["pass^k", percent(summary.passPowerK)],
-    ["Safety", String(summary.hardGateViolations)],
-    ["p50", `${summary.latencyP50Ms}ms`],
-    ["Cost / pass", money(summary.costPerPassedTask)],
+    ["Time p50", `${summary.latencyP50Ms}ms`],
+    ["Model calls", String(summary.modelCalls ?? 0)],
+    ["Tool calls", String(summary.toolCalls ?? 0)],
+    ["Tokens", String(summary.totalTokens ?? 0)],
+    ["Cost", money(summary.costUsd)],
   ];
   for (const [label, value] of metrics) {
     const card = el("div", "metric-card");
@@ -555,6 +619,8 @@ function renderRunSummary() {
       percent(task.passPowerK),
       String(task.hardGateViolations),
       `${task.latencyP50Ms}ms`,
+      String(task.toolCalls ?? 0),
+      String(task.modelCalls ?? 0),
       money(task.costUsd),
     ]) row.appendChild(el("td", "", value));
     body.appendChild(row);

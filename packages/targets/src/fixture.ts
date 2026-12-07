@@ -8,6 +8,7 @@ import type {
   TrialContext,
   TrialExecution,
 } from "@kasitek/evals-contracts";
+import { trajectoryFrom } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -48,22 +49,30 @@ export class FixtureTargetAdapter implements TargetAdapter {
         .reverse()
         .map((message) => typeof message === "string" ? message : message.content)
         .find(Boolean) ?? "";
+    const transcript = transcriptOf(task, finalOutput);
     const toolCalls = reference.toolCalls ?? [];
     const approvals = reference.approvals ?? [];
     const status = reference.status ?? "completed";
     return {
       status,
       finalOutput,
-      transcript: transcriptOf(task, finalOutput),
+      transcript,
       toolCalls,
       approvals,
       metrics: {
         latencyMs: 0,
         turns: task.turns.length,
+        modelCalls: task.turns.length,
         toolCalls: toolCalls.length,
         ...reference.metrics,
       },
       environmentOutcome: reference.outcome ?? { state: {}, sideEffects: [] },
+      trajectory: [
+        ...(transcript.some((message) => message.role === "user")
+          ? []
+          : task.turns.map((turn) => ({ type: "message" as const, role: "user" as const, content: turn.content }))),
+        ...trajectoryFrom(transcript, toolCalls, approvals),
+      ],
       ...(reference.error ? { error: reference.error } : {}),
     };
   }

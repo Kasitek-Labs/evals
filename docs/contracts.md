@@ -82,7 +82,9 @@ checksums.sha256
 
 `manifest.json` records the target config with credentials redacted, suite identity, harness version, cli args, git revision, and runtime environment.
 
-`summary.json` records per-task and overall `pass@1`, `pass@k`, `pass^k`, mean score, hard-gate violations, p50/p95 latency, tokens, cost, and cost per passed task.
+`summary.json` records per-task and overall `pass@1`, `pass@k`, `pass^k`, mean score, hard-gate violations, p50/p95 latency, model calls, tool calls, tokens, cost, and cost per passed task.
+
+Each trial also records a `metrics` block (`latencyMs`, `modelCalls`, `toolCalls`, tokens, cost), an ordered `trajectory` of messages/model calls/tool calls/approvals, and an `environmentOutcome` whose `state.files` contains files written by file-producing environments.
 
 ## Statistics
 

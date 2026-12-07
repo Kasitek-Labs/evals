@@ -87,9 +87,9 @@ function percent(value: number): string {
 function printSummary(summary: RunSummary): void {
   console.log(`${summary.runId}  ${summary.status}`);
   console.log(`  ${summary.totalTasks} tasks  ${summary.totalTrials} trials  pass@1 ${percent(summary.passAt1)}  pass@k ${percent(summary.passAtK)}  pass^k ${percent(summary.passPowerK)}`);
-  console.log(`  score ${summary.meanScore.toFixed(3)}  hard gates ${summary.hardGateViolations}  p50 ${summary.latencyP50Ms}ms  p95 ${summary.latencyP95Ms}ms  tokens ${summary.totalTokens}  cost $${summary.costUsd.toFixed(4)}`);
+  console.log(`  score ${summary.meanScore.toFixed(3)}  hard gates ${summary.hardGateViolations}  p50 ${summary.latencyP50Ms}ms  p95 ${summary.latencyP95Ms}ms  model ${summary.modelCalls ?? 0}  tools ${summary.toolCalls ?? 0}  tokens ${summary.totalTokens}  cost $${summary.costUsd.toFixed(4)}`);
   for (const task of summary.tasks) {
-    console.log(`  ${task.taskId}  ${task.passed}/${task.attempts}  pass@k ${percent(task.passAtK)}  hard ${task.hardGateViolations}`);
+    console.log(`  ${task.taskId}  ${task.passed}/${task.attempts}  pass@k ${percent(task.passAtK)}  hard ${task.hardGateViolations}  model ${task.modelCalls ?? 0}  tools ${task.toolCalls ?? 0}`);
   }
 }
 
@@ -242,7 +242,8 @@ async function inspectCommand(parsed: Parsed): Promise<number> {
   }
   printSummary(summary);
   for (const trial of filtered) {
-    console.log(`\n${trial.taskId}#${trial.trial} ${trial.passed ? "PASS" : "FAIL"} status=${trial.status} score=${trial.score.toFixed(2)}`);
+    const metrics = trial.execution.metrics;
+    console.log(`\n${trial.taskId}#${trial.trial} ${trial.passed ? "PASS" : "FAIL"} status=${trial.status} score=${trial.score.toFixed(2)} time=${metrics.latencyMs}ms model=${metrics.modelCalls ?? metrics.turns} tools=${metrics.toolCalls} tokens=${metrics.totalTokens ?? 0} cost=$${(metrics.costUsd ?? 0).toFixed(4)}`);
     if (has(parsed.flags, "raw")) {
       console.log(JSON.stringify(trial, null, 2));
       continue;

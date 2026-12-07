@@ -12,6 +12,7 @@ export * from "./kasitek-server.js";
 export * from "./cli-process.js";
 export * from "./model-direct.js";
 export * from "./template.js";
+export * from "./trajectory.js";
 
 export type TargetFactory = (config: TargetConfig) => TargetAdapter;
 
