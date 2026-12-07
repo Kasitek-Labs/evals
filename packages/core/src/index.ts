@@ -5,3 +5,5 @@ export * from "./bundle.js";
 export * from "./path.js";
 export * from "./grader.js";
 export * from "./stats.js";
+export * from "./runner.js";
+export * from "./compare.js";

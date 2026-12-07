@@ -1,0 +1,7 @@
+id: cli-process-example
+title: Local CLI agent
+adapter: cli-process
+command: opencode
+args: ["run", "${prompt}"]
+request:
+  promptMode: arg

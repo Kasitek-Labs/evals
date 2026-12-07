@@ -1,0 +1,13 @@
+id: http-json-example
+title: External HTTP JSON agent
+adapter: http-json
+baseUrl: "${EVALS_HTTP_TARGET_URL}"
+apiKey: "${EVALS_HTTP_TARGET_KEY}"
+request:
+  method: POST
+  path: /run
+response:
+  outputPath: output
+  transcriptPath: transcript
+  toolCallsPath: toolCalls
+  metricsPath: metrics

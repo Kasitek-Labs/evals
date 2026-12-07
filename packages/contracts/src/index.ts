@@ -320,6 +320,7 @@ export interface TrialResult {
   taskId: string;
   taskTitle: string;
   trial: number;
+  trialId: string;
   targetId: string;
   startedAt: string;
   completedAt: string;
