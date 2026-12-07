@@ -15,7 +15,7 @@
     "test": "pnpm -r build && vitest run",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test",
-    "ui": "node ui/server.mjs",
+    "ui": "pnpm build && node ui/server.mjs",
     "clean": "rm -rf packages/*/dist coverage"
   },
   "devDependencies": {
@@ -28,5 +28,8 @@
     "onlyBuiltDependencies": [
       "esbuild"
     ]
+  },
+  "dependencies": {
+    "yaml": "^2.8.1"
   }
 }

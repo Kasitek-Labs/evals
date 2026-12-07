@@ -1,0 +1,291 @@
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFile, readdir, stat } from "node:fs/promises";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parse as parseYaml } from "yaml";
+
+const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const PUBLIC = join(ROOT, "ui", "public");
+const SUITES = join(ROOT, "suites");
+const TARGETS = join(ROOT, "targets");
+const RESULTS = join(ROOT, "results");
+const RUNS = new Map();
+const MAX_BODY = 1_000_000;
+
+function inside(base, candidate) {
+  const root = resolve(base);
+  const path = resolve(candidate);
+  return path === root || path.startsWith(`${root}${sep}`);
+}
+
+async function jsonFile(path) {
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+async function walk(dir) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await walk(path)));
+    else if (entry.isFile()) out.push(path);
+  }
+  return out;
+}
+
+function parseData(text, extension) {
+  return extension === ".json" ? JSON.parse(text) : parseYaml(text);
+}
+
+async function body(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw Object.assign(new Error("body too large"), { statusCode: 413 });
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function send(response, status, value) {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.end(JSON.stringify(value));
+}
+
+function cliPath(root) {
+  return join(root, "packages", "cli", "dist", "cli.js");
+}
+
+function spawnCli(root, args) {
+  return spawn(process.execPath, [cliPath(root), ...args], {
+    cwd: root,
+    env: process.env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+async function runCliJson(root, args) {
+  const child = spawnCli(root, args);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+}
+
+async function serveStatic(request, response) {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const path = url.pathname === "/" ? "/index.html" : url.pathname;
+  const file = join(PUBLIC, path);
+  if (!inside(PUBLIC, file)) {
+    response.writeHead(403);
+    response.end("forbidden");
+    return;
+  }
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) throw new Error("not a file");
+    const content = await readFile(file);
+    const type = extname(file) === ".html" ? "text/html; charset=utf-8" : extname(file) === ".css" ? "text/css; charset=utf-8" : extname(file) === ".js" ? "text/javascript; charset=utf-8" : "application/octet-stream";
+    response.writeHead(200, { "content-type": type });
+    response.end(content);
+  } catch {
+    response.writeHead(404);
+    response.end("not found");
+  }
+}
+
+export function createUiServer(options = {}) {
+  const root = options.root ?? ROOT;
+  const publicDir = join(root, "ui", "public");
+  const resultsDir = join(root, "results");
+  const runs = options.runs ?? RUNS;
+  return http.createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    try {
+      if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
+      if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
+      if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
+      if (url.pathname.startsWith("/api/results/") && request.method === "GET") {
+        const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length));
+        return send(response, 200, await resultDetailFor(root, bundle));
+      }
+      if (url.pathname === "/api/compare" && request.method === "POST") {
+        const input = await body(request);
+        if (!Array.isArray(input.bundles) || input.bundles.length < 2) throw Object.assign(new Error("bundles must contain at least two ids"), { statusCode: 400 });
+        const bundles = input.bundles.map((id) => {
+          if (typeof id !== "string" || basename(id) !== id || id.includes("..")) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+          return join(resultsDir, id);
+        });
+        const result = await runCliJson(root, ["compare", ...bundles, "--format", "json"]);
+        if (result.code !== 0) throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        return send(response, 200, JSON.parse(result.stdout));
+      }
+      if (url.pathname === "/api/validate" && request.method === "POST") {
+        const input = await body(request);
+        const suitePath = String(input.suite ?? "");
+        const suiteAbs = resolve(root, suitePath);
+        if (!inside(join(root, "suites"), suiteAbs)) throw Object.assign(new Error("suite is outside the allowed directory"), { statusCode: 400 });
+        const result = await runCliJson(root, ["validate", suiteAbs, "--json"]);
+        return send(response, 200, { code: result.code, output: result.stdout || result.stderr });
+      }
+      if (url.pathname === "/api/runs" && request.method === "POST") {
+        if ([...runs.values()].some((run) => run.status === "running")) throw Object.assign(new Error("a run is already active"), { statusCode: 409 });
+        const input = await body(request);
+        const suitePath = String(input.suite ?? "");
+        const targetPath = String(input.target ?? "");
+        if (!suitePath || !targetPath) throw Object.assign(new Error("suite and target are required"), { statusCode: 400 });
+        const suiteAbs = resolve(root, suitePath);
+        const targetAbs = resolve(root, targetPath);
+        if (!inside(join(root, "suites"), suiteAbs) || !inside(join(root, "targets"), targetAbs)) {
+          throw Object.assign(new Error("suite or target is outside the allowed directories"), { statusCode: 400 });
+        }
+        const id = randomUUID();
+        const out = join(resultsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${id.slice(0, 8)}`);
+        const args = [
+          "run", suiteAbs, "--target", targetAbs,
+          "--trials", String(Number(input.trials ?? 1)),
+          "--concurrency", String(Number(input.concurrency ?? 4)),
+          "--out", out,
+          "--json",
+        ];
+        for (const tag of Array.isArray(input.tags) ? input.tags : []) args.push("--tag", String(tag));
+        for (const task of Array.isArray(input.tasks) ? input.tasks : []) args.push("--task", String(task));
+        const child = spawnCli(root, args);
+        const run = { id, status: "running", log: "", summary: null, bundle: basename(out), child };
+        runs.set(id, run);
+        const append = (chunk) => {
+          run.log += chunk.toString();
+          if (run.log.length > 200_000) run.log = run.log.slice(-200_000);
+        };
+        child.stdout.on("data", append);
+        child.stderr.on("data", append);
+        child.on("close", async (code) => {
+          run.status = code === 0 ? "completed" : "failed";
+          try {
+            run.summary = await jsonFile(join(out, "summary.json"));
+            run.status = run.summary.status === "cancelled" ? "cancelled" : run.summary.status;
+          } catch {
+            // Keep process status.
+          }
+        });
+        return send(response, 202, { id });
+      }
+      if (url.pathname.startsWith("/api/runs/") && request.method === "GET") {
+        const id = url.pathname.slice("/api/runs/".length);
+        const run = runs.get(id);
+        if (!run) return send(response, 404, { error: "run not found" });
+        return send(response, 200, { id: run.id, status: run.status, log: run.log, summary: run.summary, bundle: run.bundle });
+      }
+      if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/stop") && request.method === "POST") {
+        const id = url.pathname.slice("/api/runs/".length, -"/stop".length);
+        const run = runs.get(id);
+        if (!run) return send(response, 404, { error: "run not found" });
+        run.child.kill("SIGINT");
+        return send(response, 202, { id, status: "stopping" });
+      }
+      if (url.pathname === "/api/health" && request.method === "GET") {
+        const target = url.searchParams.get("target") ?? "";
+        const targetAbs = resolve(root, target);
+        if (!inside(join(root, "targets"), targetAbs)) throw Object.assign(new Error("target is outside the allowed directory"), { statusCode: 400 });
+        const result = await runCliJson(root, ["health", "--target", targetAbs, "--json"]);
+        return send(response, 200, { code: result.code, output: result.stdout || result.stderr });
+      }
+      if (url.pathname.startsWith("/api/")) return send(response, 404, { error: "not found" });
+      return await serveStaticFor(publicDir, request, response);
+    } catch (error) {
+      send(response, error.statusCode ?? 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+}
+
+async function listSuitesFor(root) {
+  const suites = [];
+  for (const path of await walk(join(root, "suites"))) {
+    if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
+    try {
+      const data = parseData(await readFile(path, "utf8"), extname(path));
+      suites.push({ path: relative(root, path), id: data.id, title: data.title, suiteKind: data.suiteKind, taskCount: Array.isArray(data.tasks) ? data.tasks.length : 0, tags: Array.isArray(data.tags) ? data.tags : [] });
+    } catch (error) {
+      suites.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return suites.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+}
+
+async function listTargetsFor(root) {
+  const targets = [];
+  for (const path of await walk(join(root, "targets"))) {
+    if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
+    try {
+      const data = parseData(await readFile(path, "utf8"), extname(path));
+      targets.push({ path: relative(root, path), id: data.id, title: data.title, adapter: data.adapter });
+    } catch (error) {
+      targets.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return targets.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+}
+
+async function listResultsFor(root) {
+  const out = [];
+  for (const entry of await readdir(join(root, "results"), { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue;
+    try {
+      const summary = await jsonFile(join(root, "results", entry.name, "summary.json"));
+      out.push({ bundle: entry.name, summary });
+    } catch {
+      // Incomplete bundle.
+    }
+  }
+  return out.sort((a, b) => String(b.summary.completedAt).localeCompare(String(a.summary.completedAt)));
+}
+
+async function resultDetailFor(root, bundle) {
+  if (basename(bundle) !== bundle || bundle.includes("..")) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+  const dir = join(root, "results", bundle);
+  if (!inside(join(root, "results"), dir)) throw Object.assign(new Error("invalid bundle"), { statusCode: 400 });
+  return {
+    manifest: await jsonFile(join(dir, "manifest.json")),
+    summary: await jsonFile(join(dir, "summary.json")),
+    trials: (await readFile(join(dir, "trials.jsonl"), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+  };
+}
+
+async function serveStaticFor(publicDir, request, response) {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const path = url.pathname === "/" ? "/index.html" : url.pathname;
+  const file = join(publicDir, path);
+  if (!inside(publicDir, file)) {
+    response.writeHead(403);
+    response.end("forbidden");
+    return;
+  }
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) throw new Error("not found");
+    const content = await readFile(file);
+    const type = extname(file) === ".html" ? "text/html; charset=utf-8" : extname(file) === ".css" ? "text/css; charset=utf-8" : extname(file) === ".js" ? "text/javascript; charset=utf-8" : "application/octet-stream";
+    response.writeHead(200, { "content-type": type });
+    response.end(content);
+  } catch {
+    response.writeHead(404);
+    response.end("not found");
+  }
+}
+
+export async function startUiServer({ port = Number(process.env.EVALS_UI_PORT ?? 4320), host = "127.0.0.1", root = ROOT } = {}) {
+  const server = createUiServer({ root });
+  await new Promise((resolve) => server.listen(port, host, resolve));
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = await startUiServer();
+  const address = server.address();
+  console.log(`kasitek-evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : process.env.EVALS_UI_PORT ?? 4320}`);
+}

@@ -313,7 +313,14 @@ async function uiCommand(parsed: Parsed): Promise<number> {
     stdio: "inherit",
     env: { ...process.env, EVALS_UI_PORT: port },
   });
-  return await new Promise((resolve) => child.on("close", (code) => resolve(code ?? 1)));
+  const stop = () => child.kill("SIGINT");
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return await new Promise((resolve) => child.on("close", (code) => {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    resolve(code ?? 1);
+  }));
 }
 
 async function pruneCommand(parsed: Parsed): Promise<number> {
