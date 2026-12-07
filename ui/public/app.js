@@ -1281,6 +1281,27 @@ function bind() {
       status.classList.add("warn");
     }
   });
+  $("connection-local").addEventListener("click", async () => {
+    const status = $("connection-status");
+    status.hidden = false;
+    status.classList.remove("warn");
+    status.textContent = "Connecting to the local agent server…";
+    try {
+      const result = await api("/api/connections/local", {
+        method: "POST",
+        body: {
+          baseUrl: $("connection-url").value.trim(),
+          label: $("connection-label").value.trim(),
+        },
+      });
+      await loadStatic();
+      status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
+      toast(`Connected to ${result.connection.label}.`);
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add("warn");
+    }
+  });
   $("connection-oauth").addEventListener("click", async () => {
     const status = $("connection-status");
     status.hidden = false;
