@@ -1,1 +1,40 @@
-export const packageName = "@kasitek/evals-targets";
+import type { TargetAdapter, TargetConfig } from "@kasitek/evals-contracts";
+import { FixtureTargetAdapter } from "./fixture.js";
+import { HttpJsonTargetAdapter } from "./http-json.js";
+import { KasitekServerTargetAdapter } from "./kasitek-server.js";
+import { CliProcessTargetAdapter } from "./cli-process.js";
+import { ModelDirectTargetAdapter } from "./model-direct.js";
+
+export * from "./config.js";
+export * from "./fixture.js";
+export * from "./http-json.js";
+export * from "./kasitek-server.js";
+export * from "./cli-process.js";
+export * from "./model-direct.js";
+export * from "./template.js";
+
+export type TargetFactory = (config: TargetConfig) => TargetAdapter;
+
+export class TargetRegistry {
+  private readonly factories = new Map<string, TargetFactory>();
+
+  register(kind: string, factory: TargetFactory): this {
+    this.factories.set(kind, factory);
+    return this;
+  }
+
+  create(config: TargetConfig): TargetAdapter {
+    const factory = this.factories.get(config.adapter);
+    if (!factory) throw new Error(`No target adapter registered for ${config.adapter}`);
+    return factory(config);
+  }
+}
+
+export function createTargetRegistry(): TargetRegistry {
+  return new TargetRegistry()
+    .register("fixture", (config) => new FixtureTargetAdapter(config))
+    .register("http-json", (config) => new HttpJsonTargetAdapter(config))
+    .register("kasitek-server", (config) => new KasitekServerTargetAdapter(config))
+    .register("cli-process", (config) => new CliProcessTargetAdapter(config))
+    .register("model-direct", (config) => new ModelDirectTargetAdapter(config));
+}
