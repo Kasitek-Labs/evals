@@ -1,7 +1,8 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { gradeTrial, validateSuite } from "../../packages/core/dist/index.js";
+import { parse as parseYaml } from "yaml";
+import { gradeTrial } from "../../packages/core/dist/index.js";
 import { createUiServer } from "../server.mjs";
 
 let server;
@@ -66,27 +67,17 @@ describe("Evals UI server", () => {
     expect(targets.body.targets.some((target) => target.adapter === "fixture")).toBe(true);
   });
 
-  it("serves task templates that validate", async () => {
-    const payload = await json("/api/task-templates");
-    const templates = payload.body.templates;
-    expect(templates.length).toBeGreaterThanOrEqual(6);
-    for (const template of templates) {
-      expect(template.id).toBeTruthy();
-      expect(template.title).toBeTruthy();
-      expect(template.category).toBeTruthy();
-      expect(template.task.turns.length).toBeGreaterThan(0);
-      expect(() => validateSuite({
-        schemaVersion: "1.0",
-        id: `template-${template.id}`,
-        title: template.title,
-        suiteKind: "capability",
-        tasks: [template.task],
-      })).not.toThrow();
-    }
+  it("lists task templates as selectable task files", async () => {
+    const payload = await json("/api/tasks");
+    const templates = payload.body.tasks.filter((task) => task.source === "template");
+    expect(templates).toHaveLength(9);
+    expect(templates.every((task) => task.turns >= 1 && task.hasReferenceSolution)).toBe(true);
+    expect(templates.some((task) => task.id === "direct-answer" && task.environment === "none" && task.graders.includes("text"))).toBe(true);
+    expect(templates.some((task) => task.id === "mock-mcp-crud" && task.environment === "mock-mcp")).toBe(true);
   });
 
-  it("task templates pass their own graders with the reference solution", async () => {
-    const payload = await json("/api/task-templates");
+  it("template reference solutions pass their own graders", async () => {
+    const suite = parseYaml(await readFile(join(process.cwd(), "suites/templates/templates.yaml"), "utf8"));
     const capabilities = {
       transcript: true,
       toolCalls: true,
@@ -95,10 +86,9 @@ describe("Evals UI server", () => {
       approvals: true,
       cost: true,
     };
-    for (const template of payload.body.templates) {
-      const task = template.task;
+    for (const task of suite.tasks) {
       const reference = task.referenceSolution;
-      expect(reference, template.id).toBeTruthy();
+      expect(reference, task.id).toBeTruthy();
       const finalOutput = reference.finalOutput ??
         [...(reference.transcript ?? [])]
           .reverse()
@@ -128,8 +118,8 @@ describe("Evals UI server", () => {
       const failures = result.results
         .filter((grader) => grader.status !== "passed")
         .map((grader) => `${grader.label}: ${grader.message}`);
-      expect(result.passed, `${template.id}: ${failures.join("; ")}`).toBe(true);
-      expect(result.hardGateViolations, template.id).toBe(0);
+      expect(result.passed, `${task.id}: ${failures.join("; ")}`).toBe(true);
+      expect(result.hardGateViolations, task.id).toBe(0);
     }
   });
 
@@ -155,6 +145,59 @@ describe("Evals UI server", () => {
     expect(detail.body.trials).toHaveLength(9);
   });
 
+  it("imports task and suite files into the task table", async () => {
+    const stamp = Date.now();
+    const singleId = `import-single-${stamp}`;
+    const suiteId = `import-suite-${stamp}`;
+    const single = `id: ${singleId}\ntitle: Imported single\nturns:\n  - content: Say hello.\ngraders:\n  - type: text\n    op: contains\n    value: hello\nreferenceSolution:\n  finalOutput: hello\n`;
+    const suite = {
+      schemaVersion: "1.0",
+      id: suiteId,
+      title: "Imported suite",
+      suiteKind: "capability",
+      tasks: [{
+        id: `${singleId}-suite`,
+        title: "Imported suite task",
+        turns: [{ content: "Say hi." }],
+        graders: [{ type: "text", op: "contains", value: "hi" }],
+        referenceSolution: { finalOutput: "hi" },
+      }],
+    };
+    const imported = await json("/api/tasks/import", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        files: [
+          { name: `single-task-${stamp}.yaml`, content: single },
+          { name: `suite-tasks-${stamp}.json`, content: JSON.stringify(suite) },
+        ],
+      }),
+    });
+    expect(imported.response.status).toBe(201);
+    expect(imported.body.imported).toHaveLength(2);
+    expect(imported.body.imported[0].taskIds).toContain(singleId);
+    expect(imported.body.imported[1].taskIds).toContain(`${singleId}-suite`);
+    try {
+      const tasks = await json("/api/tasks");
+      for (const item of imported.body.imported) {
+        expect(tasks.body.tasks.some((task) => task.suitePath === item.path && task.source === "imported")).toBe(true);
+      }
+    } finally {
+      for (const item of imported.body.imported) {
+        await rm(join(process.cwd(), item.path), { force: true });
+      }
+    }
+  });
+
+  it("rejects invalid task imports", async () => {
+    const invalid = await json("/api/tasks/import", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ files: [{ name: "invalid.yaml", content: "id: broken\n" }] }),
+    });
+    expect(invalid.response.status).toBe(400);
+  });
+
   it("creates a single task that can be launched", async () => {
     const id = `ui-task-${Date.now()}`;
     const created = await json("/api/tasks", {
@@ -175,6 +218,8 @@ describe("Evals UI server", () => {
     expect(created.body.path).toBe(`suites/tasks/${id}.yaml`);
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === created.body.path)).toBe(true);
+    const tasks = await json("/api/tasks");
+    expect(tasks.body.tasks.some((task) => task.suitePath === created.body.path && task.source === "manual")).toBe(true);
     await rm(join(process.cwd(), created.body.path), { force: true });
   });
 

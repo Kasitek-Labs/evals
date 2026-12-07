@@ -76,7 +76,7 @@
         </div>
         <div id="runs-empty" class="empty-state" hidden>
           <h3>No runs yet</h3>
-          <p>Start with the fixture target or create a single task.</p>
+          <p>Start with the fixture target or select a task file.</p>
           <a class="button primary" href="#/launch">Launch a run</a>
         </div>
       </section>
@@ -143,15 +143,15 @@
         <div>
           <p class="kicker">New evaluation</p>
           <h1>Launch</h1>
-          <p class="sub">Choose a suite, select tasks, or write a new task, then run it against a target.</p>
+          <p class="sub">Pick one or many task files, run a whole suite, or write a new task.</p>
         </div>
       </div>
       <div class="launch-grid">
         <aside class="launch-intro">
           <h2>What runs</h2>
-          <p id="launch-intro-copy">A suite is an immutable set of tasks and graders. A task selection runs one or many tasks. A new task is written to <code>suites/tasks/</code>.</p>
+          <p id="launch-intro-copy">Tasks are files. Select pre-made, imported, or suite tasks from the table; the selection runs as one bundle.</p>
           <div class="launch-steps">
-            <div><span>01</span><p>Pick a suite, select tasks, or write a new task.</p></div>
+            <div><span>01</span><p>Select one or many task files, or choose a suite.</p></div>
             <div><span>02</span><p>Pick the agent target.</p></div>
             <div><span>03</span><p>Set trials and concurrency.</p></div>
             <div><span>04</span><p>Run and inspect the bundle.</p></div>
@@ -159,46 +159,48 @@
         </aside>
         <form id="launch-form" class="launch-form">
           <div class="source-tabs" role="tablist">
-            <button type="button" class="source-tab active" data-source="suite">Suite</button>
-            <button type="button" class="source-tab" data-source="tasks">Tasks</button>
-            <button type="button" class="source-tab" data-source="new">New task</button>
+            <button type="button" class="source-tab active" data-source="tasks">Tasks</button>
+            <button type="button" class="source-tab" data-source="suite">Suite</button>
+            <button type="button" class="source-tab" data-source="new">Manual task</button>
           </div>
 
-          <section id="suite-source">
+          <section id="suite-source" hidden>
             <label class="field">Suite
               <select id="launch-suite"></select>
             </label>
             <p class="field-hint" id="suite-hint">Choose a versioned suite from <code>suites/</code>.</p>
           </section>
 
-          <section id="tasks-source" hidden>
-            <div class="task-picker-toolbar">
-              <input id="task-search" placeholder="Search tasks" autocomplete="off" />
+          <section id="tasks-source">
+            <div class="task-file-toolbar">
+              <input id="task-search" placeholder="Filter tasks by name, suite, or tag" autocomplete="off" />
               <button type="button" id="task-select-all" class="button secondary">Select all</button>
               <button type="button" id="task-clear" class="button secondary">Clear</button>
+              <button type="button" id="task-import" class="button secondary">Import task files</button>
+              <input id="task-file-input" type="file" accept=".yaml,.yml,.json" multiple hidden />
             </div>
-            <div id="task-picker" class="task-picker-list"></div>
+            <div class="table-wrap task-table-wrap">
+              <table class="data-table task-table">
+                <thead>
+                  <tr>
+                    <th class="task-check"></th>
+                    <th>Task</th>
+                    <th>Source</th>
+                    <th class="num">Turns</th>
+                    <th>Environment</th>
+                    <th>Graders</th>
+                  </tr>
+                </thead>
+                <tbody id="task-picker"></tbody>
+              </table>
+            </div>
             <p id="task-selection-count" class="field-hint">No tasks selected.</p>
+            <p id="task-import-status" class="field-hint" hidden></p>
           </section>
 
           <section id="new-source" hidden>
-            <div id="task-template-picker">
-              <div class="template-picker-head">
-                <div>
-                  <h2 class="template-picker-title">Pre-made tasks</h2>
-                  <p class="field-hint">Start with a tested task, then adjust the prompt, graders, or limits. Use Blank task to author from scratch.</p>
-                </div>
-                <button type="button" id="task-blank" class="button secondary">Blank task</button>
-              </div>
-              <div id="task-templates" class="template-grid"></div>
-            </div>
-
-            <div id="task-editor" hidden>
-              <div class="selected-template-bar">
-                <span id="selected-template-label">Blank task</span>
-                <button type="button" id="task-change-template" class="link-button">Change template</button>
-              </div>
-              <div class="editor-tabs" role="tablist">
+            <p class="field-hint manual-hint">Manual fallback. Prefer the Tasks table to run pre-made or imported task files.</p>
+            <div class="editor-tabs" role="tablist">
               <button type="button" class="editor-tab active" data-task-editor="form">Form</button>
               <button type="button" class="editor-tab" data-task-editor="json">JSON</button>
             </div>
@@ -250,12 +252,11 @@
               <p class="field-hint">The task is written to <code>suites/tasks/&lt;id&gt;.yaml</code> and kept for later runs. The JSON tab exposes the full TaskSpec.</p>
             </div>
 
-              <div id="task-json-panel" hidden>
-                <label class="field">Task JSON<textarea id="task-json" rows="18" spellcheck="false"></textarea></label>
-                <div class="actions">
-                  <button type="button" id="task-json-sync" class="button secondary">Reset from form</button>
-                  <span class="meta">When this tab is active, Submit uses this JSON.</span>
-                </div>
+            <div id="task-json-panel" hidden>
+              <label class="field">Task JSON<textarea id="task-json" rows="18" spellcheck="false"></textarea></label>
+              <div class="actions">
+                <button type="button" id="task-json-sync" class="button secondary">Reset from form</button>
+                <span class="meta">When this tab is active, Submit uses this JSON.</span>
               </div>
             </div>
           </section>
@@ -284,9 +285,9 @@
         <div>
           <p class="kicker">Test corpus</p>
           <h1>Tasks &amp; suites</h1>
-          <p class="sub">Versioned suites and the single tasks created from the UI.</p>
+          <p class="sub">Versioned suites, pre-made task templates, and imported task files.</p>
         </div>
-        <a class="button primary" href="#/launch?mode=single">New task</a>
+        <a class="button primary" href="#/launch?mode=new">Manual task</a>
       </div>
       <section class="panel">
         <div class="panel-head"><h2>Suites</h2></div>

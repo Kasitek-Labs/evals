@@ -8,7 +8,6 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PUBLIC = join(ROOT, "ui", "public");
-const TASK_TEMPLATES = join(ROOT, "ui", "task-templates.json");
 const SUITES = join(ROOT, "suites");
 const TARGETS = join(ROOT, "targets");
 const RESULTS = join(ROOT, "results");
@@ -37,6 +36,30 @@ async function walk(dir) {
 
 function parseData(text, extension) {
   return extension === ".json" ? JSON.parse(text) : parseYaml(text);
+}
+
+async function validateSuiteForUi(suite) {
+  try {
+    const module = await import(new URL("../packages/core/dist/index.js", import.meta.url).href);
+    module.validateSuite(suite);
+  } catch (error) {
+    if (error?.issues) {
+      throw Object.assign(new Error(`Task validation failed: ${error.issues.map((issue) => `${issue.path} ${issue.message}`).join("; ")}`), { statusCode: 400 });
+    }
+    if (String(error?.message ?? "").includes("Cannot find")) return;
+    throw Object.assign(new Error(`Task validation failed: ${error instanceof Error ? error.message : String(error)}`), { statusCode: 400 });
+  }
+}
+
+function importSlug(name) {
+  const raw = basename(String(name ?? "task"), extname(String(name ?? "")));
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/[^a-z0-9]+$/, "")
+    .slice(0, 80);
+  return slug || "task";
 }
 
 async function body(request) {
@@ -109,9 +132,6 @@ export function createUiServer(options = {}) {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
-      if (url.pathname === "/api/task-templates" && request.method === "GET") {
-        return send(response, 200, { templates: await jsonFile(TASK_TEMPLATES) });
-      }
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
@@ -165,19 +185,7 @@ export function createUiServer(options = {}) {
           tags: Array.isArray(input.tags) ? input.tags.map(String) : (Array.isArray(rawTask.tags) ? rawTask.tags : ["single-task"]),
           tasks: [{ ...rawTask, id: slug }],
         };
-        try {
-          const module = await import(new URL("../packages/core/dist/index.js", import.meta.url).href);
-          module.validateSuite(suite);
-        } catch (error) {
-          if (error?.issues) {
-            throw Object.assign(new Error(`Task validation failed: ${error.issues.map((issue) => `${issue.path} ${issue.message}`).join("; ")}`), { statusCode: 400 });
-          }
-          if (String(error?.message ?? "").includes("Cannot find")) {
-            // The server is being run without a build; the CLI will validate on run.
-          } else {
-            throw Object.assign(new Error(`Task validation failed: ${error instanceof Error ? error.message : String(error)}`), { statusCode: 400 });
-          }
-        }
+        await validateSuiteForUi(suite);
         const tasksDir = join(root, "suites", "tasks");
         await mkdir(tasksDir, { recursive: true });
         const path = join(tasksDir, `${slug}.yaml`);
@@ -190,6 +198,75 @@ export function createUiServer(options = {}) {
         }
         await writeFile(path, stringifyYaml(suite), "utf8");
         return send(response, 201, { path: relative(root, path), suite });
+      }
+      if (url.pathname === "/api/tasks/import" && request.method === "POST") {
+        const input = await body(request);
+        const files = Array.isArray(input.files) ? input.files : [];
+        if (files.length === 0) throw Object.assign(new Error("choose at least one task file"), { statusCode: 400 });
+        if (files.length > 20) throw Object.assign(new Error("import at most 20 files at a time"), { statusCode: 400 });
+        const prepared = [];
+        for (const file of files) {
+          const name = String(file?.name ?? "");
+          const extension = extname(name).toLowerCase();
+          if (![".yaml", ".yml", ".json"].includes(extension)) {
+            throw Object.assign(new Error(`${name || "file"} must be .yaml, .yml, or .json`), { statusCode: 400 });
+          }
+          const content = String(file?.content ?? "");
+          if (!content.trim()) throw Object.assign(new Error(`${name} is empty`), { statusCode: 400 });
+          let data;
+          try {
+            data = parseData(content, extension);
+          } catch (error) {
+            throw Object.assign(new Error(`could not parse ${name}: ${error instanceof Error ? error.message : String(error)}`), { statusCode: 400 });
+          }
+          if (!data || typeof data !== "object" || Array.isArray(data)) {
+            throw Object.assign(new Error(`${name} must contain a task or suite object`), { statusCode: 400 });
+          }
+          const slug = importSlug(name);
+          let suite;
+          if (Array.isArray(data.tasks)) {
+            suite = data;
+          } else if (data.id && data.title && Array.isArray(data.turns) && Array.isArray(data.graders)) {
+            suite = {
+              schemaVersion: "1.0",
+              id: `import-${slug}`,
+              title: String(data.title),
+              description: String(data.description ?? `Imported from ${name}`),
+              suiteKind: "capability",
+              tags: [...new Set(["imported", ...(Array.isArray(data.tags) ? data.tags : [])])],
+              tasks: [data],
+            };
+          } else {
+            throw Object.assign(new Error(`${name} is not a task or suite definition`), { statusCode: 400 });
+          }
+          await validateSuiteForUi(suite);
+          prepared.push({ name, suite });
+        }
+        const importedDir = join(root, "suites", "imported");
+        await mkdir(importedDir, { recursive: true });
+        const imported = [];
+        for (const item of prepared) {
+          const base = importSlug(item.name);
+          let path = join(importedDir, `${base}.yaml`);
+          let index = 2;
+          while (true) {
+            try {
+              await stat(path);
+              path = join(importedDir, `${base}-${index}.yaml`);
+              index += 1;
+            } catch {
+              break;
+            }
+          }
+          if (!inside(join(root, "suites"), path)) throw Object.assign(new Error("invalid task path"), { statusCode: 400 });
+          await writeFile(path, stringifyYaml(item.suite), "utf8");
+          imported.push({
+            path: relative(root, path),
+            suiteId: item.suite.id,
+            taskIds: item.suite.tasks.map((task) => task.id),
+          });
+        }
+        return send(response, 201, { imported });
       }
       if (url.pathname === "/api/compare" && request.method === "POST") {
         const input = await body(request);
@@ -240,7 +317,7 @@ export function createUiServer(options = {}) {
           await writeFile(combinedPath, JSON.stringify({
             schemaVersion: "1.0",
             id: "selected-tasks",
-            title: `Selected tasks (${selected.length})`,
+            title: selected.length === 1 ? String(selected[0].title ?? selected[0].id) : `Selected tasks (${selected.length})`,
             description: "Tasks selected in the Evals UI",
             suiteKind: "capability",
             tags: ["selected"],
@@ -336,13 +413,29 @@ async function listTasksFor(root) {
     if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
     try {
       const data = parseData(await readFile(path, "utf8"), extname(path));
+      const suiteTags = Array.isArray(data.tags) ? data.tags : [];
+      const suitePath = relative(root, path);
+      const source = suitePath.startsWith("suites/imported/") || suiteTags.includes("imported")
+        ? "imported"
+        : suitePath.startsWith("suites/tasks/")
+          ? "manual"
+          : suiteTags.includes("templates")
+            ? "template"
+            : "suite";
       for (const task of Array.isArray(data.tasks) ? data.tasks : []) {
         tasks.push({
-          suitePath: relative(root, path),
+          suitePath,
           suiteId: data.id,
           suiteTitle: data.title,
+          suiteKind: data.suiteKind,
+          source,
           id: task.id,
           title: task.title,
+          description: task.description ?? "",
+          turns: Array.isArray(task.turns) ? task.turns.length : 0,
+          environment: task.environment?.kind ?? "none",
+          graders: [...new Set((Array.isArray(task.graders) ? task.graders : []).map((grader) => grader.type))],
+          scoring: task.scoring?.mode ?? "all",
           tags: Array.isArray(task.tags) ? task.tags : [],
           polarity: task.polarity ?? "positive",
           hasReferenceSolution: Boolean(task.referenceSolution),
@@ -352,7 +445,11 @@ async function listTasksFor(root) {
       // Ignore malformed suites in the picker; they remain visible in Tasks.
     }
   }
-  return tasks.sort((a, b) => `${a.suiteTitle}:${a.title}`.localeCompare(`${b.suiteTitle}:${b.title}`));
+  const rank = { template: 0, imported: 1, manual: 2, suite: 3 };
+  return tasks.sort((a, b) =>
+    rank[a.source] - rank[b.source] ||
+    `${a.suiteTitle}:${a.title}`.localeCompare(`${b.suiteTitle}:${b.title}`),
+  );
 }
 
 async function listTargetsFor(root) {
