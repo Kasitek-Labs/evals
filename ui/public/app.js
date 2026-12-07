@@ -396,13 +396,13 @@ function renderTaskTemplates() {
   for (const template of state.taskTemplates) {
     const card = el("button", "template-card");
     card.type = "button";
-    const top = el("div", "template-card-top");
+    const top = el("span", "template-card-top");
     top.appendChild(el("span", "template-category", template.category || "Task"));
     if (template.task.polarity === "negative") top.appendChild(el("span", "pill negative", "negative"));
     card.appendChild(top);
-    card.appendChild(el("h3", "", template.title));
-    card.appendChild(el("p", "", template.description));
-    const meta = el("div", "template-meta");
+    card.appendChild(el("span", "template-card-title", template.title));
+    card.appendChild(el("span", "template-card-description", template.description));
+    const meta = el("span", "template-meta");
     const turns = template.task.turns?.length ?? 0;
     meta.appendChild(el("span", "", `${turns} turn${turns === 1 ? "" : "s"}`));
     const environment = template.task.environment?.kind;
