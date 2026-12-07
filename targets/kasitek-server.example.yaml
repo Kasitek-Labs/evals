@@ -1,0 +1,6 @@
+id: kasitek-server-example
+title: KasiTek Agent Server
+adapter: kasitek-server
+baseUrl: "${AGENTS_BASE_URL}"
+apiKey: "${AGENTS_API_KEY}"
+agentId: "${AGENTS_AGENT_ID}"

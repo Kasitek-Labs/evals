@@ -7,3 +7,5 @@ coverage/
 .audit/
 *.tsbuildinfo
 .DS_Store
+results/*
+!results/README.md

@@ -1,0 +1,264 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  EnvironmentHandle,
+  TargetConfig,
+  TaskSpec,
+  TrialContext,
+} from "@kasitek/evals-contracts";
+import {
+  CliProcessTargetAdapter,
+  FixtureTargetAdapter,
+  HttpJsonTargetAdapter,
+  KasitekServerTargetAdapter,
+  ModelDirectTargetAdapter,
+  parseTargetText,
+  redactTargetConfig,
+} from "../src/index.js";
+
+const servers: Array<ReturnType<typeof createServer>> = [];
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+});
+
+async function listen(handler: (request: IncomingMessage, response: ServerResponse, body: string) => void): Promise<{ baseUrl: string }> {
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    handler(request, response, Buffer.concat(chunks).toString("utf8"));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  return { baseUrl: `http://127.0.0.1:${port}` };
+}
+
+function json(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(body));
+}
+
+function task(): TaskSpec {
+  return {
+    id: "hello",
+    title: "Hello",
+    turns: [{ content: "say hello" }],
+    graders: [{ type: "text", op: "contains", value: "hello" }],
+    referenceSolution: {
+      finalOutput: "hello from fixture",
+      toolCalls: [{ id: "c1", name: "echo", arguments: { value: "hello" }, status: "ok" }],
+      metrics: { totalTokens: 12 },
+    },
+  };
+}
+
+async function environment(overrides: Partial<EnvironmentHandle> = {}): Promise<EnvironmentHandle> {
+  return {
+    id: "env",
+    provider: "none",
+    env: {},
+    async snapshot() { return { state: {}, sideEffects: [] }; },
+    async teardown() {},
+    ...overrides,
+  };
+}
+
+async function context(config: TargetConfig): Promise<TrialContext> {
+  return {
+    runId: "run",
+    suite: { schemaVersion: "1.0", id: "suite", title: "Suite", suiteKind: "regression", tasks: [task()] },
+    task: task(),
+    trial: 1,
+    environment: await environment(),
+    target: config,
+    signal: new AbortController().signal,
+  };
+}
+
+const base = (adapter: TargetConfig["adapter"], overrides: Partial<TargetConfig> = {}): TargetConfig => ({
+  id: "target",
+  title: "Target",
+  adapter,
+  ...overrides,
+});
+
+describe("target adapters", () => {
+  it("interpolates target config environment variables", () => {
+    const config = parseTargetText(
+      `id: local
+title: Local
+adapter: http-json
+baseUrl: "\${BASE_URL}"
+apiKey: "\${API_KEY}"
+`,
+      "yaml",
+      { BASE_URL: "http://127.0.0.1:9999", API_KEY: "secret" } as NodeJS.ProcessEnv,
+    );
+    expect(config.baseUrl).toBe("http://127.0.0.1:9999");
+    expect(config.apiKey).toBe("secret");
+  });
+
+  it("redacts credentials from target manifests", () => {
+    const config = redactTargetConfig(
+      base("http-json", {
+        baseUrl: "http://127.0.0.1:9999",
+        apiKey: "sk-secret",
+        headers: { Authorization: "Bearer secret", "x-test": "ok" },
+        env: { API_TOKEN: "secret", SAFE: "value" },
+        secrets: { provider: "secret" },
+      }),
+    );
+    expect(JSON.stringify(config)).not.toContain("sk-secret");
+    expect(JSON.stringify(config)).not.toContain("Bearer secret");
+    expect(config.headers?.["x-test"]).toBe("ok");
+    expect(config.env?.SAFE).toBe("value");
+  });
+
+  it("runs the fixture adapter", async () => {
+    const config = base("fixture");
+    const adapter = new FixtureTargetAdapter(config);
+    expect((await adapter.healthCheck()).ok).toBe(true);
+    const execution = await adapter.runTrial(task(), await context(config));
+    expect(execution.finalOutput).toBe("hello from fixture");
+    expect(execution.toolCalls).toHaveLength(1);
+  });
+
+  it("runs an HTTP JSON target", async () => {
+    const { baseUrl } = await listen((_request, response) => {
+      json(response, 200, {
+        output: "hello from http",
+        transcript: ["hello from http"],
+        toolCalls: [{ id: "c1", name: "echo", arguments: { value: "hello" }, status: "ok" }],
+        metrics: { totalTokens: 21 },
+      });
+    });
+    const config = base("http-json", { baseUrl, request: { method: "POST", path: "/run" } });
+    const adapter = new HttpJsonTargetAdapter(config);
+    const execution = await adapter.runTrial(task(), await context(config));
+    expect(execution.finalOutput).toBe("hello from http");
+    expect(execution.metrics.totalTokens).toBe(21);
+  });
+
+  it("runs a KasiTek server target through public endpoints", async () => {
+    const events = [
+      { type: "tool.requested", data: { callId: "c1", toolName: "echo", arguments: { value: "hello" } } },
+      { type: "tool.completed", data: { callId: "c1", toolName: "echo", result: { ok: true }, isError: false } },
+      { type: "turn.completed", data: { usage: { totalTokens: 30, costUsd: 0.001 } } },
+    ];
+    const { baseUrl } = await listen((request, response) => {
+      const url = request.url ?? "/";
+      if (url === "/health") return json(response, 200, { status: "ok" });
+      if (url === "/v1/agents/agent-1") return json(response, 200, { agent: { id: "agent-1" } });
+      if (url === "/v1/sessions" && request.method === "POST") return json(response, 200, { sessionId: "s1" });
+      if (url === "/v1/sessions/s1/messages" && request.method === "POST") return json(response, 200, { runId: "r1" });
+      if (url === "/v1/runs/r1") return json(response, 200, { run: { id: "r1", status: "completed", output: { output: "hello from server" } }, events });
+      if (url === "/v1/sessions/s1?limit=500") {
+        return json(response, 200, {
+          messages: [
+            { role: "user", content: "say hello" },
+            { role: "assistant", content: "hello from server" },
+          ],
+        });
+      }
+      return json(response, 404, { error: { message: `unexpected ${url}` } });
+    });
+    const config = base("kasitek-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const adapter = new KasitekServerTargetAdapter(config);
+    expect((await adapter.healthCheck()).ok).toBe(true);
+    const execution = await adapter.runTrial(task(), await context(config));
+    expect(execution.finalOutput).toBe("hello from server");
+    expect(execution.toolCalls).toHaveLength(1);
+    expect(execution.metrics.totalTokens).toBe(30);
+  });
+
+  it("waits for and resolves KasiTek approvals", async () => {
+    let polls = 0;
+    const events = [
+      { type: "approval.requested", data: { request: { id: "a1", toolName: "refund_create", arguments: { amount: 5 } } } },
+      { type: "approval.decided", data: { requestId: "a1", approved: true } },
+    ];
+    const { baseUrl } = await listen((request, response) => {
+      const url = request.url ?? "/";
+      if (url === "/v1/agents/agent-1") return json(response, 200, { agent: { id: "agent-1" } });
+      if (url === "/health") return json(response, 200, { status: "ok" });
+      if (url === "/v1/sessions") return json(response, 200, { sessionId: "s1" });
+      if (url === "/v1/sessions/s1/messages") return json(response, 200, { runId: "r1" });
+      if (url === "/v1/runs/r1") {
+        polls += 1;
+        return json(response, 200, {
+          run: { id: "r1", status: polls === 1 ? "waiting" : "completed", output: { output: "approved result" } },
+          events: polls === 1 ? [] : events,
+        });
+      }
+      if (url === "/v1/approvals?status=pending&runId=r1") {
+        return json(response, 200, { approvals: [{ id: "a1", tool_name: "refund_create", arguments: { amount: 5 } }] });
+      }
+      if (url === "/v1/approvals/a1/decision") return json(response, 200, { status: "approved" });
+      if (url === "/v1/sessions/s1?limit=500") {
+        return json(response, 200, { messages: [{ role: "assistant", content: "approved result" }] });
+      }
+      return json(response, 404, { error: { message: `unexpected ${url}` } });
+    });
+    const config = base("kasitek-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const execution = await new KasitekServerTargetAdapter(config).runTrial(
+      { ...task(), turns: [{ content: "refund", approvals: [{ tool: "refund_create", decision: "approve" }] }] },
+      await context(config),
+    );
+    expect(execution.finalOutput).toBe("approved result");
+    expect(execution.approvals.some((approval) => approval.decision === "approved")).toBe(true);
+  });
+
+  it("runs a CLI process target and parses JSONL", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-cli-"));
+    const script = join(dir, "agent.mjs");
+    await writeFile(
+      script,
+      `if (process.argv.includes("--version")) { console.log("1.0.0"); process.exit(0); }
+let input = "";
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => {
+  console.log(JSON.stringify({ type: "message", role: "assistant", content: "hello from cli" }));
+  console.log(JSON.stringify({ type: "done", output: "hello from cli" }));
+});
+`,
+      "utf8",
+    );
+    const config = base("cli-process", { command: process.execPath, args: [script] });
+    const adapter = new CliProcessTargetAdapter(config);
+    expect((await adapter.healthCheck()).ok).toBe(true);
+    const execution = await adapter.runTrial(task(), await context(config));
+    expect(execution.finalOutput).toBe("hello from cli");
+  });
+
+  it("runs a model-direct OpenAI target", async () => {
+    const { baseUrl } = await listen((request, response) => {
+      const url = request.url ?? "/";
+      if (url === "/v1/models") return json(response, 200, { data: [] });
+      if (url === "/v1/chat/completions") {
+        return json(response, 200, {
+          choices: [{ message: { content: "hello from model" } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        });
+      }
+      return json(response, 404, { error: { message: "not found" } });
+    });
+    const config = base("model-direct", {
+      baseUrl: `${baseUrl}/v1`,
+      model: "test-model",
+      provider: "openai",
+      apiKey: "test",
+      pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+    });
+    const adapter = new ModelDirectTargetAdapter(config);
+    expect((await adapter.healthCheck()).ok).toBe(true);
+    const execution = await adapter.runTrial(task(), await context(config));
+    expect(execution.finalOutput).toBe("hello from model");
+    expect(execution.metrics.totalTokens).toBe(15);
+    expect(execution.metrics.costUsd).toBeGreaterThan(0);
+  });
+});

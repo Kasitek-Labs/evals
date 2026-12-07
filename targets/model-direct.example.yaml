@@ -1,0 +1,7 @@
+id: model-direct-example
+title: Model direct baseline
+adapter: model-direct
+baseUrl: "${MODEL_BASE_URL}"
+apiKey: "${MODEL_API_KEY}"
+model: "${MODEL_ID}"
+provider: openai

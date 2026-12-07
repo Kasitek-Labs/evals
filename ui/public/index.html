@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KasiTek Evals Harness</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="kicker">KasiTek Labs</p>
+      <h1>Evals Harness</h1>
+      <p class="sub">Local agent evaluations. Suites, targets, trials, graders, and Run Bundles.</p>
+    </div>
+    <span class="badge">localhost only</span>
+  </header>
+
+  <main>
+    <section class="panel" id="run-panel">
+      <div class="panel-head">
+        <h2>Run</h2>
+        <span id="run-status" class="status idle">idle</span>
+      </div>
+      <form id="run-form">
+        <label class="wide">Suite<select id="suite" required></select></label>
+        <label class="wide">Target<select id="target" required></select></label>
+        <label>Trials <input id="trials" type="number" min="1" value="1"></label>
+        <label>Concurrency <input id="concurrency" type="number" min="1" value="4"></label>
+        <label>Tags <input id="tags" placeholder="smoke, regression"></label>
+        <div class="actions">
+          <button type="submit" id="start">Start run</button>
+          <button type="button" id="validate" class="secondary">Validate</button>
+          <button type="button" id="stop" class="secondary" disabled>Stop</button>
+        </div>
+      </form>
+      <pre id="log" class="log" aria-live="polite">Ready.</pre>
+    </section>
+
+    <section class="panel" id="results-panel">
+      <div class="panel-head">
+        <h2>Results</h2>
+        <div class="actions">
+          <button type="button" id="refresh" class="secondary">Refresh</button>
+          <button type="button" id="compare-button" class="secondary" disabled>Compare selected</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Select</th>
+              <th>Started</th>
+              <th>Target</th>
+              <th>Suite</th>
+              <th>Tasks</th>
+              <th>pass@1</th>
+              <th>pass@k</th>
+              <th>pass^k</th>
+              <th>Safety</th>
+              <th>p50</th>
+              <th>Cost/pass</th>
+            </tr>
+          </thead>
+          <tbody id="results"><tr><td colspan="11" class="empty">No results yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="compare-panel">
+      <div class="panel-head"><h2>Compare</h2><span id="compare-status" class="meta">Select two or more runs.</span></div>
+      <div id="compare-body" class="empty">No comparison selected.</div>
+    </section>
+
+    <section class="panel" id="inspector-panel">
+      <div class="panel-head">
+        <h2>Transcript &amp; Grader Inspector</h2>
+        <span id="inspector-title" class="meta">Select a result.</span>
+      </div>
+      <div id="inspector-empty" class="empty">Select a run from Results.</div>
+      <div id="inspector-content" hidden>
+        <div class="inspector-summary" id="inspector-summary"></div>
+        <div class="inspector-filters">
+          <button type="button" id="filter-all" class="secondary active">All trials</button>
+          <button type="button" id="filter-failed" class="secondary">Failed only</button>
+        </div>
+        <div class="inspector-grid">
+          <div id="trial-list" class="trial-list"></div>
+          <div id="trial-detail" class="trial-detail"><p class="empty">Select a trial.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="health-panel">
+      <div class="panel-head"><h2>Health</h2><span class="meta">Check target connectivity.</span></div>
+      <div id="health-buttons" class="actions"></div>
+      <pre id="health-log" class="log">Choose a target.</pre>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

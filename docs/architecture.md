@@ -1,0 +1,56 @@
+# Architecture
+
+The harness is a local evaluation runner, not an agent runtime or a hosted service.
+
+```text
+contracts -> core -> cli
+     |         ^
+     |         |
+environments  targets
+```
+
+## Packages
+
+- `@kasitek/evals-contracts` — public types and JSON schemas. No runtime dependencies.
+- `@kasitek/evals-core` — suite loading, validation, redaction, grading, scoring, statistics, Run Bundles, runner, comparison.
+- `@kasitek/evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
+- `@kasitek/evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
+- `@kasitek/evals-cli` — the `kasitek-evals` binary.
+- `ui/` — zero-bundler local cockpit and its localhost API.
+
+## Trial lifecycle
+
+1. Filter tasks by tag or task id.
+2. Prepare an isolated environment for `(task, trial)`.
+3. Execute the target adapter.
+4. Snapshot environment state and side effects.
+5. Tear the environment down, including on failure or cancellation.
+6. Grade the execution with capability-aware deterministic graders.
+7. Redact secrets.
+8. Append the trial to `trials.jsonl`.
+9. Repeat up to the concurrency limit.
+10. Write `summary.json` and `checksums.sha256`.
+
+## Failure model
+
+- **Agent failure:** the target returns a completed or failed execution; deterministic graders decide pass/fail.
+- **Infrastructure failure:** the adapter throws, times out, or crashes; the runner records a failed trial and can retry up to `infraRetries`.
+- **Cancellation:** `SIGINT`/`SIGTERM` aborts active work, tears down environments, writes a summary with status `cancelled`, and finalizes the bundle.
+
+## Isolation
+
+- Every trial gets a fresh environment handle.
+- Mock HTTP and MCP servers bind to `127.0.0.1:0`.
+- Temp directories are removed on teardown.
+- The runner never imports product repositories or uses live user data.
+- Secrets are redacted before bundle writes.
+
+## UI
+
+`ui/server.mjs` is a localhost-only Node HTTP server. It reads suites, targets, and bundles from the workspace, and starts CLI runs as child processes. The browser never receives provider credentials.
+
+## Non-goals
+
+- Hosted multi-tenant control plane
+- Sandbox provisioning
+- LLM-as-judge implementation in `v0.1.0` (contract slot is reserved)
