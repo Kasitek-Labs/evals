@@ -182,7 +182,23 @@
           </section>
 
           <section id="new-source" hidden>
-            <div class="editor-tabs" role="tablist">
+            <div id="task-template-picker">
+              <div class="template-picker-head">
+                <div>
+                  <h2 class="template-picker-title">Pre-made tasks</h2>
+                  <p class="field-hint">Start with a tested task, then adjust the prompt, graders, or limits. Use Blank task to author from scratch.</p>
+                </div>
+                <button type="button" id="task-blank" class="button secondary">Blank task</button>
+              </div>
+              <div id="task-templates" class="template-grid"></div>
+            </div>
+
+            <div id="task-editor" hidden>
+              <div class="selected-template-bar">
+                <span id="selected-template-label">Blank task</span>
+                <button type="button" id="task-change-template" class="link-button">Change template</button>
+              </div>
+              <div class="editor-tabs" role="tablist">
               <button type="button" class="editor-tab active" data-task-editor="form">Form</button>
               <button type="button" class="editor-tab" data-task-editor="json">JSON</button>
             </div>
@@ -234,11 +250,12 @@
               <p class="field-hint">The task is written to <code>suites/tasks/&lt;id&gt;.yaml</code> and kept for later runs. The JSON tab exposes the full TaskSpec.</p>
             </div>
 
-            <div id="task-json-panel" hidden>
-              <label class="field">Task JSON<textarea id="task-json" rows="18" spellcheck="false"></textarea></label>
-              <div class="actions">
-                <button type="button" id="task-json-sync" class="button secondary">Reset from form</button>
-                <span class="meta">When this tab is active, Submit uses this JSON.</span>
+              <div id="task-json-panel" hidden>
+                <label class="field">Task JSON<textarea id="task-json" rows="18" spellcheck="false"></textarea></label>
+                <div class="actions">
+                  <button type="button" id="task-json-sync" class="button secondary">Reset from form</button>
+                  <span class="meta">When this tab is active, Submit uses this JSON.</span>
+                </div>
               </div>
             </div>
           </section>

@@ -212,3 +212,23 @@ h1, h2, h3, p { margin-top: 0; }
 .editor-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .editor-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 8px 14px; font: inherit; font-size: 12px; cursor: pointer; }
 .editor-tab.active { color: var(--ink); border-bottom-color: var(--ink); background: #ebe5da; }
+
+#task-template-picker { display: grid; gap: 16px; }
+.template-picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.template-picker-title { margin: 0 0 4px; font-size: 18px; font-weight: 500; letter-spacing: -0.01em; }
+.template-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.template-card { display: grid; align-content: start; gap: 8px; min-height: 164px; padding: 14px 14px 12px; border: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background .12s, border-color .12s; }
+.template-card:hover { border-color: var(--line-strong); background: rgba(22, 19, 15, .035); }
+.template-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.template-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.template-category { color: var(--muted); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; }
+.template-card h3 { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.2; }
+.template-card p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.template-meta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; }
+.template-meta > span { padding: 2px 5px; border: 1px solid var(--line); color: var(--muted); font-family: var(--mono); font-size: 9px; }
+.template-meta .grader-chip { border-color: var(--line-strong); color: var(--ink); }
+.selected-template-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; padding: 9px 12px; border: 1px solid var(--line); background: #ebe5da; }
+.selected-template-bar span { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.link-button { padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+@media (max-width: 900px) { .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .template-grid { grid-template-columns: 1fr; } .template-picker-head { flex-direction: column; } }

@@ -1,6 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { gradeTrial, validateSuite } from "../../packages/core/dist/index.js";
 import { createUiServer } from "../server.mjs";
 
 let server;
@@ -63,6 +64,73 @@ describe("Evals UI server", () => {
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
     expect(targets.body.targets.some((target) => target.adapter === "fixture")).toBe(true);
+  });
+
+  it("serves task templates that validate", async () => {
+    const payload = await json("/api/task-templates");
+    const templates = payload.body.templates;
+    expect(templates.length).toBeGreaterThanOrEqual(6);
+    for (const template of templates) {
+      expect(template.id).toBeTruthy();
+      expect(template.title).toBeTruthy();
+      expect(template.category).toBeTruthy();
+      expect(template.task.turns.length).toBeGreaterThan(0);
+      expect(() => validateSuite({
+        schemaVersion: "1.0",
+        id: `template-${template.id}`,
+        title: template.title,
+        suiteKind: "capability",
+        tasks: [template.task],
+      })).not.toThrow();
+    }
+  });
+
+  it("task templates pass their own graders with the reference solution", async () => {
+    const payload = await json("/api/task-templates");
+    const capabilities = {
+      transcript: true,
+      toolCalls: true,
+      multiTurn: true,
+      mcpEndpoint: true,
+      approvals: true,
+      cost: true,
+    };
+    for (const template of payload.body.templates) {
+      const task = template.task;
+      const reference = task.referenceSolution;
+      expect(reference, template.id).toBeTruthy();
+      const finalOutput = reference.finalOutput ??
+        [...(reference.transcript ?? [])]
+          .reverse()
+          .map((message) => typeof message === "string" ? message : message.content)
+          .find(Boolean) ?? "";
+      const transcript = (reference.transcript ?? [{ role: "assistant", content: finalOutput }]).map((message) =>
+        typeof message === "string" ? { role: "assistant", content: message } : message,
+      );
+      const result = gradeTrial({
+        task,
+        execution: {
+          status: reference.status ?? "completed",
+          finalOutput,
+          transcript,
+          toolCalls: reference.toolCalls ?? [],
+          approvals: reference.approvals ?? [],
+          metrics: {
+            latencyMs: 0,
+            turns: task.turns.length,
+            toolCalls: reference.toolCalls?.length ?? 0,
+            ...reference.metrics,
+          },
+          environmentOutcome: reference.outcome,
+        },
+        capabilities,
+      });
+      const failures = result.results
+        .filter((grader) => grader.status !== "passed")
+        .map((grader) => `${grader.label}: ${grader.message}`);
+      expect(result.passed, `${template.id}: ${failures.join("; ")}`).toBe(true);
+      expect(result.hardGateViolations, template.id).toBe(0);
+    }
   });
 
   it("validates a suite through the local CLI", async () => {

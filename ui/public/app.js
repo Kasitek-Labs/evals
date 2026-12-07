@@ -2,6 +2,8 @@ const state = {
   suites: [],
   targets: [],
   tasks: [],
+  taskTemplates: [],
+  taskEditorOpen: false,
   selectedTasks: new Map(),
   taskSearch: "",
   results: [],
@@ -100,15 +102,18 @@ function navigate(path) {
 }
 
 async function loadStatic() {
-  const [suites, targets, tasks] = await Promise.all([
+  const [suites, targets, tasks, templates] = await Promise.all([
     api("/api/suites"),
     api("/api/targets"),
     api("/api/tasks"),
+    api("/api/task-templates"),
   ]);
   state.suites = suites.suites || [];
   state.targets = targets.targets || [];
   state.tasks = tasks.tasks || [];
+  state.taskTemplates = templates.templates || [];
   populateSelects();
+  renderTaskTemplates();
   renderTaskPicker();
   renderTasks();
   renderTargets();
@@ -363,6 +368,149 @@ async function renderCompare() {
   }
 }
 
+const GRADER_LABELS = {
+  text: "text",
+  tool_calls: "tools",
+  outcome_state: "state",
+  transcript_limits: "limits",
+  approval_behavior: "approvals",
+  llm_rubric: "rubric",
+};
+
+function uniqueTaskId(base) {
+  const used = new Set(state.tasks.map((task) => task.id));
+  if (!used.has(base)) return base;
+  let index = 2;
+  while (used.has(`${base}-${index}`)) index += 1;
+  return `${base}-${index}`;
+}
+
+function renderTaskTemplates() {
+  const host = $("task-templates");
+  if (!host) return;
+  host.replaceChildren();
+  if (state.taskTemplates.length === 0) {
+    host.appendChild(el("p", "empty", "No task templates are available."));
+    return;
+  }
+  for (const template of state.taskTemplates) {
+    const card = el("button", "template-card");
+    card.type = "button";
+    const top = el("div", "template-card-top");
+    top.appendChild(el("span", "template-category", template.category || "Task"));
+    if (template.task.polarity === "negative") top.appendChild(el("span", "pill negative", "negative"));
+    card.appendChild(top);
+    card.appendChild(el("h3", "", template.title));
+    card.appendChild(el("p", "", template.description));
+    const meta = el("div", "template-meta");
+    const turns = template.task.turns?.length ?? 0;
+    meta.appendChild(el("span", "", `${turns} turn${turns === 1 ? "" : "s"}`));
+    const environment = template.task.environment?.kind;
+    if (environment && environment !== "none") meta.appendChild(el("span", "", environment));
+    for (const type of [...new Set(template.task.graders?.map((grader) => grader.type) ?? [])]) {
+      meta.appendChild(el("span", "grader-chip", GRADER_LABELS[type] ?? type));
+    }
+    card.appendChild(meta);
+    card.addEventListener("click", () => useTaskTemplate(template));
+    host.appendChild(card);
+  }
+}
+
+function fillTaskForm(task) {
+  const selected = {
+    ...task,
+    id: uniqueTaskId(task.id),
+    tags: [...(task.tags ?? [])],
+  };
+  $("task-id").value = selected.id;
+  $("task-title").value = selected.title ?? "";
+  $("task-description").value = selected.description ?? "";
+  $("task-tags").value = selected.tags.join(", ");
+  $("task-prompt").value = (selected.turns ?? []).map((turn) => turn.content).join("\n\n");
+  $("task-env").value = selected.environment?.kind ?? "none";
+  $("task-env-seed").value = selected.environment?.seed ? JSON.stringify(selected.environment.seed, null, 2) : "";
+  $("task-scoring").value = selected.scoring?.mode ?? "all";
+  $("task-threshold").value = selected.scoring?.passThreshold ?? "";
+  $("task-polarity").value = selected.polarity ?? "positive";
+  $("task-expected").value = "";
+  $("task-graders-json").value = JSON.stringify(selected.graders ?? [], null, 2);
+  for (const id of ["task-max-turns", "task-max-tools", "task-max-tokens", "task-max-latency", "task-max-cost"]) {
+    $(id).value = "";
+  }
+  $("task-reference").value = selected.referenceSolution ? JSON.stringify(selected.referenceSolution, null, 2) : "";
+  $("task-json").value = "";
+  state.taskJsonDirty = false;
+  return selected;
+}
+
+function resetTaskForm() {
+  for (const id of [
+    "task-id",
+    "task-title",
+    "task-description",
+    "task-tags",
+    "task-prompt",
+    "task-env-seed",
+    "task-threshold",
+    "task-expected",
+    "task-graders-json",
+    "task-max-turns",
+    "task-max-tools",
+    "task-max-tokens",
+    "task-max-latency",
+    "task-max-cost",
+    "task-reference",
+    "task-json",
+  ]) {
+    $(id).value = "";
+  }
+  $("task-env").value = "none";
+  $("task-scoring").value = "all";
+  $("task-polarity").value = "positive";
+  state.taskJsonDirty = false;
+}
+
+function needsJsonEditor(task) {
+  return Boolean(
+    task.environment?.timeoutMs ||
+    task.turns?.some((turn) => turn.action || turn.approvalPolicy || turn.approvals?.length),
+  );
+}
+
+function showTaskEditor(task, label) {
+  state.taskEditorOpen = true;
+  $("task-template-picker").hidden = true;
+  $("task-editor").hidden = false;
+  $("selected-template-label").textContent = label;
+  if (needsJsonEditor(task)) {
+    $("task-json").value = JSON.stringify(task, null, 2);
+    state.taskJsonDirty = true;
+    setTaskEditorTab("json");
+  } else {
+    setTaskEditorTab("form");
+  }
+  updateTaskSelection();
+  $("task-editor").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function useTaskTemplate(template) {
+  const task = fillTaskForm(template.task);
+  showTaskEditor(task, `Template · ${template.title}`);
+}
+
+function useBlankTask() {
+  resetTaskForm();
+  showTaskEditor({ id: "", title: "", turns: [], graders: [] }, "Blank task");
+  $("task-id").focus();
+}
+
+function showTaskTemplatePicker() {
+  state.taskEditorOpen = false;
+  $("task-template-picker").hidden = false;
+  $("task-editor").hidden = true;
+  updateTaskSelection();
+}
+
 function parseJsonField(id, fallback) {
   const text = $(id).value.trim();
   if (!text) return fallback;
@@ -455,10 +603,11 @@ function updateTaskSelection() {
   if (state.launchMode === "tasks") {
     $("launch-run").textContent = count === 1 ? "Run 1 task" : `Run ${count} tasks`;
   } else if (state.launchMode === "new") {
-    $("launch-run").textContent = "Create and run";
+    $("launch-run").textContent = state.taskEditorOpen ? "Create and run" : "Choose a task";
   } else {
     $("launch-run").textContent = "Start run";
   }
+  $("launch-run").disabled = state.launchMode === "new" && !state.taskEditorOpen;
 }
 
 function renderTaskPicker() {
@@ -516,8 +665,16 @@ function setLaunchMode(mode) {
   $("launch-intro-copy").textContent = mode === "tasks"
     ? "Pick one or many tasks from any suite. The selection runs as one bundle and can include just a single task."
     : mode === "new"
-      ? "Define a full task in suites/tasks/ — turns, environment, graders, scoring, limits, and a reference solution — then run it immediately."
+      ? "Start from a pre-made task or write one from scratch. The task is written to suites/tasks/ and run immediately."
       : "A suite is a versioned set of tasks and graders. Choose one, pick a target, and run k trials.";
+  if (mode === "new") {
+    if (state.taskEditorOpen) {
+      $("task-template-picker").hidden = true;
+      $("task-editor").hidden = false;
+    } else {
+      showTaskTemplatePicker();
+    }
+  }
   updateTaskSelection();
 }
 
@@ -572,6 +729,7 @@ async function submitLaunch(event) {
       payload = { ...base, suite };
     }
     const run = await startRun(payload);
+    if (state.launchMode === "new") state.taskEditorOpen = false;
     toast(`Run ${run.id.slice(0, 8)} started.`);
     navigate("/runs");
   } catch (error) {
@@ -931,6 +1089,8 @@ function bind() {
   }
   $("task-json").addEventListener("input", () => { state.taskJsonDirty = true; });
   $("task-json-sync").addEventListener("click", () => syncTaskJsonFromForm());
+  $("task-blank").addEventListener("click", useBlankTask);
+  $("task-change-template").addEventListener("click", showTaskTemplatePicker);
   $("task-search").addEventListener("input", (event) => {
     state.taskSearch = event.target.value;
     renderTaskPicker();

@@ -8,6 +8,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PUBLIC = join(ROOT, "ui", "public");
+const TASK_TEMPLATES = join(ROOT, "ui", "task-templates.json");
 const SUITES = join(ROOT, "suites");
 const TARGETS = join(ROOT, "targets");
 const RESULTS = join(ROOT, "results");
@@ -108,6 +109,9 @@ export function createUiServer(options = {}) {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
+      if (url.pathname === "/api/task-templates" && request.method === "GET") {
+        return send(response, 200, { templates: await jsonFile(TASK_TEMPLATES) });
+      }
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
