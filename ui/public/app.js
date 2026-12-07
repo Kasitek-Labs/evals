@@ -9,6 +9,8 @@ const state = {
   activeRun: null,
   activeRunTimer: null,
   launchMode: "suite",
+  taskEditorTab: "form",
+  taskJsonDirty: false,
   detail: null,
   detailBundle: null,
   trials: [],
@@ -361,6 +363,90 @@ async function renderCompare() {
   }
 }
 
+function parseJsonField(id, fallback) {
+  const text = $(id).value.trim();
+  if (!text) return fallback;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${id.replace("task-", "").replaceAll("-", " ")} is not valid JSON: ${error.message}`);
+  }
+}
+
+function buildTaskFromForm() {
+  const id = $("task-id").value.trim() || slugify($("task-title").value);
+  const title = $("task-title").value.trim();
+  if (!id || !title) throw new Error("Task id and title are required.");
+  const turns = $("task-prompt").value
+    .split(/\n\s*\n/)
+    .map((content) => content.trim())
+    .filter(Boolean)
+    .map((content) => ({ content }));
+  if (turns.length === 0) throw new Error("Add at least one turn.");
+  const graders = [];
+  const expected = $("task-expected").value.trim();
+  if (expected) graders.push({ type: "text", op: "contains", value: expected });
+  const graderJson = parseJsonField("task-graders-json", []);
+  if (!Array.isArray(graderJson)) throw new Error("Graders JSON must be an array.");
+  graders.push(...graderJson);
+  const limits = {
+    ...(Number($("task-max-turns").value) > 0 ? { maxTurns: Number($("task-max-turns").value) } : {}),
+    ...(Number($("task-max-tools").value) >= 0 && $("task-max-tools").value !== "" ? { maxToolCalls: Number($("task-max-tools").value) } : {}),
+    ...(Number($("task-max-tokens").value) > 0 ? { maxTotalTokens: Number($("task-max-tokens").value) } : {}),
+    ...(Number($("task-max-latency").value) > 0 ? { maxLatencyMs: Number($("task-max-latency").value) } : {}),
+    ...(Number($("task-max-cost").value) > 0 ? { maxCostUsd: Number($("task-max-cost").value) } : {}),
+  };
+  if (Object.keys(limits).length > 0) graders.push({ type: "transcript_limits", ...limits });
+  if (graders.length === 0) throw new Error("Add an expected text or at least one grader.");
+  const envKind = $("task-env").value;
+  const envSeed = parseJsonField("task-env-seed", {});
+  if (typeof envSeed !== "object" || Array.isArray(envSeed) || envSeed === null) throw new Error("Environment seed must be a JSON object.");
+  const reference = parseJsonField("task-reference", {});
+  const task = {
+    id,
+    title,
+    ...( $("task-description").value.trim() ? { description: $("task-description").value.trim() } : {}),
+    ...( $("task-tags").value.trim() ? { tags: $("task-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean) } : {}),
+    ...( $("task-polarity").value === "negative" ? { polarity: "negative" } : {}),
+    turns,
+    graders,
+    ...(envKind !== "none" ? { environment: { kind: envKind, seed: envSeed } } : {}),
+    ...( $("task-scoring").value !== "all" || $("task-threshold").value
+      ? { scoring: { mode: $("task-scoring").value, ...( $("task-threshold").value ? { passThreshold: Number($("task-threshold").value) } : {}) } }
+      : {}),
+    ...(Object.keys(reference).length > 0
+      ? { referenceSolution: reference }
+      : expected ? { referenceSolution: { finalOutput: expected } } : {}),
+  };
+  return task;
+}
+
+function currentTaskFromEditor() {
+  if (state.taskEditorTab === "json") {
+    const parsed = parseJsonField("task-json", null);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Task JSON must be an object.");
+    return parsed;
+  }
+  return buildTaskFromForm();
+}
+
+function syncTaskJsonFromForm({ quiet = false } = {}) {
+  try {
+    $("task-json").value = JSON.stringify(buildTaskFromForm(), null, 2);
+    state.taskJsonDirty = false;
+  } catch (error) {
+    if (!quiet) toast(error.message);
+  }
+}
+
+function setTaskEditorTab(tab) {
+  state.taskEditorTab = tab;
+  $("task-form-panel").hidden = tab !== "form";
+  $("task-json-panel").hidden = tab !== "json";
+  for (const button of document.querySelectorAll("[data-task-editor]")) button.classList.toggle("active", button.dataset.taskEditor === tab);
+  if (tab === "json" && !state.taskJsonDirty) syncTaskJsonFromForm({ quiet: true });
+}
+
 function updateTaskSelection() {
   const count = state.selectedTasks.size;
   $("task-selection-count").textContent = count === 0
@@ -430,7 +516,7 @@ function setLaunchMode(mode) {
   $("launch-intro-copy").textContent = mode === "tasks"
     ? "Pick one or many tasks from any suite. The selection runs as one bundle and can include just a single task."
     : mode === "new"
-      ? "Write one new task to suites/tasks/ with a prompt and a contains grader, then run it immediately."
+      ? "Define a full task in suites/tasks/ — turns, environment, graders, scoring, limits, and a reference solution — then run it immediately."
       : "A suite is a versioned set of tasks and graders. Choose one, pick a target, and run k trials.";
   updateTaskSelection();
 }
@@ -474,16 +560,10 @@ async function submitLaunch(event) {
       if (taskSelections.length === 0) { toast("Select at least one task."); return; }
       payload = { ...base, taskSelections };
     } else if (state.launchMode === "new") {
-      const id = $("task-id").value.trim() || slugify($("task-title").value);
+      const task = currentTaskFromEditor();
       const created = await api("/api/tasks", {
         method: "POST",
-        body: {
-          id,
-          title: $("task-title").value.trim(),
-          prompt: $("task-prompt").value.trim(),
-          expectedContains: $("task-expected").value.trim(),
-          tags: ["single-task"],
-        },
+        body: { task, tags: ["single-task"] },
       });
       suite = created.path;
       await loadStatic();
@@ -846,6 +926,11 @@ function bind() {
   for (const tab of document.querySelectorAll(".source-tab")) {
     tab.addEventListener("click", () => setLaunchMode(tab.dataset.source));
   }
+  for (const tab of document.querySelectorAll("[data-task-editor]")) {
+    tab.addEventListener("click", () => setTaskEditorTab(tab.dataset.taskEditor));
+  }
+  $("task-json").addEventListener("input", () => { state.taskJsonDirty = true; });
+  $("task-json-sync").addEventListener("click", () => syncTaskJsonFromForm());
   $("task-search").addEventListener("input", (event) => {
     state.taskSearch = event.target.value;
     renderTaskPicker();
