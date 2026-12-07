@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>KasiTek Evals</title>
+  <script>
+    try {
+      const theme = localStorage.getItem("evals-theme");
+      if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
+    } catch {}
+  </script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -15,7 +21,10 @@
       <a href="#/tasks" data-nav="tasks">Tasks</a>
       <a href="#/targets" data-nav="targets">Targets</a>
     </nav>
-    <span class="badge">localhost only</span>
+    <div class="topbar-actions">
+      <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false">Dark</button>
+      <span class="badge">localhost only</span>
+    </div>
   </header>
 
   <main id="app">
