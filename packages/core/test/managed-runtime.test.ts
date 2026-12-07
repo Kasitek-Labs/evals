@@ -1,0 +1,72 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { listManagedRuntimes, startManagedRuntime, stopManagedRuntime } from "../src/managed-runtime.js";
+
+let dir;
+
+afterEach(async () => {
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+function fakeRunner(calls: string[][], upCode = 1) {
+  return async (command: string, args: string[]) => {
+    calls.push([command, ...args]);
+    if (args[0] === "info") return { code: 0, stdout: "info", stderr: "" };
+    if (args[0] === "compose" && args[1] === "version") return { code: 0, stdout: "compose version", stderr: "" };
+    if (args.includes("up")) return { code: upCode, stdout: upCode === 0 ? "started" : "", stderr: upCode === 0 ? "" : "compose failed" };
+    if (args.includes("down")) return { code: 0, stdout: "stopped", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+}
+
+describe("managed agent-server runtime", () => {
+  it("records a failed compose start and cleans up the record", async () => {
+    dir = await mkdtemp(join(tmpdir(), "evals-runtime-"));
+    const agentDir = join(dir, "agent-server");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, "docker-compose.yml"), "services: {}\n", "utf8");
+    const runtimesPath = join(dir, "runtimes.json");
+    const calls: string[][] = [];
+    await expect(startManagedRuntime({
+      agentServerDir: agentDir,
+      runtimesPath,
+      profile: "lite",
+      runner: fakeRunner(calls, 1),
+    })).rejects.toThrow(/compose failed/);
+    const records = await listManagedRuntimes(runtimesPath);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.status).toBe("failed");
+    expect(calls.some((call) => call.includes("-p") && call.includes("up"))).toBe(true);
+    expect(calls.some((call) => call.includes("api") && call.includes("knowledge-worker"))).toBe(true);
+  });
+
+  it("stops a managed runtime and removes volumes by default", async () => {
+    dir = await mkdtemp(join(tmpdir(), "evals-runtime-"));
+    const runtimesPath = join(dir, "runtimes.json");
+    await writeFile(runtimesPath, JSON.stringify({
+      runtimes: [{
+        id: "run-1",
+        projectName: "run-1",
+        composeFile: join(dir, "docker-compose.yml"),
+        overrideFile: join(dir, "override.yaml"),
+        profile: "lite",
+        hostPort: 4100,
+        baseUrl: "http://127.0.0.1:4100",
+        status: "ready",
+        keepVolumes: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }],
+    }), "utf8");
+    const calls: string[][] = [];
+    const stopped = await stopManagedRuntime("run-1", {
+      runtimesPath,
+      runner: fakeRunner(calls, 0),
+    });
+    expect(stopped.status).toBe("stopped");
+    const down = calls.find((call) => call.includes("down"));
+    expect(down).toContain("-v");
+  });
+});

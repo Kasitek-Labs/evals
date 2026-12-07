@@ -1,15 +1,26 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { readdir, rm } from "node:fs/promises";
+import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { RunSummary, TaskSpec, TrialResult } from "@kasitek/evals-contracts";
 import {
   EvalRunner,
   RunBundleReader,
+  applyAgentProfile,
   compareSummaries,
+  connectAgentServer,
   gradeTrial,
+  listConnectedAgents,
+  listManagedRuntimes,
+  loadConnections,
+  managedRuntimeLogs,
   loadSuite,
+  publicConnection,
+  resolveAgentTarget,
+  startManagedRuntime,
+  startOAuthConnection,
+  stopManagedRuntime,
   type RunProgressEvent,
 } from "@kasitek/evals-core";
 import { createEnvironmentRegistry } from "@kasitek/evals-environments";
@@ -39,6 +50,20 @@ function usage(): string {
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression] [--json]
   kasitek-evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
   kasitek-evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
+  kasitek-evals connect <url> --api-key <key> [--label NAME] [--json]
+  kasitek-evals connect <url> --browser [--label NAME] [--json]
+  kasitek-evals connections [--json]
+  kasitek-evals agents [--connection ID] [--json]
+  kasitek-evals profile list [--json]
+  kasitek-evals profile apply <file> --connection <id> [--json]
+  kasitek-evals runtime start [--profile lite|full] [--keep] [--json]
+  kasitek-evals runtime list [--json]
+  kasitek-evals runtime stop <id> [--keep-volumes] [--json]
+  kasitek-evals runtime logs <id> [--json]
+  kasitek-evals run <suite> --connection <id> --agent <id> [--trials N] [--concurrency N]
+        [--tag TAG] [--task ID] [--out DIR] [--json]
+  kasitek-evals run <suite> --target <file> [--trials N] [--concurrency N]
+        [--tag TAG] [--task ID] [--out DIR] [--json]
   kasitek-evals health --target <file> [--json]
   kasitek-evals ui [--port 4320]
   kasitek-evals prune [--days 30] [--dry-run]
@@ -106,6 +131,146 @@ function progress(flags: Flags, event: RunProgressEvent): void {
   }
 }
 
+async function connectCommand(parsed: Parsed): Promise<number> {
+  const baseUrl = parsed.positionals[0];
+  if (!baseUrl) throw new CliError("connect requires an agent-server URL", 2);
+  if (has(parsed.flags, "browser")) {
+    const flow = await startOAuthConnection({
+      baseUrl,
+      ...(flag(parsed.flags, "label") ? { label: flag(parsed.flags, "label")! } : {}),
+    });
+    console.error(`open ${flow.authUrl}`);
+    const result = await flow.complete;
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok: true, data: { connection: publicConnection(result.connection), agents: result.agents } }));
+    } else {
+      console.log(`connected ${result.connection.label} · ${result.connection.baseUrl} · tenant ${result.connection.tenantId ?? "unknown"}`);
+      console.log(`${result.agents.length} agent(s) available`);
+    }
+    return 0;
+  }
+  const apiKey = flag(parsed.flags, "api-key") ?? process.env.EVALS_AGENT_SERVER_API_KEY;
+  if (!apiKey) throw new CliError("connect requires --api-key, --browser, or EVALS_AGENT_SERVER_API_KEY", 2);
+  const result = await connectAgentServer({
+    baseUrl,
+    apiKey,
+    ...(flag(parsed.flags, "label") ? { label: flag(parsed.flags, "label")! } : {}),
+  });
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: true, data: { connection: publicConnection(result.connection), agents: result.agents } }));
+  } else {
+    console.log(`connected ${result.connection.label} · ${result.connection.baseUrl} · tenant ${result.connection.tenantId ?? "unknown"}`);
+    console.log(`${result.agents.length} agent(s) available`);
+    for (const agent of result.agents) console.log(`  ${agent.id}  ${agent.name}  v${agent.latestVersion ?? "?"}  ${agent.model ?? ""}`);
+  }
+  return 0;
+}
+
+async function connectionsCommand(parsed: Parsed): Promise<number> {
+  const connections = await loadConnections();
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: true, data: { connections: connections.map(publicConnection) } }));
+  } else if (connections.length === 0) {
+    console.log("no connections");
+  } else {
+    for (const connection of connections) {
+      console.log(`${connection.id}  ${connection.label}  ${connection.baseUrl}  tenant ${connection.tenantId ?? "unknown"}`);
+    }
+  }
+  return 0;
+}
+
+async function agentsCommand(parsed: Parsed): Promise<number> {
+  const connectionId = flag(parsed.flags, "connection");
+  const connections = (await loadConnections()).filter((item) => !connectionId || item.id === connectionId);
+  if (connectionId && connections.length === 0) throw new CliError("connection not found", 2);
+  const agents = [];
+  for (const connection of connections) {
+    for (const agent of await listConnectedAgents(connection)) {
+      agents.push({ ...agent, connectionId: connection.id, connectionLabel: connection.label });
+    }
+  }
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: true, data: { agents } }));
+  } else if (agents.length === 0) {
+    console.log("no agents");
+  } else {
+    for (const agent of agents) {
+      console.log(`${agent.connectionId}  ${agent.id}  ${agent.name}  v${agent.latestVersion ?? "?"}  ${agent.deploymentId ? "deployed" : "not deployed"}  ${agent.model ?? ""}`);
+    }
+  }
+  return 0;
+}
+
+async function profileCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "list";
+  if (action === "apply") {
+    const profilePath = parsed.positionals[1];
+    const connectionId = flag(parsed.flags, "connection");
+    if (!profilePath || !connectionId) throw new CliError("profile apply requires <file> and --connection <id>", 2);
+    const result = await applyAgentProfile({ connectionId, profilePath });
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+    else console.log(`applied ${result.profileId} -> agent ${result.agentId} v${result.version} (${result.createdAgent ? "created" : result.createdVersion ? "new version" : "unchanged"})`);
+    return 0;
+  }
+  if (action === "list") {
+    const directory = join(process.cwd(), "profiles");
+    const entries = (await readdir(directory, { withFileTypes: true }).catch(() => []))
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+      .map((entry) => entry.name)
+      .sort();
+    const profiles = [];
+    for (const entry of entries) {
+      const raw = JSON.parse(await readFile(join(directory, entry), "utf8"));
+      const profile = (await import("@kasitek/evals-core")).validateAgentProfile(raw);
+      profiles.push({ file: join("profiles", entry), id: profile.id, title: profile.title, agent: profile.agent.name, model: profile.agent.model.model });
+    }
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { profiles } }));
+    else for (const profile of profiles) console.log(`${profile.id}  ${profile.title}  ${profile.agent}  ${profile.model}  ${profile.file}`);
+    return 0;
+  }
+  throw new CliError(`unknown profile action: ${action}`, 2);
+}
+
+async function runtimeCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "list";
+  if (action === "start") {
+    const profile = flag(parsed.flags, "profile") === "full" ? "full" : "lite";
+    const result = await startManagedRuntime({ profile, keepVolumes: has(parsed.flags, "keep") });
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok: true, data: result }));
+    } else {
+      console.log(`runtime ${result.runtime.id} ready at ${result.runtime.baseUrl}`);
+      console.log(`connection ${result.connection.id} · ${result.agents.length} agent(s)`);
+    }
+    return 0;
+  }
+  if (action === "list") {
+    const runtimes = await listManagedRuntimes();
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { runtimes } }));
+    else if (runtimes.length === 0) console.log("no managed runtimes");
+    else for (const runtime of runtimes) console.log(`${runtime.id}  ${runtime.profile}  ${runtime.status}  ${runtime.baseUrl}`);
+    return 0;
+  }
+  if (action === "stop") {
+    const id = parsed.positionals[1];
+    if (!id) throw new CliError("runtime stop requires an id", 2);
+    const runtime = await stopManagedRuntime(id, { removeVolumes: !has(parsed.flags, "keep-volumes") });
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: runtime }));
+    else console.log(`stopped ${runtime.id}`);
+    return 0;
+  }
+  if (action === "logs") {
+    const id = parsed.positionals[1];
+    if (!id) throw new CliError("runtime logs requires an id", 2);
+    const logs = await managedRuntimeLogs(id);
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { logs } }));
+    else console.log(logs);
+    return 0;
+  }
+  throw new CliError(`unknown runtime action: ${action}`, 2);
+}
+
 async function validateCommand(parsed: Parsed): Promise<number> {
   const suitePath = parsed.positionals[0];
   if (!suitePath) throw new CliError("validate requires a suite path", 2);
@@ -168,9 +333,37 @@ async function validateCommand(parsed: Parsed): Promise<number> {
 async function runCommand(parsed: Parsed): Promise<number> {
   const suitePath = parsed.positionals[0];
   const targetPath = flag(parsed.flags, "target");
-  if (!suitePath || !targetPath) throw new CliError("run requires <suite> and --target <file>", 2);
+  const connectionId = flag(parsed.flags, "connection");
+  const agentId = flag(parsed.flags, "agent");
+  if (!suitePath) throw new CliError("run requires <suite> and --target <file> or --connection <id> --agent <id>", 2);
+  if (!targetPath && !(connectionId && agentId)) {
+    throw new CliError("run requires --target <file> or --connection <id> --agent <id>", 2);
+  }
   const suite = await loadSuite(suitePath);
-  const targetConfig = await loadTargetConfig(targetPath);
+  let targetConfig;
+  let runtime;
+  if (connectionId && agentId) {
+    const resolved = await resolveAgentTarget(connectionId, agentId);
+    targetConfig = resolved.target;
+    runtime = {
+      mode: "attached" as const,
+      connectionId,
+      baseUrl: resolved.connection.baseUrl,
+      ...(resolved.connection.tenantId ? { tenantId: resolved.connection.tenantId } : {}),
+      authType: resolved.connection.authType,
+      agent: {
+        id: resolved.agent.id,
+        name: resolved.agent.name,
+        ...(resolved.agent.latestVersion !== undefined ? { version: resolved.agent.latestVersion } : {}),
+        ...(resolved.agent.latestVersionId ? { versionId: resolved.agent.latestVersionId } : {}),
+        ...(resolved.agent.deploymentId ? { deploymentId: resolved.agent.deploymentId } : {}),
+        ...(resolved.agent.model ? { model: resolved.agent.model } : {}),
+      },
+      ...(resolved.connection.serverVersion ? { serverVersion: resolved.connection.serverVersion } : {}),
+    };
+  } else {
+    targetConfig = await loadTargetConfig(targetPath!);
+  }
   const target = createTargetRegistry().create(targetConfig);
   const environmentResolver = createEnvironmentRegistry();
   const k = Number(flag(parsed.flags, "trials") ?? 1);
@@ -184,7 +377,8 @@ async function runCommand(parsed: Parsed): Promise<number> {
       suite,
       suitePath,
       target: targetConfig,
-      targetPath,
+      ...(targetPath ? { targetPath } : {}),
+      ...(runtime ? { runtime } : {}),
       targetAdapter: target,
       environmentResolver,
       k,
@@ -356,6 +550,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return 0;
   }
   switch (parsed.command) {
+    case "connect":
+      return connectCommand(parsed);
+    case "connections":
+      return connectionsCommand(parsed);
+    case "agents":
+      return agentsCommand(parsed);
+    case "profile":
+      return profileCommand(parsed);
+    case "runtime":
+      return runtimeCommand(parsed);
     case "validate":
       return validateCommand(parsed);
     case "run":

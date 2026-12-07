@@ -258,6 +258,7 @@ export interface TargetConfig {
   baseUrl?: string;
   apiKey?: string;
   agentId?: string;
+  deploymentId?: string;
   model?: string;
   provider?: "openai" | "anthropic";
   command?: string;
@@ -390,6 +391,30 @@ export interface RunSummary {
   tasks: TaskSummary[];
 }
 
+export interface RunRuntimeAgent {
+  id: string;
+  name: string;
+  version?: number;
+  versionId?: string;
+  deploymentId?: string;
+  model?: string;
+  profileId?: string;
+  profileHash?: string;
+}
+
+export interface RunRuntimeMetadata {
+  mode: "file" | "attached" | "managed";
+  connectionId?: string;
+  baseUrl?: string;
+  tenantId?: string;
+  authType?: "apiKey" | "oauth";
+  agent?: RunRuntimeAgent;
+  serverVersion?: string;
+  executionMode?: string;
+  imageDigest?: string;
+  stackProfile?: string;
+}
+
 export interface RunManifest {
   schemaVersion: typeof BUNDLE_SCHEMA_VERSION;
   runId: string;
@@ -397,6 +422,7 @@ export interface RunManifest {
   completedAt?: string;
   harnessVersion: string;
   target: TargetConfig;
+  runtime?: RunRuntimeMetadata;
   suite: { id: string; title: string; schemaVersion: string };
   source?: { suitePath?: string; targetPath?: string };
   cliArgs: string[];

@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -66,6 +67,10 @@ describe("Evals UI server", () => {
     const targets = await json("/api/targets");
     expect(targets.body.targets.some((target) => target.adapter === "fixture" && target.internal)).toBe(true);
     expect(targets.body.targets.some((target) => target.example)).toBe(true);
+    const profiles = await json("/api/profiles");
+    expect(profiles.body.profiles.some((profile) => profile.id === "faq-agent")).toBe(true);
+    const runtimes = await json("/api/runtimes");
+    expect(Array.isArray(runtimes.body.runtimes)).toBe(true);
   });
 
   it("lists task templates as selectable task files", async () => {
@@ -222,6 +227,109 @@ describe("Evals UI server", () => {
     const tasks = await json("/api/tasks");
     expect(tasks.body.tasks.some((task) => task.suitePath === created.body.path && task.source === "manual")).toBe(true);
     await rm(join(process.cwd(), created.body.path), { force: true });
+  });
+
+  it("connects to an agent server and exposes its agents", async () => {
+    const agentServer = createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/health") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ status: "ok" }));
+        return;
+      }
+      if (url.pathname === "/v1/auth/me") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [], serverVersion: "test" }));
+        return;
+      }
+      if (url.pathname === "/v1/agents") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ agents: [{ id: "agent-test", name: "Test Agent", latest_version: 1, deployment_id: "deployment-test", model: "test/model" }] }));
+        return;
+      }
+      response.writeHead(404);
+      response.end("not found");
+    });
+    await new Promise((resolve) => agentServer.listen(0, "127.0.0.1", resolve));
+    const address = agentServer.address();
+    if (!address || typeof address === "string") throw new Error("no address");
+    let connectionId;
+    try {
+      const created = await json("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", label: "Mock server" }),
+      });
+      expect(created.response.status).toBe(201);
+      expect(created.body.connection.hasApiKey).toBe(true);
+      expect(created.body.agents[0].name).toBe("Test Agent");
+      connectionId = created.body.connection.id;
+      const agents = await json("/api/agents");
+      expect(agents.body.agents.some((agent) => agent.connectionId === connectionId && agent.id === "agent-test")).toBe(true);
+      const listed = await json("/api/connections");
+      expect(listed.body.connections.some((connection) => connection.id === connectionId && !("apiKey" in connection))).toBe(true);
+    } finally {
+      if (connectionId) await json(`/api/connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+      await new Promise((resolve) => agentServer.close(resolve));
+    }
+  });
+
+  it("completes browser OAuth and stores an oauth connection", async () => {
+    const agentServer = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (status, value) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(value));
+      };
+      if (url.pathname === "/health") return send(200, { status: "ok" });
+      if (url.pathname === "/oauth/authorize") {
+        const redirect = new URL(url.searchParams.get("redirect_uri"));
+        redirect.searchParams.set("code", "ui-code");
+        redirect.searchParams.set("state", url.searchParams.get("state"));
+        response.writeHead(302, { location: redirect.toString() });
+        response.end();
+        return;
+      }
+      if (url.pathname === "/oauth/token") {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        return send(200, { access_token: "ui-oauth-token", token_type: "Bearer", expires_in: 3600, scope: "agents:read" });
+      }
+      if (url.pathname === "/v1/auth/me") return send(200, { tenantId: "tenant-oauth", principalId: "principal-oauth", role: "user", grants: [] });
+      if (url.pathname === "/v1/agents") return send(200, { agents: [{ id: "oauth-agent", name: "OAuth Agent", latest_version: 1, deployment_id: "oauth-deployment", model: "test/model" }] });
+      send(404, { error: { message: "not found" } });
+    });
+    await new Promise((resolve) => agentServer.listen(0, "127.0.0.1", resolve));
+    const address = agentServer.address();
+    if (!address || typeof address === "string") throw new Error("no address");
+    let connectionId;
+    try {
+      const started = await json("/api/connections/oauth/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: `http://127.0.0.1:${address.port}`, label: "OAuth server" }),
+      });
+      expect(started.response.status).toBe(202);
+      const authorization = await fetch(started.body.authUrl, { redirect: "manual" });
+      expect(authorization.status).toBe(302);
+      const callback = authorization.headers.get("location");
+      const callbackResponse = await fetch(callback);
+      expect(callbackResponse.status).toBe(200);
+      const deadline = Date.now() + 5000;
+      let status;
+      while (Date.now() < deadline) {
+        status = await json(`/api/connections/oauth/status?session=${encodeURIComponent(started.body.sessionId)}`);
+        if (status.body.status !== "pending") break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(status.body.status).toBe("ready");
+      expect(status.body.connection.authType).toBe("oauth");
+      expect(status.body.agents[0].name).toBe("OAuth Agent");
+      connectionId = status.body.connection.id;
+    } finally {
+      if (connectionId) await json(`/api/connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+      await new Promise((resolve) => agentServer.close(resolve));
+    }
   });
 
   it("persists a full task definition and rejects invalid tasks", async () => {

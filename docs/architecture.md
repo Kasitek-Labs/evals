@@ -49,11 +49,24 @@ environments  targets
 
 `ui/server.mjs` is a localhost-only Node HTTP server. It reads suites, targets, and bundles from the workspace, and starts CLI runs as child processes. The browser never receives provider credentials.
 
-The UI is organized as pages rather than one long dashboard: Runs, Launch, Tasks, Targets, and Compare. Run detail has Summary, Trials, Config, and Artifacts tabs. The Launch page defaults to a task-file table, with a suite selector and a manual editor as alternates. Selecting one or many rows runs those tasks directly; selections are materialized as temporary suites under `.runtime/suites/`.
+The UI is organized as pages rather than one long dashboard: Runs, Launch, Agents, Tasks, Targets, and Compare. Run detail has Summary, Trials, Config, and Artifacts tabs. The Launch page defaults to a task-file table, with a suite selector and a manual editor as alternates. Selecting one or many rows runs those tasks directly; selections are materialized as temporary suites under `.runtime/suites/`.
 
 Pre-made tasks are a normal suite in `suites/templates/templates.yaml`, so they run without copies. `POST /api/tasks/import` accepts `.yaml`, `.yml`, or `.json` task and suite files, validates them with the same `validateSuite` used by the CLI, and writes them to `suites/imported/`. The table reads `GET /api/tasks`, which flattens each suite into task rows and marks them as template, imported, or suite tasks. Manual tasks are written to `suites/tasks/`.
 
 The manual editor has Form and JSON modes. Both submit a full TaskSpec to `POST /api/tasks`, which validates it with the same `validateSuite` used by the CLI before writing YAML. Form covers the common fields; JSON exposes the complete contract, including turn actions, approval directives, arbitrary grader variants, and full reference solutions.
+
+## Agent connections and profiles
+
+The primary UI flow connects to an agent server and evaluates an agent from that server.
+
+- `AgentServerClient` talks to `/health`, `/v1/auth/me`, `/v1/agents`, `/v1/sessions`, tools, and knowledge bases.
+- Connections and credentials live in `.runtime/connections.json` (ignored by git, mode 0600) and are never written to Run Bundles.
+- Browser auth uses OAuth 2.0 Authorization Code + PKCE with a loopback callback. The agent server issues a scoped eval API key after the user signs in and approves the client.
+- An Agent Profile is a JSON document describing an eval agent: instructions, model, tools, knowledge bases, retrieval/citation settings, and metadata. Applying a profile is idempotent: it ensures tools and knowledge, uploads fixture documents, waits for indexing, creates or versions the agent, and deploys it.
+- The run request accepts a connection ID and agent ID. The harness builds an in-memory `kasitek-server` target and records the connection, tenant, agent version, deployment, model, and profile hash in the run manifest. `deploymentId` is pinned when available.
+- The managed runtime provider starts a local agent-server Compose stack with a random eval API key and tenant. Lite runs Postgres, API, worker, and knowledge worker; full adds the execution engine. The resulting runtime is used through the same connection and agent-selection flow.
+
+Target YAML files remain the advanced CI/automation interface. They are no longer required for local UI evaluation.
 
 ## Non-goals
 

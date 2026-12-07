@@ -18,6 +18,7 @@
     <nav class="topnav" aria-label="Main">
       <a href="#/runs" data-nav="runs">Runs</a>
       <a href="#/launch" data-nav="launch">Launch</a>
+      <a href="#/agents" data-nav="agents">Agents</a>
       <a href="#/tasks" data-nav="tasks">Tasks</a>
       <a href="#/targets" data-nav="targets">Targets</a>
     </nav>
@@ -288,6 +289,88 @@
           <pre id="launch-log" class="log" hidden></pre>
         </form>
       </div>
+    </section>
+
+    <section id="view-agents" class="view" hidden>
+      <div class="page-head">
+        <div>
+          <p class="kicker">Agent servers</p>
+          <h1>Agents</h1>
+          <p class="sub">Connect to an agent server, pick the agent to evaluate, and launch tasks.</p>
+        </div>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Connect an agent server</h2></div>
+        <form id="connection-form">
+          <div class="form-grid three">
+            <label class="field">Server URL<input id="connection-url" value="http://127.0.0.1:3100" placeholder="http://127.0.0.1:3100" autocomplete="off"></label>
+            <label class="field">API key<input id="connection-key" type="password" placeholder="sk_..." autocomplete="off"></label>
+            <label class="field">Label<input id="connection-label" placeholder="Local agent server" autocomplete="off"></label>
+          </div>
+          <div class="actions">
+            <button type="submit" class="button primary">Connect with API key</button>
+            <button type="button" id="connection-oauth" class="button secondary">Sign in with browser</button>
+            <span id="connection-status" class="field-hint"></span>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Connection</th><th>URL</th><th>Tenant</th><th>Auth</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="connection-list"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Available agents</h2>
+          <button type="button" id="agents-refresh" class="button secondary">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Agent</th><th>Connection</th><th>Version</th><th>Deployment</th><th>Model</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="agents-list"></tbody>
+          </table>
+        </div>
+        <p id="agents-empty" class="empty" hidden>No agents available. Connect a server or apply an agent profile.</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Local managed runtime</h2>
+          <div class="row-actions">
+            <select id="runtime-profile" class="inline-select">
+              <option value="lite">Lite</option>
+              <option value="full">Full</option>
+            </select>
+            <button type="button" id="runtime-start" class="button secondary">Start stack</button>
+            <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
+          </div>
+        </div>
+        <p class="field-hint">Starts the local agent-server stack with Postgres, API, worker, and knowledge worker. Full adds the execution engine. Docker or Podman is required.</p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Runtime</th><th>Profile</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="runtime-list"></tbody>
+          </table>
+        </div>
+        <pre id="runtime-logs" class="log" hidden></pre>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Agent profiles</h2>
+          <button type="button" id="profiles-refresh" class="button secondary">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Profile</th><th>Agent</th><th>Model</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="profiles-list"></tbody>
+          </table>
+        </div>
+        <p id="profiles-empty" class="empty" hidden>No agent profiles found in <code>profiles/</code>.</p>
+      </section>
     </section>
 
     <section id="view-tasks" class="view" hidden>
