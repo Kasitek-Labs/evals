@@ -1,0 +1,92 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const packagesDir = join(root, "packages");
+
+const packageDeps = {
+  "@kasitek/evals-contracts": [],
+  "@kasitek/evals-core": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-environments": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-targets": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-cli": [
+    "@kasitek/evals-contracts",
+    "@kasitek/evals-core",
+    "@kasitek/evals-environments",
+    "@kasitek/evals-targets",
+  ],
+};
+
+const external = new Set(["yaml", "ajv", "ajv-formats"]);
+const forbidden = [/^products\//, /^services\//, /^apps\//, /^\.\.\/kasitek-/, /^\.\.\/\.\.\/kasitek-/, /^file:/, /^\/home\//];
+
+function fail(message) {
+  console.error(`boundary check: ${message}`);
+  process.exitCode = 1;
+}
+
+async function walk(dir) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "dist") continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await walk(path)));
+    else if (entry.name.endsWith(".ts") || entry.name.endsWith(".mjs")) out.push(path);
+  }
+  return out;
+}
+
+const packageNames = new Map();
+for (const entry of await readdir(packagesDir, { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue;
+  const pkgPath = join(packagesDir, entry.name, "package.json");
+  const pkg = JSON.parse(await readFile(pkgPath, "utf8"));
+  packageNames.set(pkg.name, join(packagesDir, entry.name));
+  const allowed = packageDeps[pkg.name];
+  if (!allowed) {
+    fail(`unknown package ${pkg.name}`);
+    continue;
+  }
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    if (dep.startsWith("@kasitek/") && !allowed.includes(dep)) {
+      fail(`${pkg.name} may not depend on ${dep}`);
+    }
+  }
+}
+
+for (const [pkgName, pkgDir] of packageNames) {
+  const allowed = packageDeps[pkgName];
+  for (const file of await walk(pkgDir)) {
+    const source = await readFile(file, "utf8");
+    const specifiers = [
+      ...source.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g),
+      ...source.matchAll(/import\s*["']([^"']+)["']/g),
+    ].map((match) => match[1]);
+    for (const specifier of specifiers) {
+      if (forbidden.some((pattern) => pattern.test(specifier))) {
+        fail(`${relative(root, file)} imports forbidden path ${specifier}`);
+      }
+      if (specifier.startsWith(".")) continue;
+      if (specifier.startsWith("node:")) {
+        if (pkgName === "@kasitek/evals-contracts") {
+          fail(`${relative(root, file)} imports node builtin in contracts`);
+        }
+        continue;
+      }
+      if (specifier.startsWith("@kasitek/")) {
+        if (!allowed.includes(specifier)) {
+          fail(`${relative(root, file)} imports disallowed workspace package ${specifier}`);
+        }
+        continue;
+      }
+      const rootName = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0];
+      if (!external.has(rootName)) {
+        fail(`${relative(root, file)} imports undeclared external package ${specifier}`);
+      }
+    }
+  }
+}
+
+if (process.exitCode) process.exit(process.exitCode);
+console.log("boundary check: ok");

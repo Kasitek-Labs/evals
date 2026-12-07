@@ -1,17 +1,5 @@
-# KasiTek Evals Harness (`kasitek-evals-harness`)
+# KasiTek Evals Harness
 
-Standalone repository for the KasiTek agent evaluation control plane (`services/evals`) and evaluation web UI (`apps/evals`), separated from the `kastek` monorepo.
+Standalone evaluation harness for AI agents. Work in progress toward the clean-room `v0.1.0` vertical slice.
 
-## Packages
-
-- [`services/evals`](./services/evals) (`@kasitek/evals-service`) — Evaluation control-plane API, PostgreSQL migrations (`evals.*`), sandbox/environment registry, dataset & attempt runner, deterministic + LLM judge graders, Harbor-style job bundle exporter, CLI, and release gate.
-- [`apps/evals`](./apps/evals) (`@kasitek/evals`) — React/Vite evaluation dashboard and proxy server for managing environments/sandboxes, datasets, runs, interactive agent chat, and outcomes.
-
-## Quick Commands
-
-```sh
-pnpm install
-pnpm typecheck
-pnpm build
-pnpm test
-```
+See `docs/architecture.md`, `docs/contracts.md`, and `linear-export/kasitek-evals-harness-v0.1.0-implementation-plan.md` in the parent workspace.
