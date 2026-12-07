@@ -18,7 +18,7 @@ const packageDeps = {
   ],
 };
 
-const external = new Set(["yaml", "ajv", "ajv-formats"]);
+const external = new Set(["yaml", "ajv", "ajv-formats", "json-source-map", "vitest"]);
 const forbidden = [/^products\//, /^services\//, /^apps\//, /^\.\.\/kasitek-/, /^\.\.\/\.\.\/kasitek-/, /^file:/, /^\/home\//];
 
 function fail(message) {
