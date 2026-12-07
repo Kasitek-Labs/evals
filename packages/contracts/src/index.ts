@@ -379,6 +379,7 @@ export interface RunManifest {
   harnessVersion: string;
   target: TargetConfig;
   suite: { id: string; title: string; schemaVersion: string };
+  source?: { suitePath?: string; targetPath?: string };
   cliArgs: string[];
   gitSha?: string;
   environment: { node: string; platform: string };

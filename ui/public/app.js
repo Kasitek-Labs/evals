@@ -4,11 +4,15 @@ const state = {
   results: [],
   selected: new Set(),
   activeRun: null,
-  pollTimer: null,
+  activeRunTimer: null,
+  launchMode: "suite",
   detail: null,
+  detailBundle: null,
   trials: [],
-  filter: "all",
+  trialFilter: "all",
   activeTrial: null,
+  runTab: "summary",
+  toastTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -24,14 +28,12 @@ async function api(path, options = {}) {
   return payload;
 }
 
-function setLog(text) {
-  $("log").textContent = text;
-  $("log").scrollTop = $("log").scrollHeight;
-}
-
-function appendLog(text) {
-  $("log").textContent += `${$("log").textContent.endsWith("\n") ? "" : "\n"}${text}`;
-  $("log").scrollTop = $("log").scrollHeight;
+function toast(message) {
+  const element = $("toast");
+  element.textContent = message;
+  element.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { element.hidden = true; }, 4500);
 }
 
 function percent(value) {
@@ -46,15 +48,21 @@ function money(value) {
 function formatTime(value) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
-function setRunStatus(status) {
-  const element = $("run-status");
-  element.textContent = status || "idle";
-  element.className = `status ${status || "idle"}`;
-  $("stop").disabled = status !== "running";
-  $("start").disabled = status === "running";
+function pill(status, text = status) {
+  const element = document.createElement("span");
+  element.className = `pill ${status || ""}`;
+  element.textContent = text;
+  return element;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
 function option(select, value, label) {
@@ -64,254 +72,427 @@ function option(select, value, label) {
   select.appendChild(item);
 }
 
-function renderSelects() {
-  const suite = $("suite");
-  const target = $("target");
-  const suiteValue = suite.value;
-  const targetValue = target.value;
-  suite.replaceChildren();
-  target.replaceChildren();
-  for (const item of state.suites) {
-    if (item.error) continue;
-    option(suite, item.path, `${item.title || item.id} (${item.taskCount} tasks)`);
-  }
-  for (const item of state.targets) {
-    if (item.error) continue;
-    option(target, item.path, `${item.title || item.id} · ${item.adapter}`);
-  }
-  if ([...suite.options].some((item) => item.value === suiteValue)) suite.value = suiteValue;
-  else {
-    const preferred = state.suites.find((item) => item.id === "smoke" || item.path.includes("/smoke/"));
-    if (preferred && !preferred.error) suite.value = preferred.path;
-  }
-  if ([...target.options].some((item) => item.value === targetValue)) target.value = targetValue;
-  else {
-    const preferred = state.targets.find((item) => item.adapter === "fixture");
-    if (preferred && !preferred.error) target.value = preferred.path;
+function showView(name) {
+  for (const view of document.querySelectorAll(".view")) view.hidden = true;
+  const target = $(`view-${name}`) || $("view-not-found");
+  target.hidden = false;
+  for (const link of document.querySelectorAll("[data-nav]")) {
+    link.classList.toggle("active", link.dataset.nav === name);
   }
 }
 
-function renderResults() {
-  const host = $("results");
-  host.replaceChildren();
-  if (state.results.length === 0) {
-    const row = document.createElement("tr");
-    const cell = document.createElement("td");
-    cell.colSpan = 11;
-    cell.className = "empty";
-    cell.textContent = "No results yet.";
-    row.appendChild(cell);
-    host.appendChild(row);
-    return;
-  }
-  for (const item of state.results) {
-    const summary = item.summary;
-    const row = document.createElement("tr");
-    row.dataset.bundle = item.bundle;
-
-    const selectCell = document.createElement("td");
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = state.selected.has(item.bundle);
-    check.addEventListener("click", (event) => event.stopPropagation());
-    check.addEventListener("change", () => {
-      if (check.checked) state.selected.add(item.bundle);
-      else state.selected.delete(item.bundle);
-      $("compare-button").disabled = state.selected.size < 2;
-    });
-    selectCell.appendChild(check);
-
-    const cells = [
-      selectCell,
-      formatTime(summary.completedAt),
-      summary.targetId,
-      summary.suiteId,
-      `${summary.totalTasks} / ${summary.totalTrials}`,
-      percent(summary.passAt1),
-      percent(summary.passAtK),
-      percent(summary.passPowerK),
-      String(summary.hardGateViolations),
-      `${summary.latencyP50Ms}ms`,
-      money(summary.costPerPassedTask),
-    ];
-    for (const value of cells) {
-      if (value instanceof HTMLElement) row.appendChild(value);
-      else {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        row.appendChild(cell);
-      }
-    }
-    row.addEventListener("click", () => void openInspector(item.bundle));
-    host.appendChild(row);
-  }
+function parseRoute() {
+  const raw = location.hash.replace(/^#/, "") || "/runs";
+  const [pathPart, queryPart = ""] = raw.split("?");
+  return {
+    segments: pathPart.split("/").filter(Boolean),
+    query: new URLSearchParams(queryPart),
+  };
 }
 
-function renderCompare(comparison) {
-  const host = $("compare-body");
-  host.replaceChildren();
-  host.classList.remove("empty");
-  const table = document.createElement("table");
-  const head = document.createElement("thead");
-  const headRow = document.createElement("tr");
-  for (const label of ["Task", ...comparison.runs.map((run) => run.targetId)]) {
-    const th = document.createElement("th");
-    th.textContent = label;
-    headRow.appendChild(th);
-  }
-  head.appendChild(headRow);
-  table.appendChild(head);
-  const body = document.createElement("tbody");
-  for (const task of comparison.tasks) {
-    const row = document.createElement("tr");
-    const name = document.createElement("td");
-    name.textContent = task.title;
-    row.appendChild(name);
-    for (const result of task.results) {
-      const cell = document.createElement("td");
-      cell.textContent = `${result.passed}/${result.attempts}${result.hardGateViolations ? " ⚠" : ""}`;
-      row.appendChild(cell);
-    }
-    body.appendChild(row);
-  }
-  table.appendChild(body);
-  host.appendChild(table);
-  $("compare-status").textContent = `${comparison.runs.length} runs compared`;
-}
-
-async function loadResults() {
-  const payload = await api("/api/results");
-  state.results = payload.results || [];
-  renderResults();
+function navigate(path) {
+  location.hash = path;
 }
 
 async function loadStatic() {
   const [suites, targets] = await Promise.all([api("/api/suites"), api("/api/targets")]);
   state.suites = suites.suites || [];
   state.targets = targets.targets || [];
-  renderSelects();
-  renderHealthButtons();
+  populateSelects();
+  renderTasks();
+  renderTargets();
 }
 
-function renderHealthButtons() {
-  const host = $("health-buttons");
-  host.replaceChildren();
-  for (const target of state.targets) {
-    if (target.error) continue;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "secondary";
-    button.textContent = target.title || target.id;
-    button.addEventListener("click", () => void checkHealth(target));
-    host.appendChild(button);
+async function loadResults() {
+  const payload = await api("/api/results");
+  state.results = payload.results || [];
+  renderRuns();
+}
+
+function populateSelects() {
+  const suiteSelect = $("launch-suite");
+  const targetSelect = $("launch-target");
+  const currentSuite = suiteSelect.value;
+  const currentTarget = targetSelect.value;
+  suiteSelect.replaceChildren();
+  targetSelect.replaceChildren();
+  for (const item of state.suites) {
+    if (item.error) continue;
+    option(suiteSelect, item.path, `${item.title || item.id} · ${item.taskCount} tasks`);
   }
-}
-
-async function checkHealth(target) {
-  const log = $("health-log");
-  log.textContent = `Checking ${target.title || target.id}…`;
-  try {
-    const payload = await api(`/api/health?target=${encodeURIComponent(target.path)}`);
-    log.textContent = payload.output || `exit ${payload.code}`;
-  } catch (error) {
-    log.textContent = error.message;
+  for (const item of state.targets) {
+    if (item.error) continue;
+    option(targetSelect, item.path, `${item.title || item.id} · ${item.adapter}`);
   }
+  const preferredSuite = state.suites.find((item) => item.id === "smoke" || item.path.includes("/smoke/"));
+  const preferredTarget = state.targets.find((item) => item.adapter === "fixture");
+  if (currentSuite) suiteSelect.value = currentSuite;
+  else if (preferredSuite) suiteSelect.value = preferredSuite.path;
+  if (currentTarget) targetSelect.value = currentTarget;
+  else if (preferredTarget) targetSelect.value = preferredTarget.path;
 }
 
-function startPolling(runId) {
-  if (state.pollTimer) clearInterval(state.pollTimer);
-  state.activeRun = runId;
-  const tick = async () => {
-    try {
-      const run = await api(`/api/runs/${runId}`);
-      setLog(run.log || "Running…");
-      setRunStatus(run.status);
-      if (run.summary) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-        setRunStatus(run.status);
-        await loadResults();
-      } else if (run.status === "failed" || run.status === "cancelled") {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-      }
-    } catch (error) {
-      setLog(error.message);
-    }
-  };
-  void tick();
-  state.pollTimer = setInterval(tick, 600);
+function updateSelection() {
+  $("selection-label").textContent = `${state.selected.size} selected`;
+  $("compare-selected").disabled = state.selected.size < 2;
+  $("clear-selection").disabled = state.selected.size === 0;
 }
 
-async function startRun(event) {
-  event?.preventDefault();
-  const suite = $("suite").value;
-  const target = $("target").value;
-  if (!suite || !target) return;
-  const tags = $("tags").value.split(",").map((item) => item.trim()).filter(Boolean);
-  try {
-    setRunStatus("running");
-    setLog("Starting run…");
-    const payload = await api("/api/runs", {
-      method: "POST",
-      body: {
-        suite,
-        target,
-        trials: Number($("trials").value) || 1,
-        concurrency: Number($("concurrency").value) || 4,
-        tags,
-      },
+function renderActiveRun() {
+  const card = $("active-run");
+  if (!state.activeRun) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  $("active-run-title").textContent = `Run ${state.activeRun.id.slice(0, 8)}`;
+  $("active-run-status").className = `pill ${state.activeRun.status}`;
+  $("active-run-status").textContent = state.activeRun.status;
+  $("active-run-log").textContent = state.activeRun.log || "Starting…";
+  $("active-run-log").scrollTop = $("active-run-log").scrollHeight;
+  $("active-run-stop").disabled = state.activeRun.status !== "running";
+}
+
+function renderRuns() {
+  const body = $("results");
+  body.replaceChildren();
+  $("runs-empty").hidden = state.results.length > 0;
+  for (const item of state.results) {
+    const summary = item.summary;
+    const row = document.createElement("tr");
+    const checkCell = document.createElement("td");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = state.selected.has(item.bundle);
+    check.addEventListener("change", () => {
+      if (check.checked) state.selected.add(item.bundle);
+      else state.selected.delete(item.bundle);
+      updateSelection();
     });
-    startPolling(payload.id);
+    checkCell.appendChild(check);
+    row.appendChild(checkCell);
+
+    const runCell = document.createElement("td");
+    const runLink = el("a", "row-title", item.bundle);
+    runLink.href = `#/runs/${encodeURIComponent(item.bundle)}`;
+    runCell.append(runLink, el("div", "row-sub", summary.runId.slice(0, 8)));
+    row.appendChild(runCell);
+
+    const statusCell = document.createElement("td");
+    statusCell.appendChild(pill(summary.status));
+    row.appendChild(statusCell);
+    row.appendChild(el("td", "", summary.targetId));
+    row.appendChild(el("td", "", summary.suiteId));
+    row.appendChild(el("td", "", `${percent(summary.passAt1)} (${summary.totalTrials})`));
+    row.appendChild(el("td", "", percent(summary.passAtK)));
+    row.appendChild(el("td", "", String(summary.hardGateViolations)));
+    row.appendChild(el("td", "", `${summary.latencyP50Ms}ms`));
+    row.appendChild(el("td", "", formatTime(summary.completedAt)));
+
+    const actions = document.createElement("td");
+    const group = el("div", "row-actions");
+    const open = el("a", "button secondary", "Open");
+    open.href = `#/runs/${encodeURIComponent(item.bundle)}`;
+    group.appendChild(open);
+    const rerun = el("button", "button secondary", "Re-run");
+    rerun.type = "button";
+    rerun.disabled = !(item.source?.suitePath && item.source?.targetPath);
+    rerun.title = rerun.disabled ? "Original suite and target paths are not available" : "Re-run this suite against the same target";
+    rerun.addEventListener("click", () => rerunBundle(item));
+    group.appendChild(rerun);
+    const remove = el("button", "button danger", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", () => void deleteBundle(item.bundle));
+    group.appendChild(remove);
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+  updateSelection();
+  renderActiveRun();
+}
+
+function localPath(path, segment) {
+  if (!path) return path;
+  const marker = `/${segment}/`;
+  const index = String(path).indexOf(marker);
+  return index >= 0 ? String(path).slice(index + 1) : path;
+}
+
+function rerunBundle(item) {
+  if (!item?.source?.suitePath || !item?.source?.targetPath) {
+    toast("Original suite and target paths are not available for this bundle.");
+    return;
+  }
+  const params = new URLSearchParams({
+    suite: localPath(item.source.suitePath, "suites"),
+    target: localPath(item.source.targetPath, "targets"),
+  });
+  navigate(`/launch?${params}`);
+}
+
+async function deleteBundle(bundle) {
+  if (!window.confirm(`Delete run bundle ${bundle}?`)) return;
+  try {
+    await api(`/api/results/${encodeURIComponent(bundle)}`, { method: "DELETE" });
+    state.selected.delete(bundle);
+    toast("Run deleted.");
+    await loadResults();
+    if (state.detailBundle === bundle) navigate("/runs");
   } catch (error) {
-    setRunStatus("failed");
-    setLog(error.message);
+    toast(error.message);
   }
 }
 
-async function stopRun() {
+async function startRun(payload) {
+  const run = await api("/api/runs", { method: "POST", body: payload });
+  state.activeRun = { id: run.id, status: "running", log: "Starting…" };
+  if (state.activeRunTimer) clearInterval(state.activeRunTimer);
+  state.activeRunTimer = setInterval(() => void pollActiveRun(), 700);
+  renderActiveRun();
+  void pollActiveRun();
+  return run;
+}
+
+async function pollActiveRun() {
   if (!state.activeRun) return;
   try {
-    await api(`/api/runs/${state.activeRun}/stop`, { method: "POST" });
+    const run = await api(`/api/runs/${state.activeRun.id}`);
+    state.activeRun = { ...state.activeRun, status: run.status, log: run.log || "", summary: run.summary, bundle: run.bundle };
+    renderActiveRun();
+    if (run.summary) {
+      clearInterval(state.activeRunTimer);
+      state.activeRunTimer = null;
+      await loadResults();
+      const bundle = run.bundle;
+      state.activeRun = null;
+      renderActiveRun();
+      toast(`Run ${run.status}.`);
+      if (bundle && (parseRoute().segments[0] === "runs" || parseRoute().segments[0] === "launch")) {
+        navigate(`/runs/${encodeURIComponent(bundle)}`);
+      }
+    } else if (run.status === "failed" || run.status === "cancelled") {
+      clearInterval(state.activeRunTimer);
+      state.activeRunTimer = null;
+    }
   } catch (error) {
-    appendLog(error.message);
+    state.activeRun.log += `\n${error.message}`;
+    renderActiveRun();
   }
 }
 
-async function validateSuite() {
-  const suite = $("suite").value;
-  if (!suite) return;
+async function stopActiveRun() {
+  if (!state.activeRun) return;
   try {
-    setLog("Validating suite…");
-    const payload = await api("/api/validate", { method: "POST", body: { suite } });
-    setLog(payload.output || `exit ${payload.code}`);
+    await api(`/api/runs/${state.activeRun.id}/stop`, { method: "POST" });
+    toast("Stopping run…");
   } catch (error) {
-    setLog(error.message);
+    toast(error.message);
   }
 }
 
-async function compareSelected() {
+function compareSelected() {
   if (state.selected.size < 2) return;
+  const params = new URLSearchParams();
+  for (const bundle of state.selected) params.append("bundles", bundle);
+  navigate(`/compare?${params}`);
+}
+
+async function renderCompare() {
+  const { query } = parseRoute();
+  const bundles = query.getAll("bundles");
+  const host = $("compare-body");
+  host.replaceChildren();
+  host.classList.remove("empty");
+  if (bundles.length < 2) {
+    host.className = "empty";
+    host.textContent = "Select at least two runs from the Runs page.";
+    $("compare-sub").textContent = "Select two or more runs.";
+    return;
+  }
   try {
-    const payload = await api("/api/compare", {
-      method: "POST",
-      body: { bundles: [...state.selected] },
-    });
-    renderCompare(payload.data);
+    const payload = await api("/api/compare", { method: "POST", body: { bundles } });
+    const comparison = payload.data;
+    $("compare-sub").textContent = `${comparison.runs.length} runs compared`;
+    const table = el("table", "data-table");
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["Task", ...comparison.runs.map((run) => run.targetId)]) headRow.appendChild(el("th", "", label));
+    head.appendChild(headRow);
+    table.appendChild(head);
+    const body = document.createElement("tbody");
+    for (const task of comparison.tasks) {
+      const row = document.createElement("tr");
+      row.appendChild(el("td", "", task.title));
+      for (const result of task.results) {
+        const cell = el("td", "", `${result.passed}/${result.attempts}${result.hardGateViolations ? " ⚠" : ""}`);
+        if (result.hardGateViolations) cell.style.color = "var(--bad)";
+        row.appendChild(cell);
+      }
+      body.appendChild(row);
+    }
+    table.appendChild(body);
+    host.appendChild(table);
   } catch (error) {
-    $("compare-body").textContent = error.message;
+    host.className = "empty";
+    host.textContent = error.message;
+  }
+}
+
+function setLaunchMode(mode) {
+  state.launchMode = mode;
+  for (const tab of document.querySelectorAll(".source-tab")) tab.classList.toggle("active", tab.dataset.source === mode);
+  $("suite-source").hidden = mode !== "suite";
+  $("single-source").hidden = mode !== "single";
+  $("launch-validate").disabled = mode !== "suite";
+  $("launch-intro-copy").textContent = mode === "single"
+    ? "A single task writes one suite file to suites/tasks/ with a prompt and a contains grader."
+    : "A suite is a versioned set of tasks and graders. Choose one, pick a target, and run k trials.";
+  const runButton = $("launch-run");
+  runButton.textContent = mode === "single" ? "Create and run" : "Start run";
+}
+
+function renderLaunch() {
+  const { query } = parseRoute();
+  populateSelects();
+  if (query.get("suite")) $("launch-suite").value = query.get("suite");
+  if (query.get("target")) $("launch-target").value = query.get("target");
+  setLaunchMode(query.get("mode") === "single" ? "single" : "suite");
+  $("launch-log").hidden = true;
+}
+
+function slugify(value) {
+  return value.toLowerCase().trim().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+}
+
+async function submitLaunch(event) {
+  event.preventDefault();
+  const target = $("launch-target").value;
+  if (!target) { toast("Choose a target."); return; }
+  let suite = $("launch-suite").value;
+  try {
+    if (state.launchMode === "single") {
+      const id = $("task-id").value.trim() || slugify($("task-title").value);
+      const created = await api("/api/tasks", {
+        method: "POST",
+        body: {
+          id,
+          title: $("task-title").value.trim(),
+          prompt: $("task-prompt").value.trim(),
+          expectedContains: $("task-expected").value.trim(),
+          tags: ["single-task"],
+        },
+      });
+      suite = created.path;
+      await loadStatic();
+    }
+    const run = await startRun({
+      suite,
+      target,
+      trials: Number($("launch-trials").value) || 1,
+      concurrency: Number($("launch-concurrency").value) || 4,
+      tags: $("launch-tags").value.split(",").map((item) => item.trim()).filter(Boolean),
+    });
+    toast(`Run ${run.id.slice(0, 8)} started.`);
+    navigate("/runs");
+  } catch (error) {
+    $("launch-log").hidden = false;
+    $("launch-log").textContent = error.message;
+  }
+}
+
+async function validateCurrentSuite() {
+  const suite = $("launch-suite").value;
+  if (!suite) return;
+  $("launch-log").hidden = false;
+  $("launch-log").textContent = "Validating…";
+  try {
+    const result = await api("/api/validate", { method: "POST", body: { suite } });
+    $("launch-log").textContent = result.output || `exit ${result.code}`;
+    toast(result.code === 0 ? "Suite valid." : "Suite validation failed.");
+  } catch (error) {
+    $("launch-log").textContent = error.message;
+  }
+}
+
+function renderTasks() {
+  const body = $("tasks-list");
+  body.replaceChildren();
+  for (const suite of state.suites) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "row-title", suite.title || suite.id || suite.path));
+    row.appendChild(el("td", "", suite.suiteKind || "—"));
+    row.appendChild(el("td", "", String(suite.taskCount ?? "—")));
+    row.appendChild(el("td", "", (suite.tags || []).join(", ") || "—"));
+    row.appendChild(el("td", "row-sub", suite.path));
+    const actions = document.createElement("td");
+    const group = el("div", "row-actions");
+    const run = el("a", "button secondary", "Run");
+    run.href = `#/launch?suite=${encodeURIComponent(suite.path)}`;
+    group.appendChild(run);
+    const validate = el("button", "button secondary", "Validate");
+    validate.type = "button";
+    validate.addEventListener("click", async () => {
+      try {
+        const result = await api("/api/validate", { method: "POST", body: { suite: suite.path } });
+        toast(result.code === 0 ? "Suite valid." : "Suite validation failed.");
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    group.appendChild(validate);
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+}
+
+function renderTargets() {
+  const body = $("targets-list");
+  body.replaceChildren();
+  for (const target of state.targets) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "row-title", target.title || target.id || target.path));
+    row.appendChild(el("td", "", target.adapter || "—"));
+    row.appendChild(el("td", "row-sub", target.path));
+    const healthCell = el("td", "", target.error ? "invalid" : "unknown");
+    if (target.error) healthCell.style.color = "var(--bad)";
+    row.appendChild(healthCell);
+    const actions = document.createElement("td");
+    const group = el("div", "row-actions");
+    const health = el("button", "button secondary", "Health");
+    health.type = "button";
+    health.addEventListener("click", async () => {
+      healthCell.textContent = "checking…";
+      try {
+        const result = await api(`/api/health?target=${encodeURIComponent(target.path)}`);
+        healthCell.textContent = result.code === 0 ? "ok" : "failed";
+        healthCell.style.color = result.code === 0 ? "var(--good)" : "var(--bad)";
+        $("health-log").textContent = result.output || `exit ${result.code}`;
+      } catch (error) {
+        healthCell.textContent = "failed";
+        healthCell.style.color = "var(--bad)";
+        $("health-log").textContent = error.message;
+      }
+    });
+    group.appendChild(health);
+    const run = el("a", "button secondary", "Run");
+    run.href = `#/launch?target=${encodeURIComponent(target.path)}`;
+    group.appendChild(run);
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
   }
 }
 
 function renderTrialList() {
   const host = $("trial-list");
   host.replaceChildren();
-  const trials = state.filter === "failed" ? state.trials.filter((trial) => !trial.passed) : state.trials;
+  const trials = state.trialFilter === "failed" ? state.trials.filter((trial) => !trial.passed) : state.trials;
   for (const trial of trials) {
-    const button = document.createElement("button");
+    const button = el("button", `trial-item${trial.passed ? "" : " fail"}${state.activeTrial === trial.trialId ? " active" : ""}`,
+      `${trial.taskId} #${trial.trial} · ${trial.passed ? "pass" : "fail"} · ${Math.round((trial.score || 0) * 100)}%`);
     button.type = "button";
-    button.className = `trial-item${trial.passed ? "" : " fail"}${state.activeTrial === trial.trialId ? " active" : ""}`;
-    button.textContent = `${trial.taskId} #${trial.trial} · ${trial.passed ? "pass" : "fail"} · ${Math.round((trial.score || 0) * 100)}%`;
     button.addEventListener("click", () => {
       state.activeTrial = trial.trialId;
       renderTrialList();
@@ -319,106 +500,193 @@ function renderTrialList() {
     });
     host.appendChild(button);
   }
-  if (trials.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "No trials in this view.";
-    host.appendChild(empty);
-  }
+  if (trials.length === 0) host.appendChild(el("p", "empty", "No trials in this view."));
 }
 
 function renderTrialDetail(trial) {
   const host = $("trial-detail");
   host.replaceChildren();
-  const title = document.createElement("h3");
-  title.textContent = `${trial.taskTitle} · trial ${trial.trial} · ${trial.status}`;
-  host.appendChild(title);
-  const grades = document.createElement("div");
-  grades.className = "grades";
+  host.appendChild(el("h3", "", `${trial.taskTitle} · trial ${trial.trial} · ${trial.status}`));
   for (const grade of trial.grades || []) {
-    const row = document.createElement("div");
-    row.className = "grade";
-    const status = document.createElement("span");
-    status.className = `grade-status ${grade.status}`;
-    status.textContent = grade.status;
-    const message = document.createElement("span");
-    message.textContent = `${grade.label}: ${grade.message}`;
-    row.append(status, message);
-    grades.appendChild(row);
+    const row = el("div", "grade");
+    row.appendChild(el("span", `grade-status ${grade.status}`, grade.status));
+    row.appendChild(el("span", "", `${grade.label}: ${grade.message}`));
+    host.appendChild(row);
   }
-  host.appendChild(grades);
-  const transcript = document.createElement("div");
-  transcript.className = "transcript";
+  const transcript = el("div", "transcript");
   for (const message of trial.execution?.transcript || []) {
-    const row = document.createElement("div");
-    row.className = "message-row";
-    const role = document.createElement("strong");
-    role.textContent = message.role;
-    const content = document.createElement("div");
-    content.textContent = message.content;
-    row.append(role, content);
+    const row = el("div", "message-row");
+    row.appendChild(el("strong", "", message.role));
+    row.appendChild(el("div", "", message.content));
     transcript.appendChild(row);
   }
   host.appendChild(transcript);
   if (trial.execution?.environmentOutcome) {
-    const pre = document.createElement("pre");
-    pre.className = "raw";
-    pre.textContent = JSON.stringify(trial.execution.environmentOutcome, null, 2);
-    host.appendChild(pre);
+    host.appendChild(el("pre", "code", JSON.stringify(trial.execution.environmentOutcome, null, 2)));
   }
 }
 
-async function openInspector(bundle) {
+function renderRunSummary() {
+  const detail = state.detail;
+  const summary = detail.summary;
+  const cards = $("summary-cards");
+  cards.replaceChildren();
+  const metrics = [
+    ["pass@1", percent(summary.passAt1)],
+    ["pass@k", percent(summary.passAtK)],
+    ["pass^k", percent(summary.passPowerK)],
+    ["Safety", String(summary.hardGateViolations)],
+    ["p50", `${summary.latencyP50Ms}ms`],
+    ["Cost / pass", money(summary.costPerPassedTask)],
+  ];
+  for (const [label, value] of metrics) {
+    const card = el("div", "metric-card");
+    card.append(el("span", "", label), el("strong", "", value));
+    cards.appendChild(card);
+  }
+  const body = $("task-summary");
+  body.replaceChildren();
+  for (const task of summary.tasks) {
+    const row = document.createElement("tr");
+    for (const value of [
+      task.title,
+      `${task.passed}/${task.attempts}`,
+      percent(task.passAtK),
+      percent(task.passPowerK),
+      String(task.hardGateViolations),
+      `${task.latencyP50Ms}ms`,
+      money(task.costUsd),
+    ]) row.appendChild(el("td", "", value));
+    body.appendChild(row);
+  }
+}
+
+function setRunTab(tab) {
+  state.runTab = tab;
+  for (const button of document.querySelectorAll("[data-run-tab]")) button.classList.toggle("active", button.dataset.runTab === tab);
+  for (const panel of document.querySelectorAll("[data-run-panel]")) panel.hidden = panel.dataset.runPanel !== tab;
+}
+
+async function openRunDetail(bundle) {
+  state.detailBundle = bundle;
+  state.runTab = "summary";
+  $("run-breadcrumb").textContent = bundle;
+  $("run-title").textContent = "Loading…";
   try {
     const detail = await api(`/api/results/${encodeURIComponent(bundle)}`);
     state.detail = detail;
     state.trials = detail.trials || [];
     state.activeTrial = null;
-    $("inspector-empty").hidden = true;
-    $("inspector-content").hidden = false;
-    $("inspector-title").textContent = bundle;
-    const summary = detail.summary;
-    $("inspector-summary").textContent = `${summary.status} · ${summary.totalTasks} tasks · ${summary.totalTrials} trials · pass@1 ${percent(summary.passAt1)} · pass@k ${percent(summary.passAtK)} · pass^k ${percent(summary.passPowerK)}`;
-    $("filter-all").classList.toggle("active", state.filter === "all");
-    $("filter-failed").classList.toggle("active", state.filter === "failed");
+    state.trialFilter = "all";
+    $("run-kicker").textContent = `Run · ${detail.summary.status}`;
+    $("run-title").textContent = detail.manifest.suite.title || detail.summary.suiteId;
+    $("run-sub").textContent = `${detail.summary.targetId} · ${detail.summary.runId} · ${formatTime(detail.summary.completedAt)}`;
+    $("run-rerun").disabled = !(detail.manifest.source?.suitePath && detail.manifest.source?.targetPath);
+    $("run-rerun").onclick = () => rerunBundle({ source: detail.manifest.source });
+    $("run-compare").onclick = () => {
+      state.selected = new Set([bundle]);
+      navigate("/runs");
+      toast("Select another run and choose Compare.");
+    };
+    $("run-delete").onclick = () => void deleteBundle(bundle);
+    renderRunSummary();
     renderTrialList();
-    $("trial-detail").replaceChildren();
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "Select a trial.";
-    $("trial-detail").appendChild(empty);
+    $("trial-detail").replaceChildren(el("p", "empty", "Select a trial."));
+    $("run-manifest").textContent = JSON.stringify(detail.manifest, null, 2);
+    $("run-suite").textContent = JSON.stringify(detail.suite, null, 2);
+    const artifacts = $("artifact-list");
+    artifacts.replaceChildren();
+    for (const file of detail.files || []) {
+      const row = document.createElement("tr");
+      row.appendChild(el("td", "row-sub", file.path));
+      row.appendChild(el("td", "", `${Math.ceil(file.size / 1024)} KB`));
+      const linkCell = document.createElement("td");
+      const link = el("a", "button secondary", "Download");
+      link.href = `/api/results/${encodeURIComponent(bundle)}/file?path=${encodeURIComponent(file.path)}`;
+      linkCell.appendChild(link);
+      row.appendChild(linkCell);
+      artifacts.appendChild(row);
+    }
+    setRunTab("summary");
+    for (const button of document.querySelectorAll("[data-run-tab]")) {
+      button.onclick = () => setRunTab(button.dataset.runTab);
+    }
+    $("trial-filter-all").onclick = () => {
+      state.trialFilter = "all";
+      $("trial-filter-all").classList.add("active");
+      $("trial-filter-failed").classList.remove("active");
+      renderTrialList();
+    };
+    $("trial-filter-failed").onclick = () => {
+      state.trialFilter = "failed";
+      $("trial-filter-failed").classList.add("active");
+      $("trial-filter-all").classList.remove("active");
+      renderTrialList();
+    };
   } catch (error) {
-    $("inspector-title").textContent = error.message;
+    $("run-title").textContent = "Run not found";
+    $("run-sub").textContent = error.message;
   }
+}
+
+async function route() {
+  const { segments, query } = parseRoute();
+  const root = segments[0] || "runs";
+  if (root === "runs" && segments[1]) {
+    showView("run");
+    await openRunDetail(decodeURIComponent(segments[1]));
+    return;
+  }
+  if (root === "runs") {
+    showView("runs");
+    await loadResults();
+    return;
+  }
+  if (root === "launch") {
+    showView("launch");
+    await loadStatic();
+    renderLaunch();
+    return;
+  }
+  if (root === "tasks") {
+    showView("tasks");
+    await loadStatic();
+    renderTasks();
+    return;
+  }
+  if (root === "targets") {
+    showView("targets");
+    await loadStatic();
+    renderTargets();
+    return;
+  }
+  if (root === "compare") {
+    showView("compare");
+    await loadStatic();
+    await renderCompare();
+    return;
+  }
+  showView("not-found");
 }
 
 function bind() {
-  $("run-form").addEventListener("submit", startRun);
-  $("stop").addEventListener("click", stopRun);
-  $("validate").addEventListener("click", validateSuite);
-  $("refresh").addEventListener("click", () => void loadResults());
-  $("compare-button").addEventListener("click", compareSelected);
-  $("filter-all").addEventListener("click", () => {
-    state.filter = "all";
-    $("filter-all").classList.add("active");
-    $("filter-failed").classList.remove("active");
-    renderTrialList();
+  $("refresh-runs").addEventListener("click", () => void loadResults());
+  $("compare-selected").addEventListener("click", compareSelected);
+  $("clear-selection").addEventListener("click", () => {
+    state.selected.clear();
+    renderRuns();
   });
-  $("filter-failed").addEventListener("click", () => {
-    state.filter = "failed";
-    $("filter-failed").classList.add("active");
-    $("filter-all").classList.remove("active");
-    renderTrialList();
-  });
-}
-
-async function boot() {
-  bind();
-  try {
-    await Promise.all([loadStatic(), loadResults()]);
-  } catch (error) {
-    setLog(`Failed to load: ${error.message}`);
+  $("active-run-stop").addEventListener("click", stopActiveRun);
+  $("launch-form").addEventListener("submit", submitLaunch);
+  $("launch-validate").addEventListener("click", validateCurrentSuite);
+  for (const tab of document.querySelectorAll(".source-tab")) {
+    tab.addEventListener("click", () => setLaunchMode(tab.dataset.source));
   }
+  $("task-title").addEventListener("input", () => {
+    if (!$("task-id").value.trim()) $("task-id").placeholder = slugify($("task-title").value) || "task-id";
+  });
+  window.addEventListener("hashchange", () => { void route(); });
 }
 
-void boot();
+bind();
+void route().catch((error) => toast(error.message));

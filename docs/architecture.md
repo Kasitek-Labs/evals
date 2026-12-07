@@ -49,6 +49,8 @@ environments  targets
 
 `ui/server.mjs` is a localhost-only Node HTTP server. It reads suites, targets, and bundles from the workspace, and starts CLI runs as child processes. The browser never receives provider credentials.
 
+The UI is organized as pages rather than one long dashboard: Runs, Launch, Tasks, Targets, and Compare. Run detail has Summary, Trials, Config, and Artifacts tabs. The Launch page supports both a versioned suite and an inline single task; single tasks are written to `suites/tasks/`.
+
 ## Non-goals
 
 - Hosted multi-tenant control plane

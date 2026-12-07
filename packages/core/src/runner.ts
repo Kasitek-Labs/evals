@@ -25,6 +25,7 @@ export interface RunOptions {
   suite: SuiteSpec;
   suitePath: string;
   target: TargetConfig;
+  targetPath?: string;
   targetAdapter: TargetAdapter;
   environmentResolver: EnvironmentResolver;
   k?: number;
@@ -89,6 +90,7 @@ export class EvalRunner {
       harnessVersion: "0.1.0",
       target: redactValue(options.target) as unknown as TargetConfig,
       suite: { id: options.suite.id, title: options.suite.title, schemaVersion: options.suite.schemaVersion },
+      source: { suitePath: options.suitePath, ...(options.targetPath ? { targetPath: options.targetPath } : {}) },
       cliArgs: options.cliArgs ?? [],
       ...(gitSha() ? { gitSha: gitSha()! } : {}),
       environment: { node: process.version, platform: process.platform },

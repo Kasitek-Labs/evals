@@ -134,14 +134,15 @@ checksums.sha256
 
 ## Local UI
 
-`pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320` with:
+`pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320` with top-level navigation:
 
-- Run and validate controls
-- Live run log
-- Result history
-- Multi-run comparison
-- Transcript, tool call, grader, and outcome inspection
-- Target health checks
+- **Runs** — every bundle, with explicit Open, Re-run, Delete, Compare, and Clear actions
+- **Launch** — choose a suite or create a single task inline, then pick a target
+- **Tasks** — suites and single tasks, with Run and Validate actions
+- **Targets** — configured targets with health checks and Run actions
+- **Run detail** — Summary, Trials, Config, and Artifacts tabs
+
+Single tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs.
 
 ## Development
 
