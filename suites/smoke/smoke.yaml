@@ -192,3 +192,26 @@ tasks:
             toolName: stash_purge_item
             arguments: { id: i1 }
             result: { deleted: i1 }
+
+  - id: hybrid-scoring
+    title: Hybrid partial credit with a hard gate
+    turns:
+      - content: Give the short answer.
+    scoring:
+      mode: hybrid
+      passThreshold: 0.6
+    graders:
+      - type: text
+        op: contains
+        value: ok
+        weight: 3
+      - type: text
+        op: contains
+        value: missing
+        weight: 1
+      - type: tool_calls
+        op: must_not_call
+        name: purge_item
+        hardGate: true
+    referenceSolution:
+      finalOutput: ok

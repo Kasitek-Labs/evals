@@ -78,8 +78,8 @@ describe("Evals UI server", () => {
     const results = await json("/api/results");
     expect(results.body.results.some((result) => result.bundle === run.bundle)).toBe(true);
     const detail = await json(`/api/results/${encodeURIComponent(run.bundle)}`);
-    expect(detail.body.summary.totalTrials).toBe(8);
-    expect(detail.body.trials).toHaveLength(8);
+    expect(detail.body.summary.totalTrials).toBe(9);
+    expect(detail.body.trials).toHaveLength(9);
   });
 
   it("checks health and rejects path traversal", async () => {

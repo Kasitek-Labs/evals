@@ -14,9 +14,11 @@
     "typecheck": "pnpm -r build && pnpm -r typecheck",
     "test": "pnpm -r build && vitest run",
     "check:boundaries": "node scripts/check-boundaries.mjs",
-    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test",
+    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test && pnpm validate:smoke && pnpm validate:regression",
     "ui": "pnpm build && node ui/server.mjs",
-    "clean": "rm -rf packages/*/dist coverage"
+    "clean": "rm -rf packages/*/dist coverage",
+    "validate:smoke": "node packages/cli/dist/cli.js validate suites/smoke/smoke.yaml",
+    "validate:regression": "node packages/cli/dist/cli.js validate suites/kasitek-regression/kasitek-regression.yaml"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

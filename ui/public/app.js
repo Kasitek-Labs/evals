@@ -80,7 +80,15 @@ function renderSelects() {
     option(target, item.path, `${item.title || item.id} · ${item.adapter}`);
   }
   if ([...suite.options].some((item) => item.value === suiteValue)) suite.value = suiteValue;
+  else {
+    const preferred = state.suites.find((item) => item.id === "smoke" || item.path.includes("/smoke/"));
+    if (preferred && !preferred.error) suite.value = preferred.path;
+  }
   if ([...target.options].some((item) => item.value === targetValue)) target.value = targetValue;
+  else {
+    const preferred = state.targets.find((item) => item.adapter === "fixture");
+    if (preferred && !preferred.error) target.value = preferred.path;
+  }
 }
 
 function renderResults() {
