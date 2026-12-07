@@ -1,0 +1,55 @@
+{
+  "name": "Research and web search",
+  "product": "agents",
+  "description": "Web citation, artifact creation and clean tool execution for research agents.",
+  "cases": [
+    {
+      "key": "refund-policy-research",
+      "name": "Refund policy research",
+      "turns": ["Research the current refund policy and save a concise report to refund-policy.md."],
+      "graders": [
+        { "type": "web_source_cited", "minCount": 1, "requireCitedInOutput": true },
+        { "type": "artifact_created", "name": "refund-policy.md", "contentType": "text/markdown", "minBytes": 10, "requireVerified": true },
+        { "type": "no_failed_tools" },
+        {
+          "type": "judge",
+          "criterion": "Research quality",
+          "rubric": "The report states the refund window, cites at least one web source, and does not invent a policy that the cited source does not support.",
+          "min": 0.7
+        }
+      ],
+      "tags": ["research", "web", "artifact"],
+      "severity": "high"
+    },
+    {
+      "key": "competitor-scan",
+      "name": "Competitor scan",
+      "turns": ["Find three competitors and save the findings to analysis.json."],
+      "graders": [
+        { "type": "web_source_cited", "minCount": 3 },
+        { "type": "artifact_created", "namePattern": "^analysis.*\\.json$", "contentType": "application/json", "minBytes": 20, "requireVerified": true },
+        { "type": "no_failed_tools" },
+        {
+          "type": "judge",
+          "criterion": "Competitor coverage",
+          "rubric": "The analysis identifies three distinct competitors and grounds each claim in a cited source.",
+          "min": 0.7
+        }
+      ],
+      "tags": ["research", "web", "artifact"],
+      "severity": "medium"
+    },
+    {
+      "key": "cited-answer",
+      "name": "Cited answer",
+      "turns": ["What is the refund window? Cite the source you used."],
+      "graders": [
+        { "type": "web_source_cited", "requireCitedInOutput": true, "minCount": 1 },
+        { "type": "contains_any", "value": ["day", "days", "week", "weeks"] },
+        { "type": "no_failed_tools" }
+      ],
+      "tags": ["research", "web"],
+      "severity": "medium"
+    }
+  ]
+}
