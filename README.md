@@ -137,13 +137,13 @@ checksums.sha256
 `pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320` with top-level navigation:
 
 - **Runs** — every bundle, with explicit Open, Re-run, Delete, Compare, and Clear actions
-- **Launch** — choose a suite or create a single task inline, then pick a target
+- **Launch** — choose a suite, pick one or many tasks from any suite, or create a new task inline
 - **Tasks** — suites and single tasks, with Run and Validate actions
 - **Targets** — configured targets with health checks and Run actions
 - **Run detail** — Summary, Trials, Config, and Artifacts tabs
 - **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files
 
-Single tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs.
+Single tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs. Task selections run as one bundle and can contain one task or many.
 
 ## Development
 

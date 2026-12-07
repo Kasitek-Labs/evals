@@ -160,7 +160,8 @@
         <form id="launch-form" class="launch-form">
           <div class="source-tabs" role="tablist">
             <button type="button" class="source-tab active" data-source="suite">Suite</button>
-            <button type="button" class="source-tab" data-source="single">Single task</button>
+            <button type="button" class="source-tab" data-source="tasks">Tasks</button>
+            <button type="button" class="source-tab" data-source="new">New task</button>
           </div>
 
           <section id="suite-source">
@@ -170,7 +171,17 @@
             <p class="field-hint" id="suite-hint">Choose a versioned suite from <code>suites/</code>.</p>
           </section>
 
-          <section id="single-source" hidden>
+          <section id="tasks-source" hidden>
+            <div class="task-picker-toolbar">
+              <input id="task-search" placeholder="Search tasks" autocomplete="off" />
+              <button type="button" id="task-select-all" class="button secondary">Select all</button>
+              <button type="button" id="task-clear" class="button secondary">Clear</button>
+            </div>
+            <div id="task-picker" class="task-picker-list"></div>
+            <p id="task-selection-count" class="field-hint">No tasks selected.</p>
+          </section>
+
+          <section id="new-source" hidden>
             <div class="form-grid">
               <label class="field">Task id<input id="task-id" placeholder="refund-window" autocomplete="off"></label>
               <label class="field">Title<input id="task-title" placeholder="Explains the refund window" autocomplete="off"></label>
