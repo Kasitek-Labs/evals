@@ -100,7 +100,7 @@ export class KasitekServerTargetAdapter implements TargetAdapter {
       {
         method: "POST",
         body: JSON.stringify({
-          agentId: this.config.agentId,
+          ...(this.config.deploymentId ? { deploymentId: this.config.deploymentId } : { agentId: this.config.agentId }),
           ...(this.config.model ? { model: this.config.model } : {}),
         }),
       },

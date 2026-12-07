@@ -12,6 +12,7 @@ const SUITES = join(ROOT, "suites");
 const TARGETS = join(ROOT, "targets");
 const RESULTS = join(ROOT, "results");
 const RUNS = new Map();
+const OAUTH_FLOWS = new Map();
 const MAX_BODY = 1_000_000;
 
 function inside(base, candidate) {
@@ -79,6 +80,16 @@ function send(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+let coreModulePromise;
+function coreModule() {
+  coreModulePromise ??= import(new URL("../packages/core/dist/index.js", import.meta.url).href);
+  return coreModulePromise;
+}
+
+function connectionsPath(root) {
+  return join(root, ".runtime", "connections.json");
+}
+
 function cliPath(root) {
   return join(root, "packages", "cli", "dist", "cli.js");
 }
@@ -133,6 +144,160 @@ export function createUiServer(options = {}) {
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
+      if (url.pathname === "/api/runtimes" && request.method === "GET") {
+        const core = await coreModule();
+        return send(response, 200, { runtimes: await core.listManagedRuntimes() });
+      }
+      if (url.pathname === "/api/runtimes/start" && request.method === "POST") {
+        const input = await body(request);
+        const core = await coreModule();
+        const result = await core.startManagedRuntime({
+          profile: input.profile === "full" ? "full" : "lite",
+          keepVolumes: input.keep === true,
+          connectionsPath: connectionsPath(root),
+        });
+        return send(response, 201, {
+          runtime: result.runtime,
+          connection: core.publicConnection(result.connection),
+          agents: result.agents,
+        });
+      }
+      if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/stop") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runtimes/".length, -"/stop".length));
+        const core = await coreModule();
+        return send(response, 200, { runtime: await core.stopManagedRuntime(id) });
+      }
+      if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/logs") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runtimes/".length, -"/logs".length));
+        const core = await coreModule();
+        return send(response, 200, { logs: await core.managedRuntimeLogs(id) });
+      }
+      if (url.pathname === "/api/profiles" && request.method === "GET") {
+        const core = await coreModule();
+        const profiles = [];
+        for (const path of await walk(join(root, "profiles"))) {
+          if (extname(path) !== ".json") continue;
+          try {
+            const profile = core.validateAgentProfile(JSON.parse(await readFile(path, "utf8")));
+            profiles.push({
+              path: relative(root, path),
+              id: profile.id,
+              title: profile.title,
+              agent: profile.agent.name,
+              model: profile.agent.model.model,
+              description: profile.description ?? "",
+            });
+          } catch (error) {
+            profiles.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        return send(response, 200, { profiles: profiles.sort((a, b) => a.path.localeCompare(b.path)) });
+      }
+      if (url.pathname === "/api/profiles/apply" && request.method === "POST") {
+        const input = await body(request);
+        const profilePath = resolve(root, String(input.profile ?? ""));
+        if (!inside(join(root, "profiles"), profilePath)) throw Object.assign(new Error("profile is outside the allowed directory"), { statusCode: 400 });
+        const connectionId = String(input.connectionId ?? "");
+        if (!connectionId) throw Object.assign(new Error("connectionId is required"), { statusCode: 400 });
+        const core = await coreModule();
+        const result = await core.applyAgentProfile({
+          connectionId,
+          profilePath,
+          connectionsPath: connectionsPath(root),
+        });
+        return send(response, 201, result);
+      }
+      if (url.pathname === "/api/connections/oauth/start" && request.method === "POST") {
+        const input = await body(request);
+        const core = await coreModule();
+        const flow = await core.startOAuthConnection({
+          baseUrl: String(input.baseUrl ?? ""),
+          ...(input.label ? { label: String(input.label) } : {}),
+          connectionsPath: connectionsPath(root),
+          openBrowser: false,
+        });
+        const id = randomUUID();
+        const entry = { id, status: "pending", authUrl: flow.authUrl, error: null, connection: null, agents: [] };
+        OAUTH_FLOWS.set(id, entry);
+        flow.complete.then((result) => {
+          entry.status = "ready";
+          entry.connection = core.publicConnection(result.connection);
+          entry.agents = result.agents;
+        }).catch((error) => {
+          entry.status = "error";
+          entry.error = error instanceof Error ? error.message : String(error);
+        });
+        return send(response, 202, { sessionId: id, authUrl: flow.authUrl });
+      }
+      if (url.pathname === "/api/connections/oauth/status" && request.method === "GET") {
+        const id = url.searchParams.get("session") ?? "";
+        const entry = OAUTH_FLOWS.get(id);
+        if (!entry) throw Object.assign(new Error("OAuth session not found"), { statusCode: 404 });
+        return send(response, 200, {
+          status: entry.status,
+          authUrl: entry.authUrl,
+          error: entry.error,
+          connection: entry.connection,
+          agents: entry.agents,
+        });
+      }
+      if (url.pathname === "/api/connections" && request.method === "GET") {
+        const core = await coreModule();
+        const connections = await core.loadConnections(connectionsPath(root));
+        return send(response, 200, { connections: connections.map(core.publicConnection) });
+      }
+      if (url.pathname === "/api/connections" && request.method === "POST") {
+        const input = await body(request);
+        const core = await coreModule();
+        const result = await core.connectAgentServer({
+          baseUrl: String(input.baseUrl ?? ""),
+          apiKey: String(input.apiKey ?? ""),
+          ...(input.label ? { label: String(input.label) } : {}),
+          path: connectionsPath(root),
+        });
+        return send(response, 201, {
+          connection: core.publicConnection(result.connection),
+          agents: result.agents,
+        });
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/agents") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/agents".length));
+        const core = await coreModule();
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        return send(response, 200, {
+          connection: core.publicConnection(connection),
+          agents: await core.listConnectedAgents(connection),
+        });
+      }
+      if (url.pathname.startsWith("/api/connections/") && request.method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length));
+        const core = await coreModule();
+        const removed = await core.removeConnection(id, connectionsPath(root));
+        if (!removed) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        return send(response, 200, { removed: true });
+      }
+      if (url.pathname === "/api/agents" && request.method === "GET") {
+        const core = await coreModule();
+        const connections = await core.loadConnections(connectionsPath(root));
+        const agents = [];
+        for (const connection of connections) {
+          try {
+            for (const agent of await core.listConnectedAgents(connection)) {
+              agents.push({
+                ...agent,
+                connectionId: connection.id,
+                connectionLabel: connection.label,
+                baseUrl: connection.baseUrl,
+                tenantId: connection.tenantId,
+              });
+            }
+          } catch {
+            // Keep other connections usable.
+          }
+        }
+        return send(response, 200, { agents, connections: connections.map(core.publicConnection) });
+      }
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
       if (url.pathname.startsWith("/api/results/") && url.pathname.endsWith("/file") && request.method === "GET") {
@@ -292,6 +457,8 @@ export function createUiServer(options = {}) {
         const input = await body(request);
         let suitePath = String(input.suite ?? "");
         const targetPath = String(input.target ?? "");
+        const connectionId = String(input.connectionId ?? "");
+        const agentId = String(input.agentId ?? "");
         const selections = Array.isArray(input.taskSelections) ? input.taskSelections : [];
         if (selections.length > 0) {
           const selected = [];
@@ -325,19 +492,28 @@ export function createUiServer(options = {}) {
           }, null, 2), "utf8");
           suitePath = relative(root, combinedPath);
         }
-        if (!suitePath || !targetPath) throw Object.assign(new Error("suite or task selection and target are required"), { statusCode: 400 });
+        if (!suitePath) throw Object.assign(new Error("suite or task selection is required"), { statusCode: 400 });
+        if (!connectionId && !targetPath) throw Object.assign(new Error("agent connection or target is required"), { statusCode: 400 });
         const suiteAbs = resolve(root, suitePath);
-        const targetAbs = resolve(root, targetPath);
-        if (
-          !(inside(join(root, "suites"), suiteAbs) || inside(join(root, ".runtime", "suites"), suiteAbs)) ||
-          !inside(join(root, "targets"), targetAbs)
-        ) {
-          throw Object.assign(new Error("suite or target is outside the allowed directories"), { statusCode: 400 });
+        if (!(inside(join(root, "suites"), suiteAbs) || inside(join(root, ".runtime", "suites"), suiteAbs))) {
+          throw Object.assign(new Error("suite is outside the allowed directory"), { statusCode: 400 });
+        }
+        if (connectionId && agentId) {
+          const core = await coreModule();
+          await core.resolveAgentTarget(connectionId, agentId, connectionsPath(root));
+        }
+        let targetAbs;
+        if (targetPath) {
+          targetAbs = resolve(root, targetPath);
+          if (!inside(join(root, "targets"), targetAbs)) throw Object.assign(new Error("target is outside the allowed directory"), { statusCode: 400 });
         }
         const id = randomUUID();
         const out = join(resultsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${id.slice(0, 8)}`);
         const args = [
-          "run", relative(root, suiteAbs), "--target", relative(root, targetAbs),
+          "run", relative(root, suiteAbs),
+          ...(connectionId && agentId
+            ? ["--connection", connectionId, "--agent", agentId]
+            : ["--target", relative(root, targetAbs)]),
           "--trials", String(Number(input.trials ?? 1)),
           "--concurrency", String(Number(input.concurrency ?? 4)),
           "--out", out,
@@ -480,13 +656,15 @@ async function listResultsFor(root) {
     try {
       const summary = await jsonFile(join(root, "results", entry.name, "summary.json"));
       let source;
+      let runtime;
       try {
         const manifest = await jsonFile(join(root, "results", entry.name, "manifest.json"));
         source = manifest.source;
+        runtime = manifest.runtime;
       } catch {
         // Optional for older bundles.
       }
-      out.push({ bundle: entry.name, summary, ...(source ? { source } : {}) });
+      out.push({ bundle: entry.name, summary, ...(source ? { source } : {}), ...(runtime ? { runtime } : {}) });
     } catch {
       // Incomplete bundle.
     }

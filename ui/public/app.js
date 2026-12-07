@@ -2,6 +2,10 @@ const state = {
   suites: [],
   targets: [],
   tasks: [],
+  agents: [],
+  connections: [],
+  profiles: [],
+  runtimes: [],
   selectedTasks: new Map(),
   taskSearch: "",
   results: [],
@@ -126,15 +130,25 @@ function navigate(path) {
 }
 
 async function loadStatic() {
-  const [suites, targets, tasks] = await Promise.all([
+  const [suites, targets, tasks, agentPayload, profilePayload, runtimePayload] = await Promise.all([
     api("/api/suites"),
     api("/api/targets"),
     api("/api/tasks"),
+    api("/api/agents"),
+    api("/api/profiles"),
+    api("/api/runtimes"),
   ]);
   state.suites = suites.suites || [];
   state.targets = targets.targets || [];
   state.tasks = tasks.tasks || [];
+  state.agents = agentPayload.agents || [];
+  state.connections = agentPayload.connections || [];
+  state.profiles = profilePayload.profiles || [];
+  state.runtimes = runtimePayload.runtimes || [];
   populateSelects();
+  renderAgents();
+  renderProfiles();
+  renderRuntimes();
   renderTaskPicker();
   renderTasks();
   renderTargets();
@@ -144,8 +158,8 @@ function taskKey(task) {
   return `${task.suitePath}::${task.id}`;
 }
 
-function canRerun(source) {
-  return Boolean(source?.suitePath && source?.targetPath);
+function canRerun(source, runtime) {
+  return Boolean(source?.suitePath && (source?.targetPath || (runtime?.connectionId && runtime?.agent?.id)));
 }
 
 function localPath(path) {
@@ -176,34 +190,39 @@ function populateSelects() {
     if (item.error) continue;
     option(suiteSelect, item.path, `${item.title || item.id} · ${item.taskCount} tasks`);
   }
-  const runnableTargets = state.targets.filter((item) => !item.error && !item.internal && !item.example);
-  for (const item of runnableTargets) {
-    option(targetSelect, item.path, `${item.title || item.id} · ${item.adapter}`);
+  for (const agent of state.agents) {
+    option(targetSelect, `${agent.connectionId}::${agent.id}`, `${agent.name} · ${agent.connectionLabel}`);
   }
-  targetSelect.disabled = runnableTargets.length === 0;
-  if (runnableTargets.length === 0) option(targetSelect, "", "No runnable target configured");
+  targetSelect.disabled = state.agents.length === 0;
+  if (state.agents.length === 0) option(targetSelect, "", "No connected agent");
   const preferredSuite = state.suites.find((item) => item.id === "smoke" || item.path.includes("/smoke/"));
-  const preferredTarget = runnableTargets.find((item) => item.adapter === "kasitek-server") ?? runnableTargets[0];
+  const preferredAgent = state.agents[0];
   if (currentSuite) suiteSelect.value = currentSuite;
   else if (preferredSuite) suiteSelect.value = preferredSuite.path;
-  if (currentTarget && runnableTargets.some((item) => item.path === currentTarget)) targetSelect.value = currentTarget;
-  else if (preferredTarget) targetSelect.value = preferredTarget.path;
+  if (currentTarget && state.agents.some((agent) => `${agent.connectionId}::${agent.id}` === currentTarget)) targetSelect.value = currentTarget;
+  else if (preferredAgent) targetSelect.value = `${preferredAgent.connectionId}::${preferredAgent.id}`;
   else targetSelect.value = "";
   updateTargetHint();
   updateTaskSelection();
 }
 
+function selectedAgent() {
+  const [connectionId, agentId] = $("launch-target").value.split("::");
+  if (!connectionId || !agentId) return undefined;
+  return state.agents.find((agent) => agent.connectionId === connectionId && agent.id === agentId);
+}
+
 function updateTargetHint() {
   const hint = $("target-hint");
   if (!hint) return;
-  const target = state.targets.find((item) => item.path === $("launch-target").value);
+  const agent = selectedAgent();
   hint.classList.remove("warn");
-  if (!target) {
-    hint.textContent = "No runnable target is configured. Copy targets/kasitek-server.example.yaml to targets/kasitek-server.yaml, set its environment variables, and restart the UI.";
+  if (!agent) {
+    hint.textContent = "No agent selected. Connect an agent server on the Agents page, then choose an agent.";
     hint.classList.add("warn");
     return;
   }
-  hint.textContent = `${target.title || target.id} uses the ${target.adapter} adapter.`;
+  hint.textContent = `${agent.name} · ${agent.connectionLabel}${agent.model ? ` · ${agent.model}` : ""}${agent.deploymentId ? " · deployed" : " · not deployed"}`;
 }
 
 function updateSelection() {
@@ -271,7 +290,7 @@ function renderRuns() {
     group.appendChild(open);
     const rerun = el("button", "button secondary", "Re-run");
     rerun.type = "button";
-    rerun.disabled = !canRerun(item.source);
+    rerun.disabled = !canRerun(item.source, item.runtime);
     rerun.title = rerun.disabled ? "Original suite and target paths are not available" : "Re-run this suite against the same target";
     rerun.addEventListener("click", () => rerunBundle(item));
     group.appendChild(rerun);
@@ -288,14 +307,17 @@ function renderRuns() {
 }
 
 function rerunBundle(item) {
-  if (!canRerun(item?.source)) {
-    toast("This task run can be recreated from Launch → Tasks.");
+  if (!canRerun(item?.source, item?.runtime)) {
+    toast("This run cannot be recreated from Launch.");
     return;
   }
-  const params = new URLSearchParams({
-    suite: localPath(item.source.suitePath),
-    target: localPath(item.source.targetPath),
-  });
+  const params = new URLSearchParams({ suite: localPath(item.source.suitePath) });
+  if (item.runtime?.connectionId && item.runtime?.agent?.id) {
+    params.set("connection", item.runtime.connectionId);
+    params.set("agent", item.runtime.agent.id);
+  } else {
+    params.set("target", localPath(item.source.targetPath));
+  }
   navigate(`/launch?${params}`);
 }
 
@@ -498,7 +520,7 @@ function updateTaskSelection() {
     : `${count} task${count === 1 ? "" : "s"} selected.`;
   const hasTarget = Boolean($("launch-target").value);
   if (!hasTarget) {
-    $("launch-run").textContent = "Configure target";
+    $("launch-run").textContent = "Connect agent";
   } else if (state.launchMode === "tasks") {
     $("launch-run").textContent = count === 0 ? "Select a task" : count === 1 ? "Run 1 task" : `Run ${count} tasks`;
   } else if (state.launchMode === "new") {
@@ -654,8 +676,11 @@ function renderLaunch() {
     $("launch-suite").value = requestedSuite;
   }
   const requestedTarget = query.get("target");
-  if (requestedTarget && [...$("launch-target").options].some((item) => item.value === requestedTarget)) {
-    $("launch-target").value = requestedTarget;
+  const requestedConnection = query.get("connection");
+  const requestedAgent = query.get("agent");
+  const requestedValue = requestedConnection && requestedAgent ? `${requestedConnection}::${requestedAgent}` : requestedTarget;
+  if (requestedValue && [...$("launch-target").options].some((item) => item.value === requestedValue)) {
+    $("launch-target").value = requestedValue;
   }
   updateTargetHint();
   const mode = query.get("mode");
@@ -671,12 +696,13 @@ function slugify(value) {
 
 async function submitLaunch(event) {
   event.preventDefault();
-  const target = $("launch-target").value;
-  if (!target) { toast("Choose a target."); return; }
+  const agent = selectedAgent();
+  if (!agent) { toast("Connect an agent server and choose an agent."); return; }
   let suite = $("launch-suite").value;
   try {
     const base = {
-      target,
+      connectionId: agent.connectionId,
+      agentId: agent.id,
       trials: Number($("launch-trials").value) || 1,
       concurrency: Number($("launch-concurrency").value) || 4,
       tags: $("launch-tags").value.split(",").map((item) => item.trim()).filter(Boolean),
@@ -749,6 +775,169 @@ function renderTasks() {
     group.appendChild(validate);
     actions.appendChild(group);
     row.appendChild(actions);
+    body.appendChild(row);
+  }
+}
+
+function renderAgents() {
+  const body = $("agents-list");
+  if (!body) return;
+  body.replaceChildren();
+  for (const agent of state.agents) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "row-title", agent.name));
+    row.appendChild(el("td", "row-sub", `${agent.connectionLabel} · ${agent.connectionId.slice(0, 8)}`));
+    row.appendChild(el("td", "", agent.latestVersion !== undefined ? `v${agent.latestVersion}` : "—"));
+    row.appendChild(el("td", "", agent.deploymentId ? "deployed" : "not deployed"));
+    row.appendChild(el("td", "row-sub", agent.model || "—"));
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    const use = el("a", "button secondary", "Use in Launch");
+    use.href = `#/launch?connection=${encodeURIComponent(agent.connectionId)}&agent=${encodeURIComponent(agent.id)}`;
+    group.appendChild(use);
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+  $("agents-empty").hidden = state.agents.length > 0;
+
+  const connections = $("connection-list");
+  connections.replaceChildren();
+  for (const connection of state.connections) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "row-title", connection.label));
+    row.appendChild(el("td", "row-sub", connection.baseUrl));
+    row.appendChild(el("td", "", connection.tenantId || "unknown"));
+    row.appendChild(el("td", "", connection.authType === "oauth" ? "OAuth" : "API key"));
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    const disconnect = el("button", "button secondary", "Disconnect");
+    disconnect.type = "button";
+    disconnect.addEventListener("click", async () => {
+      try {
+        await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
+        toast("Connection removed.");
+        await loadStatic();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    group.appendChild(disconnect);
+    actions.appendChild(group);
+    row.appendChild(actions);
+    connections.appendChild(row);
+  }
+  if (state.connections.length === 0) {
+    const row = document.createElement("tr");
+    const cell = el("td", "empty", "No agent server connections.");
+    cell.colSpan = 5;
+    row.appendChild(cell);
+    connections.appendChild(row);
+  }
+  $("agents-refresh").disabled = state.connections.length === 0;
+}
+
+function renderProfiles() {
+  const body = $("profiles-list");
+  if (!body) return;
+  body.replaceChildren();
+  for (const profile of state.profiles) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "row-title", profile.error ? profile.path : profile.title));
+    row.appendChild(el("td", "row-sub", profile.error ? profile.error : profile.agent));
+    row.appendChild(el("td", "row-sub", profile.error ? "—" : profile.model));
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    if (!profile.error) {
+      const select = document.createElement("select");
+      select.className = "inline-select";
+      for (const connection of state.connections) option(select, connection.id, connection.label);
+      group.appendChild(select);
+      const apply = el("button", "button secondary", "Apply");
+      apply.type = "button";
+      apply.disabled = state.connections.length === 0;
+      apply.addEventListener("click", async () => {
+        apply.disabled = true;
+        apply.textContent = "Applying…";
+        try {
+          const result = await api("/api/profiles/apply", {
+            method: "POST",
+            body: { profile: profile.path, connectionId: select.value },
+          });
+          toast(`Applied ${result.profileId} → v${result.version}.`);
+          await loadStatic();
+        } catch (error) {
+          apply.disabled = false;
+          apply.textContent = "Apply";
+          toast(error.message);
+        }
+      });
+      group.appendChild(apply);
+    }
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+  $("profiles-empty").hidden = state.profiles.length > 0;
+  $("profiles-refresh").disabled = false;
+}
+
+function renderRuntimes() {
+  const body = $("runtime-list");
+  if (!body) return;
+  body.replaceChildren();
+  for (const runtime of state.runtimes) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "row-title", runtime.id));
+    row.appendChild(el("td", "", runtime.profile));
+    row.appendChild(el("td", "", runtime.status));
+    row.appendChild(el("td", "row-sub", runtime.baseUrl));
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    if (runtime.status === "ready") {
+      const use = el("a", "button secondary", "Agents");
+      use.href = "#/agents";
+      group.appendChild(use);
+    }
+    if (runtime.status !== "stopped") {
+      const stop = el("button", "button secondary", "Stop");
+      stop.type = "button";
+      stop.addEventListener("click", async () => {
+        stop.disabled = true;
+        stop.textContent = "Stopping…";
+        try {
+          await api(`/api/runtimes/${encodeURIComponent(runtime.id)}/stop`, { method: "POST" });
+          await loadStatic();
+        } catch (error) {
+          toast(error.message);
+          stop.disabled = false;
+          stop.textContent = "Stop";
+        }
+      });
+      group.appendChild(stop);
+    }
+    const logs = el("button", "button secondary", "Logs");
+    logs.type = "button";
+    logs.addEventListener("click", async () => {
+      try {
+        const result = await api(`/api/runtimes/${encodeURIComponent(runtime.id)}/logs`);
+        const pre = $("runtime-logs");
+        pre.hidden = false;
+        pre.textContent = result.logs || "(no logs)";
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    group.appendChild(logs);
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+  if (state.runtimes.length === 0) {
+    const row = document.createElement("tr");
+    const cell = el("td", "empty", "No managed runtimes.");
+    cell.colSpan = 5;
+    row.appendChild(cell);
     body.appendChild(row);
   }
 }
@@ -958,8 +1147,8 @@ async function openRunDetail(bundle) {
     $("run-kicker").textContent = `Run · ${detail.summary.status}`;
     $("run-title").textContent = detail.manifest.suite.title || detail.summary.suiteId;
     $("run-sub").textContent = `${detail.summary.targetId} · ${detail.summary.runId} · ${formatTime(detail.summary.completedAt)}`;
-    $("run-rerun").disabled = !canRerun(detail.manifest.source);
-    $("run-rerun").onclick = () => rerunBundle({ source: detail.manifest.source });
+    $("run-rerun").disabled = !canRerun(detail.manifest.source, detail.manifest.runtime);
+    $("run-rerun").onclick = () => rerunBundle({ source: detail.manifest.source, runtime: detail.manifest.runtime });
     $("run-compare").onclick = () => {
       state.selected = new Set([bundle]);
       navigate("/runs");
@@ -1025,6 +1214,12 @@ async function route() {
     renderLaunch();
     return;
   }
+  if (root === "agents") {
+    showView("agents");
+    await loadStatic();
+    renderAgents();
+    return;
+  }
   if (root === "tasks") {
     showView("tasks");
     await loadStatic();
@@ -1061,6 +1256,117 @@ function bind() {
   $("launch-target").addEventListener("change", () => {
     updateTargetHint();
     updateTaskSelection();
+  });
+  $("connection-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const status = $("connection-status");
+    status.hidden = false;
+    status.classList.remove("warn");
+    status.textContent = "Connecting…";
+    try {
+      const result = await api("/api/connections", {
+        method: "POST",
+        body: {
+          baseUrl: $("connection-url").value.trim(),
+          apiKey: $("connection-key").value.trim(),
+          label: $("connection-label").value.trim(),
+        },
+      });
+      $("connection-key").value = "";
+      await loadStatic();
+      status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
+      toast(`Connected to ${result.connection.label}.`);
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add("warn");
+    }
+  });
+  $("connection-oauth").addEventListener("click", async () => {
+    const status = $("connection-status");
+    status.hidden = false;
+    status.classList.remove("warn");
+    status.textContent = "Starting browser authorization…";
+    try {
+      const started = await api("/api/connections/oauth/start", {
+        method: "POST",
+        body: {
+          baseUrl: $("connection-url").value.trim(),
+          label: $("connection-label").value.trim(),
+        },
+      });
+      const windowRef = window.open(started.authUrl, "_blank", "noopener,noreferrer");
+      status.replaceChildren(document.createTextNode("Waiting for authorization… "));
+      const link = el("a", "", "Open authorization page");
+      link.href = started.authUrl;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      status.appendChild(link);
+      if (!windowRef) status.appendChild(document.createTextNode(" (popup blocked)"));
+      const timer = setInterval(async () => {
+        try {
+          const result = await api(`/api/connections/oauth/status?session=${encodeURIComponent(started.sessionId)}`);
+          if (result.status === "ready") {
+            clearInterval(timer);
+            status.textContent = "Connected.";
+            await loadStatic();
+            toast(`Connected to ${result.connection.label}.`);
+          } else if (result.status === "error") {
+            clearInterval(timer);
+            status.textContent = result.error;
+            status.classList.add("warn");
+          }
+        } catch (error) {
+          clearInterval(timer);
+          status.textContent = error.message;
+          status.classList.add("warn");
+        }
+      }, 1000);
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add("warn");
+    }
+  });
+  $("agents-refresh").addEventListener("click", async () => {
+    try {
+      await loadStatic();
+      toast("Agents refreshed.");
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("runtime-start").addEventListener("click", async () => {
+    const button = $("runtime-start");
+    button.disabled = true;
+    button.textContent = "Starting…";
+    try {
+      const result = await api("/api/runtimes/start", {
+        method: "POST",
+        body: { profile: $("runtime-profile").value },
+      });
+      toast(`Runtime ${result.runtime.id} ready.`);
+      await loadStatic();
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Start stack";
+    }
+  });
+  $("runtime-refresh").addEventListener("click", async () => {
+    try {
+      await loadStatic();
+      toast("Runtimes refreshed.");
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("profiles-refresh").addEventListener("click", async () => {
+    try {
+      await loadStatic();
+      toast("Agent profiles refreshed.");
+    } catch (error) {
+      toast(error.message);
+    }
   });
   for (const tab of document.querySelectorAll(".source-tab")) {
     tab.addEventListener("click", () => setLaunchMode(tab.dataset.source));

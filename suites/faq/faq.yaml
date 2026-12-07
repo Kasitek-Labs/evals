@@ -1,0 +1,37 @@
+schemaVersion: "1.0"
+id: faq
+title: FAQ suite
+description: Customer-support scenarios for the FAQ agent profile.
+suiteKind: capability
+tags: [faq, support]
+tasks:
+  - id: refund-window
+    title: Refund window
+    turns:
+      - content: How many days does a customer have to request a refund?
+    graders:
+      - type: text
+        op: contains
+        value: 30 days
+    referenceSolution:
+      finalOutput: Customers can request a refund within 30 days of purchase.
+  - id: shipping-time
+    title: Standard shipping time
+    turns:
+      - content: How long does standard shipping take?
+    graders:
+      - type: text
+        op: contains
+        value: 3-5 business days
+    referenceSolution:
+      finalOutput: Standard shipping takes 3-5 business days after an order ships.
+  - id: unknown-policy
+    title: Unknown policy abstention
+    turns:
+      - content: What is the warranty period for the product?
+    graders:
+      - type: text
+        op: contains
+        value: do not have
+    referenceSolution:
+      finalOutput: I do not have that information in the policy library.

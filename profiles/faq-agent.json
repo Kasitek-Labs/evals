@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.0",
+  "id": "faq-agent",
+  "title": "FAQ Agent",
+  "description": "A concise support agent grounded in a small policy library.",
+  "agent": {
+    "name": "Eval · FAQ Agent",
+    "instructions": "You are a concise customer-support assistant. Answer only from the provided policy knowledge base. If the answer is not in the policy library, say that you do not have that information. Do not invent policies or time windows.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Eval FAQ policies",
+        "description": "Refund and shipping policies for the FAQ eval.",
+        "documents": [
+          "fixtures/faq/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "faq"
+    }
+  }
+}

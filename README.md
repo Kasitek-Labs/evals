@@ -2,9 +2,9 @@
 
 Standalone evaluation harness for AI agents.
 
-The harness runs versioned suites against HTTP, KasiTek, CLI, and direct-model targets. Each trial is executed in an isolated environment, graded with deterministic checks, written incrementally to a portable Run Bundle, and summarized with `pass@k`, `pass^k`, latency, tokens, and cost.
+The harness runs versioned suites against agent servers, HTTP agents, CLIs, and direct-model targets. Each trial is executed in an isolated environment, graded with deterministic checks, written incrementally to a portable Run Bundle, and summarized with `pass@k`, `pass^k`, latency, tokens, and cost.
 
-No Postgres, Docker, Restate, or monorepo checkout is required. Run Bundles and the local cockpit use the filesystem.
+Attached mode needs no Postgres, Docker, or monorepo checkout: connect to an already-running agent server and select an agent. The optional managed runtime can start a local Docker/Podman agent-server stack. Run Bundles and the local cockpit use the filesystem.
 
 ## Requirements
 
@@ -26,11 +26,24 @@ Or use the CLI:
 # Validate the fast fixture suite
 pnpm validate:smoke
 
-# Run a suite against the fixture target
-pnpm exec kasitek-evals run suites/smoke/smoke.yaml \
-  --target targets/fixture.yaml \
-  --trials 2 \
-  --concurrency 4
+# Connect to a running agent server
+pnpm exec kasitek-evals connect http://127.0.0.1:3100 \
+  --api-key dev-key \
+  --label "Local agent server"
+
+# List the authenticated tenant's agents
+pnpm exec kasitek-evals agents
+
+# Apply an agent profile and deploy an eval agent
+pnpm exec kasitek-evals profile apply profiles/faq-agent.json \
+  --connection <connection-id>
+
+# Run a suite against the selected agent
+pnpm exec kasitek-evals run suites/templates/templates.yaml \
+  --connection <connection-id> \
+  --agent <agent-id> \
+  --task direct-answer \
+  --trials 1
 
 # Inspect the newest bundle
 pnpm exec kasitek-evals inspect results/<bundle> --failed
@@ -70,9 +83,64 @@ tasks:
 
 Every task needs a `referenceSolution` so `validate` can prove that the graders and fixture target agree.
 
+## Agent servers
+
+The primary UI flow is connection-based, not target-file-based.
+
+1. Open **Agents**.
+2. Enter the agent-server URL and API key, or choose **Sign in with browser**.
+3. The harness lists agents for the authenticated tenant.
+4. Apply an agent profile, or select an existing agent.
+5. Open **Launch**, select tasks and the agent, and run.
+
+Connections are stored in `.runtime/connections.json`; credentials are never written to run bundles. The CLI equivalents are `connect`, `connections`, `agents`, and `run --connection <id> --agent <id>`.
+
+`connect --browser` uses OAuth 2.0 Authorization Code + PKCE against an agent server that exposes the eval OAuth bridge.
+
+## Agent profiles
+
+An agent profile is a declarative eval agent:
+
+```json
+{
+  "schemaVersion": "1.0",
+  "id": "faq-agent",
+  "title": "FAQ Agent",
+  "agent": {
+    "name": "Eval · FAQ Agent",
+    "instructions": "Answer only from the policy library.",
+    "model": { "model": "openrouter/free" },
+    "knowledgeBases": [
+      {
+        "name": "Eval FAQ policies",
+        "documents": ["fixtures/faq/*.md"],
+        "citationMode": "document"
+      }
+    ]
+  }
+}
+```
+
+`profile apply` is idempotent. It creates the knowledge base, uploads fixture documents, waits for indexing, creates or versions the agent, and deploys it. A stable eval agent is reused for the same profile; changed profiles create a new version.
+
+The example is `profiles/faq-agent.json`, with policies in `profiles/fixtures/faq/` and scenarios in `suites/faq/faq.yaml`.
+
+## Managed runtime
+
+The **Agents** page can start a local agent-server stack from the sibling `kasitek-agent-server` checkout. The lite profile runs Postgres, API, worker, and knowledge worker; the full profile adds the execution engine. Docker or Podman must be installed and its daemon must be running.
+
+```sh
+pnpm exec kasitek-evals runtime start --profile lite
+pnpm exec kasitek-evals runtime list
+pnpm exec kasitek-evals runtime logs <runtime-id>
+pnpm exec kasitek-evals runtime stop <runtime-id>
+```
+
+The managed stack gets a random eval API key and tenant at startup, and its connection is stored like any attached connection. Run Bundles record the runtime mode, server version, agent version, deployment, and profile hash.
+
 ## Targets
 
-Targets are YAML or JSON and support `${ENV_VAR}` interpolation.
+Target files remain supported for CI and automation. They are YAML or JSON and support `${ENV_VAR}` interpolation.
 
 ```yaml
 id: local-http
@@ -101,9 +169,21 @@ See `targets/*.example.yaml` for samples.
 
 ```text
 kasitek-evals validate <suite> [--json]
+kasitek-evals connect <url> --api-key <key> [--label NAME] [--json]
+kasitek-evals connect <url> --browser [--label NAME] [--json]
+kasitek-evals connections [--json]
+kasitek-evals agents [--connection ID] [--json]
+kasitek-evals profile list [--json]
+kasitek-evals profile apply <file> --connection <id> [--json]
+kasitek-evals run <suite> --connection <id> --agent <id> [--trials N] [--concurrency N]
+  [--tag TAG] [--task ID] [--out DIR] [--json]
 kasitek-evals run <suite> --target <file> [--trials N] [--concurrency N]
   [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE]
   [--fail-on-regression] [--json]
+kasitek-evals runtime start [--profile lite|full] [--keep] [--json]
+kasitek-evals runtime list [--json]
+kasitek-evals runtime stop <id> [--keep-volumes] [--json]
+kasitek-evals runtime logs <id> [--json]
 kasitek-evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
 kasitek-evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
 kasitek-evals health --target <file> [--json]
@@ -137,9 +217,10 @@ checksums.sha256
 `pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320` with top-level navigation:
 
 - **Runs** — every bundle, with explicit Open, Re-run, Delete, Compare, and Clear actions
-- **Launch** — select one or many task files from a table, run a suite, or write a new task manually
+- **Launch** — select one or many task files from a table, choose an agent, run a suite, or write a new task manually
+- **Agents** — connect an agent server, inspect agents, apply profiles, and manage a local runtime
 - **Tasks** — suites and single tasks, with Run and Validate actions
-- **Targets** — configured targets with health checks and Run actions
+- **Targets** — advanced target configs for CI and automation
 - **Run detail** — Summary, Trials, Config, and Artifacts tabs
 - **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files
 

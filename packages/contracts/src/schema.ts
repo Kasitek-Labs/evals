@@ -218,6 +218,7 @@ export const targetConfigSchema = {
     baseUrl: { type: "string" },
     apiKey: { type: "string" },
     agentId: { type: "string" },
+    deploymentId: { type: "string" },
     model: { type: "string" },
     provider: { enum: ["openai", "anthropic"] },
     command: { type: "string" },

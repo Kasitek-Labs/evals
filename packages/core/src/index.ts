@@ -7,3 +7,8 @@ export * from "./grader.js";
 export * from "./stats.js";
 export * from "./runner.js";
 export * from "./compare.js";
+export * from "./agent-server.js";
+export * from "./connections.js";
+export * from "./profiles.js";
+export * from "./oauth.js";
+export * from "./managed-runtime.js";

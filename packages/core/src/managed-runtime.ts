@@ -1,0 +1,283 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { connectAgentServer, type AgentConnection } from "./connections.js";
+
+export type RuntimeProfile = "lite" | "full";
+
+export interface ManagedRuntimeRecord {
+  id: string;
+  projectName: string;
+  composeFile: string;
+  overrideFile: string;
+  profile: RuntimeProfile;
+  hostPort: number;
+  baseUrl: string;
+  connectionId?: string;
+  status: "starting" | "ready" | "stopped" | "failed";
+  keepVolumes: boolean;
+  createdAt: string;
+  updatedAt: string;
+  error?: string;
+}
+
+interface CommandResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+type CommandRunner = (command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string }) => Promise<CommandResult>;
+
+function runtimeFile(): string {
+  return process.env.EVALS_RUNTIMES_FILE ?? join(process.cwd(), ".runtime", "runtimes.json");
+}
+
+async function loadRecords(path = runtimeFile()): Promise<ManagedRuntimeRecord[]> {
+  try {
+    const parsed = JSON.parse(await readFile(path, "utf8")) as { runtimes?: ManagedRuntimeRecord[] };
+    return Array.isArray(parsed.runtimes) ? parsed.runtimes : [];
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function saveRecords(records: ManagedRuntimeRecord[], path = runtimeFile()): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify({ runtimes: records }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  await chmod(path, 0o600).catch(() => undefined);
+}
+
+function defaultRunner(command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string }): Promise<CommandResult> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.on("error", reject);
+    child.on("close", (code) => resolvePromise({ code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() }));
+  });
+}
+
+async function findCommand(runner: CommandRunner): Promise<string> {
+  const configured = process.env.EVALS_CONTAINER_COMMAND;
+  if (configured) return configured;
+  for (const command of ["docker", "podman"]) {
+    try {
+      const info = await runner(command, ["info"], {});
+      if (info.code !== 0) continue;
+      const compose = await runner(command, ["compose", "version"], {});
+      if (compose.code === 0) return command;
+    } catch {
+      // Try the next one.
+    }
+  }
+  throw new Error("Docker or Podman is required and its daemon must be running for managed runtimes");
+}
+
+async function freePort(): Promise<number> {
+  return await new Promise((resolvePromise, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new Error("could not allocate a port"));
+        return;
+      }
+      const port = address.port;
+      server.close(() => resolvePromise(port));
+    });
+  });
+}
+
+async function waitForHealth(baseUrl: string, timeoutMs = 180_000): Promise<void> {
+  const started = Date.now();
+  let lastError = "not ready";
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const health = await fetch(new URL("/health", baseUrl));
+      if (health.ok) {
+        const ready = await fetch(new URL("/ready", baseUrl));
+        if (ready.ok) return;
+        lastError = `ready returned ${ready.status}`;
+      } else {
+        lastError = `health returned ${health.status}`;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 1000));
+  }
+  throw new Error(`managed agent server did not become ready: ${lastError}`);
+}
+
+async function writeOverride(file: string, port: number): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n`;
+  await writeFile(file, content, "utf8");
+}
+
+function profileServices(profile: RuntimeProfile): string[] {
+  return profile === "full"
+    ? ["postgres", "api", "worker", "knowledge-worker", "engine"]
+    : ["postgres", "api", "worker", "knowledge-worker"];
+}
+
+export async function startManagedRuntime(options: {
+  profile?: RuntimeProfile;
+  agentServerDir?: string;
+  label?: string;
+  keepVolumes?: boolean;
+  env?: NodeJS.ProcessEnv;
+  runtimesPath?: string;
+  connectionsPath?: string;
+  runner?: CommandRunner;
+  timeoutMs?: number;
+} = {}): Promise<{ runtime: ManagedRuntimeRecord; connection: AgentConnection; agents: Awaited<ReturnType<typeof connectAgentServer>>["agents"] }> {
+  const runner = options.runner ?? defaultRunner;
+  const profile = options.profile ?? "lite";
+  const agentServerDir = resolve(options.agentServerDir ?? process.env.KASITEK_AGENT_SERVER_DIR ?? join(process.cwd(), "..", "kasitek-agent-server"));
+  const composeFile = join(agentServerDir, "docker-compose.yml");
+  await access(composeFile).catch(() => {
+    throw new Error(`agent-server compose file not found: ${composeFile}`);
+  });
+  const command = await findCommand(runner);
+  const port = await freePort();
+  const projectName = `kasitek-evals-${randomUUID().slice(0, 8)}`;
+  const overrideFile = join(process.cwd(), ".runtime", "compose", `${projectName}.yaml`);
+  await writeOverride(overrideFile, port);
+  const apiKey = `sk_eval_bootstrap_${randomUUID().replace(/-/g, "")}`;
+  const tenantId = `eval-${projectName}`;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...options.env,
+    AGENT_API_PORT: String(port),
+    SERVER_API_KEY: apiKey,
+    SERVER_TENANT_ID: tenantId,
+    SERVER_TENANT_NAME: `Evals ${projectName}`,
+    SERVER_PRINCIPAL_ID: "evals",
+    REGISTRATION_MODE: "closed",
+    EXECUTION_MODE: profile === "full" ? "engine" : "inline",
+    WORKER_INLINE: profile === "full" ? "true" : "false",
+    KNOWLEDGE_WORKER_INLINE: "false",
+    UI_SESSION_SECRET: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
+    SECRETS_KEY: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
+  };
+  const record: ManagedRuntimeRecord = {
+    id: projectName,
+    projectName,
+    composeFile,
+    overrideFile,
+    profile,
+    hostPort: port,
+    baseUrl: `http://127.0.0.1:${port}`,
+    status: "starting",
+    keepVolumes: options.keepVolumes ?? false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const records = await loadRecords(options.runtimesPath);
+  await saveRecords([...records, record], options.runtimesPath);
+  const up = await runner(command, [
+    "compose",
+    "-f", composeFile,
+    "-f", overrideFile,
+    "-p", projectName,
+    "up", "-d", "--build",
+    ...profileServices(profile),
+  ], { env, cwd: agentServerDir });
+  if (up.code !== 0) {
+    record.status = "failed";
+    record.error = up.stderr || up.stdout || "docker compose up failed";
+    record.updatedAt = new Date().toISOString();
+    await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
+    throw new Error(record.error);
+  }
+  try {
+    await waitForHealth(record.baseUrl, options.timeoutMs);
+    const connected = await connectAgentServer({
+      baseUrl: record.baseUrl,
+      apiKey,
+      label: options.label ?? `Managed ${profile} runtime`,
+      authType: "apiKey",
+      ...(options.connectionsPath ? { path: options.connectionsPath } : {}),
+    });
+    record.status = "ready";
+    record.connectionId = connected.connection.id;
+    record.updatedAt = new Date().toISOString();
+    await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
+    return { runtime: record, connection: connected.connection, agents: connected.agents };
+  } catch (error) {
+    record.status = "failed";
+    record.error = error instanceof Error ? error.message : String(error);
+    record.updatedAt = new Date().toISOString();
+    await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
+    await runner(command, ["compose", "-f", composeFile, "-f", overrideFile, "-p", projectName, "down", "-v"], { env, cwd: agentServerDir }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function listManagedRuntimes(path = runtimeFile()): Promise<ManagedRuntimeRecord[]> {
+  return loadRecords(path);
+}
+
+export async function getManagedRuntime(id: string, path = runtimeFile()): Promise<ManagedRuntimeRecord | undefined> {
+  return (await loadRecords(path)).find((item) => item.id === id);
+}
+
+export async function stopManagedRuntime(id: string, options: {
+  removeVolumes?: boolean;
+  runtimesPath?: string;
+  runner?: CommandRunner;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<ManagedRuntimeRecord> {
+  const runner = options.runner ?? defaultRunner;
+  const records = await loadRecords(options.runtimesPath);
+  const record = records.find((item) => item.id === id);
+  if (!record) throw new Error("managed runtime not found");
+  const command = await findCommand(runner);
+  const env = { ...process.env, ...options.env, AGENT_API_PORT: String(record.hostPort) };
+  const down = await runner(command, [
+    "compose",
+    "-f", record.composeFile,
+    "-f", record.overrideFile,
+    "-p", record.projectName,
+    "down",
+    ...((options.removeVolumes ?? !record.keepVolumes) ? ["-v"] : []),
+  ], { env: env, cwd: dirname(record.composeFile) });
+  if (down.code !== 0) throw new Error(down.stderr || down.stdout || "docker compose down failed");
+  record.status = "stopped";
+  record.updatedAt = new Date().toISOString();
+  await saveRecords(records.map((item) => item.id === record.id ? record : item), options.runtimesPath);
+  return record;
+}
+
+export async function managedRuntimeLogs(id: string, options: {
+  lines?: number;
+  runtimesPath?: string;
+  runner?: CommandRunner;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<string> {
+  const runner = options.runner ?? defaultRunner;
+  const record = await getManagedRuntime(id, options.runtimesPath);
+  if (!record) throw new Error("managed runtime not found");
+  const command = await findCommand(runner);
+  const result = await runner(command, [
+    "compose",
+    "-f", record.composeFile,
+    "-f", record.overrideFile,
+    "-p", record.projectName,
+    "logs", "--no-color", "--tail", String(options.lines ?? 200),
+  ], { env: { ...process.env, ...options.env, AGENT_API_PORT: String(record.hostPort) }, cwd: dirname(record.composeFile) });
+  return [result.stdout, result.stderr].filter(Boolean).join("\n");
+}
