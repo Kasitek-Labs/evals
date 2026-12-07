@@ -47,7 +47,7 @@ export function oauthAuthorizationUrl(input: {
   challenge: string;
   scopes?: string[];
 }): string {
-  const url = new URL("/oauth/authorize", normalizeAgentServerUrl(input.baseUrl));
+  const url = new URL("/ui/oauth/authorize", normalizeAgentServerUrl(input.baseUrl));
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", "kasitek-evals");
   url.searchParams.set("redirect_uri", input.redirectUri);

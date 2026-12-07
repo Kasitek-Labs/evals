@@ -20,7 +20,7 @@ describe("browser OAuth connection", () => {
     let tokenBody: Record<string, unknown> | undefined;
     server = createServer(async (request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      if (url.pathname === "/oauth/authorize") {
+      if (url.pathname === "/ui/oauth/authorize") {
         const redirect = new URL(url.searchParams.get("redirect_uri")!);
         redirect.searchParams.set("code", "test-code");
         redirect.searchParams.set("state", url.searchParams.get("state")!);
