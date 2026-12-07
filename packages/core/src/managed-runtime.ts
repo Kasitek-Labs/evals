@@ -125,6 +125,22 @@ async function waitForHealth(baseUrl: string, timeoutMs = 180_000): Promise<void
   throw new Error(`managed agent server did not become ready: ${lastError}`);
 }
 
+async function forceRemoveProject(
+  runner: CommandRunner,
+  command: string,
+  projectName: string,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<void> {
+  const containers = await runner(command, ["ps", "-aq", "--filter", `label=com.docker.compose.project=${projectName}`], { env, cwd });
+  const ids = containers.stdout.split(/\s+/).filter(Boolean);
+  if (ids.length > 0) await runner(command, ["rm", "-f", ...ids], { env, cwd }).catch(() => undefined);
+  const networks = await runner(command, ["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`], { env, cwd });
+  for (const network of networks.stdout.split(/\s+/).filter(Boolean)) {
+    await runner(command, ["network", "rm", network], { env, cwd }).catch(() => undefined);
+  }
+}
+
 async function writeOverride(file: string, port: number, profile: RuntimeProfile): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   const executionMode = profile === "full" ? "engine" : "inline";
@@ -138,7 +154,7 @@ async function writeOverride(file: string, port: number, profile: RuntimeProfile
       EXECUTION_MODE: ${executionMode}
       WORKER_INLINE: "${workerInline}"
       KNOWLEDGE_WORKER_INLINE: "false"`;
-  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n`;
+  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n  engine:\n    ports: !override []\n`;
   await writeFile(file, content, "utf8");
 }
 
@@ -212,6 +228,8 @@ export async function startManagedRuntime(options: {
     record.error = up.stderr || up.stdout || "docker compose up failed";
     record.updatedAt = new Date().toISOString();
     await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
+    await runner(command, ["compose", "-f", composeFile, "-f", overrideFile, "-p", projectName, "down", "-v"], { env, cwd: agentServerDir }).catch(() => undefined);
+    await forceRemoveProject(runner, command, projectName, env, agentServerDir);
     throw new Error(record.error);
   }
   try {
@@ -267,6 +285,7 @@ export async function stopManagedRuntime(id: string, options: {
     ...((options.removeVolumes ?? !record.keepVolumes) ? ["-v"] : []),
   ], { env: env, cwd: dirname(record.composeFile) });
   if (down.code !== 0) throw new Error(down.stderr || down.stdout || "docker compose down failed");
+  await forceRemoveProject(runner, command, record.projectName, env, dirname(record.composeFile));
   record.status = "stopped";
   record.updatedAt = new Date().toISOString();
   await saveRecords(records.map((item) => item.id === record.id ? record : item), options.runtimesPath);
