@@ -1,6 +1,9 @@
 const state = {
   suites: [],
   targets: [],
+  tasks: [],
+  selectedTasks: new Map(),
+  taskSearch: "",
   results: [],
   selected: new Set(),
   activeRun: null,
@@ -95,12 +98,37 @@ function navigate(path) {
 }
 
 async function loadStatic() {
-  const [suites, targets] = await Promise.all([api("/api/suites"), api("/api/targets")]);
+  const [suites, targets, tasks] = await Promise.all([
+    api("/api/suites"),
+    api("/api/targets"),
+    api("/api/tasks"),
+  ]);
   state.suites = suites.suites || [];
   state.targets = targets.targets || [];
+  state.tasks = tasks.tasks || [];
   populateSelects();
+  renderTaskPicker();
   renderTasks();
   renderTargets();
+}
+
+function taskKey(task) {
+  return `${task.suitePath}::${task.id}`;
+}
+
+function canRerun(source) {
+  return Boolean(source?.suitePath && source?.targetPath);
+}
+
+function localPath(path) {
+  if (!path) return path;
+  const normalized = String(path).replaceAll("\\", "/");
+  if (normalized.startsWith(".runtime/")) return normalized;
+  for (const marker of ["/.runtime/", "/suites/", "/targets/"]) {
+    const index = normalized.indexOf(marker);
+    if (index >= 0) return normalized.slice(index + 1);
+  }
+  return path;
 }
 
 async function loadResults() {
@@ -197,7 +225,7 @@ function renderRuns() {
     group.appendChild(open);
     const rerun = el("button", "button secondary", "Re-run");
     rerun.type = "button";
-    rerun.disabled = !(item.source?.suitePath && item.source?.targetPath);
+    rerun.disabled = !canRerun(item.source);
     rerun.title = rerun.disabled ? "Original suite and target paths are not available" : "Re-run this suite against the same target";
     rerun.addEventListener("click", () => rerunBundle(item));
     group.appendChild(rerun);
@@ -213,21 +241,14 @@ function renderRuns() {
   renderActiveRun();
 }
 
-function localPath(path, segment) {
-  if (!path) return path;
-  const marker = `/${segment}/`;
-  const index = String(path).indexOf(marker);
-  return index >= 0 ? String(path).slice(index + 1) : path;
-}
-
 function rerunBundle(item) {
-  if (!item?.source?.suitePath || !item?.source?.targetPath) {
-    toast("Original suite and target paths are not available for this bundle.");
+  if (!canRerun(item?.source)) {
+    toast("This task run can be recreated from Launch → Tasks.");
     return;
   }
   const params = new URLSearchParams({
-    suite: localPath(item.source.suitePath, "suites"),
-    target: localPath(item.source.targetPath, "targets"),
+    suite: localPath(item.source.suitePath),
+    target: localPath(item.source.targetPath),
   });
   navigate(`/launch?${params}`);
 }
@@ -340,26 +361,95 @@ async function renderCompare() {
   }
 }
 
+function updateTaskSelection() {
+  const count = state.selectedTasks.size;
+  $("task-selection-count").textContent = count === 0
+    ? "No tasks selected."
+    : `${count} task${count === 1 ? "" : "s"} selected.`;
+  if (state.launchMode === "tasks") {
+    $("launch-run").textContent = count === 1 ? "Run 1 task" : `Run ${count} tasks`;
+  } else if (state.launchMode === "new") {
+    $("launch-run").textContent = "Create and run";
+  } else {
+    $("launch-run").textContent = "Start run";
+  }
+}
+
+function renderTaskPicker() {
+  const host = $("task-picker");
+  if (!host) return;
+  host.replaceChildren();
+  const needle = state.taskSearch.trim().toLowerCase();
+  const tasks = state.tasks.filter((task) =>
+    !needle ||
+    String(task.title).toLowerCase().includes(needle) ||
+    String(task.id).toLowerCase().includes(needle) ||
+    String(task.suiteTitle).toLowerCase().includes(needle) ||
+    task.tags.some((tag) => String(tag).toLowerCase().includes(needle)),
+  );
+  const groups = new Map();
+  for (const task of tasks) {
+    const key = `${task.suiteTitle} · ${task.suitePath}`;
+    const list = groups.get(key) ?? [];
+    list.push(task);
+    groups.set(key, list);
+  }
+  for (const [group, list] of groups) {
+    const section = el("section", "task-group");
+    section.appendChild(el("h3", "", group));
+    for (const task of list) {
+      const row = el("label", "task-option");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = state.selectedTasks.has(taskKey(task));
+      check.addEventListener("change", () => {
+        if (check.checked) state.selectedTasks.set(taskKey(task), { suitePath: task.suitePath, taskId: task.id });
+        else state.selectedTasks.delete(taskKey(task));
+        updateTaskSelection();
+      });
+      row.appendChild(check);
+      const body = el("span", "task-option-body");
+      body.appendChild(el("strong", "", task.title || task.id));
+      body.appendChild(el("small", "", `${task.id}${task.tags.length ? ` · ${task.tags.join(", ")}` : ""}`));
+      row.appendChild(body);
+      section.appendChild(row);
+    }
+    host.appendChild(section);
+  }
+  if (tasks.length === 0) host.appendChild(el("p", "empty", "No tasks match that search."));
+  updateTaskSelection();
+}
+
 function setLaunchMode(mode) {
   state.launchMode = mode;
   for (const tab of document.querySelectorAll(".source-tab")) tab.classList.toggle("active", tab.dataset.source === mode);
   $("suite-source").hidden = mode !== "suite";
-  $("single-source").hidden = mode !== "single";
+  $("tasks-source").hidden = mode !== "tasks";
+  $("new-source").hidden = mode !== "new";
   $("launch-validate").disabled = mode !== "suite";
-  $("launch-intro-copy").textContent = mode === "single"
-    ? "A single task writes one suite file to suites/tasks/ with a prompt and a contains grader."
-    : "A suite is a versioned set of tasks and graders. Choose one, pick a target, and run k trials.";
-  const runButton = $("launch-run");
-  runButton.textContent = mode === "single" ? "Create and run" : "Start run";
+  $("launch-intro-copy").textContent = mode === "tasks"
+    ? "Pick one or many tasks from any suite. The selection runs as one bundle and can include just a single task."
+    : mode === "new"
+      ? "Write one new task to suites/tasks/ with a prompt and a contains grader, then run it immediately."
+      : "A suite is a versioned set of tasks and graders. Choose one, pick a target, and run k trials.";
+  updateTaskSelection();
 }
 
 function renderLaunch() {
   const { query } = parseRoute();
   populateSelects();
-  if (query.get("suite")) $("launch-suite").value = query.get("suite");
+  const requestedSuite = query.get("suite");
+  if (requestedSuite) {
+    if (![...$("launch-suite").options].some((option) => option.value === requestedSuite)) {
+      option($("launch-suite"), requestedSuite, `Generated task run · ${requestedSuite.split("/").pop()}`);
+    }
+    $("launch-suite").value = requestedSuite;
+  }
   if (query.get("target")) $("launch-target").value = query.get("target");
-  setLaunchMode(query.get("mode") === "single" ? "single" : "suite");
+  const mode = query.get("mode");
+  setLaunchMode(mode === "tasks" ? "tasks" : mode === "new" || mode === "single" ? "new" : "suite");
   $("launch-log").hidden = true;
+  renderTaskPicker();
 }
 
 function slugify(value) {
@@ -372,7 +462,18 @@ async function submitLaunch(event) {
   if (!target) { toast("Choose a target."); return; }
   let suite = $("launch-suite").value;
   try {
-    if (state.launchMode === "single") {
+    const base = {
+      target,
+      trials: Number($("launch-trials").value) || 1,
+      concurrency: Number($("launch-concurrency").value) || 4,
+      tags: $("launch-tags").value.split(",").map((item) => item.trim()).filter(Boolean),
+    };
+    let payload;
+    if (state.launchMode === "tasks") {
+      const taskSelections = [...state.selectedTasks.values()];
+      if (taskSelections.length === 0) { toast("Select at least one task."); return; }
+      payload = { ...base, taskSelections };
+    } else if (state.launchMode === "new") {
       const id = $("task-id").value.trim() || slugify($("task-title").value);
       const created = await api("/api/tasks", {
         method: "POST",
@@ -386,14 +487,11 @@ async function submitLaunch(event) {
       });
       suite = created.path;
       await loadStatic();
+      payload = { ...base, suite };
+    } else {
+      payload = { ...base, suite };
     }
-    const run = await startRun({
-      suite,
-      target,
-      trials: Number($("launch-trials").value) || 1,
-      concurrency: Number($("launch-concurrency").value) || 4,
-      tags: $("launch-tags").value.split(",").map((item) => item.trim()).filter(Boolean),
-    });
+    const run = await startRun(payload);
     toast(`Run ${run.id.slice(0, 8)} started.`);
     navigate("/runs");
   } catch (error) {
@@ -647,7 +745,7 @@ async function openRunDetail(bundle) {
     $("run-kicker").textContent = `Run · ${detail.summary.status}`;
     $("run-title").textContent = detail.manifest.suite.title || detail.summary.suiteId;
     $("run-sub").textContent = `${detail.summary.targetId} · ${detail.summary.runId} · ${formatTime(detail.summary.completedAt)}`;
-    $("run-rerun").disabled = !(detail.manifest.source?.suitePath && detail.manifest.source?.targetPath);
+    $("run-rerun").disabled = !canRerun(detail.manifest.source);
     $("run-rerun").onclick = () => rerunBundle({ source: detail.manifest.source });
     $("run-compare").onclick = () => {
       state.selected = new Set([bundle]);
@@ -748,6 +846,20 @@ function bind() {
   for (const tab of document.querySelectorAll(".source-tab")) {
     tab.addEventListener("click", () => setLaunchMode(tab.dataset.source));
   }
+  $("task-search").addEventListener("input", (event) => {
+    state.taskSearch = event.target.value;
+    renderTaskPicker();
+  });
+  $("task-select-all").addEventListener("click", () => {
+    for (const task of state.tasks) {
+      state.selectedTasks.set(taskKey(task), { suitePath: task.suitePath, taskId: task.id });
+    }
+    renderTaskPicker();
+  });
+  $("task-clear").addEventListener("click", () => {
+    state.selectedTasks.clear();
+    renderTaskPicker();
+  });
   $("task-title").addEventListener("input", () => {
     if (!$("task-id").value.trim()) $("task-id").placeholder = slugify($("task-title").value) || "task-id";
   });

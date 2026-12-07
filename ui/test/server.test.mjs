@@ -26,15 +26,15 @@ async function json(path, init) {
   return { response, body: await response.json() };
 }
 
-async function startRun() {
+async function startRunWith(body) {
   const created = await json("/api/runs", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      suite: "suites/smoke/smoke.yaml",
       target: "targets/fixture.yaml",
       trials: 1,
       concurrency: 2,
+      ...body,
     }),
   });
   expect(created.response.status).toBe(202);
@@ -49,6 +49,10 @@ async function startRun() {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error("run did not complete");
+}
+
+async function startRun() {
+  return startRunWith({ suite: "suites/smoke/smoke.yaml" });
 }
 
 describe("Evals UI server", () => {
@@ -100,6 +104,24 @@ describe("Evals UI server", () => {
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === created.body.path)).toBe(true);
     await rm(join(process.cwd(), created.body.path), { force: true });
+  });
+
+  it("runs one or more selected tasks as a task run", async () => {
+    const tasks = await json("/api/tasks");
+    expect(tasks.body.tasks.some((task) => task.suitePath === "suites/smoke/smoke.yaml" && task.id === "tool-call")).toBe(true);
+    const single = await startRunWith({
+      taskSelections: [{ suitePath: "suites/smoke/smoke.yaml", taskId: "text-exact" }],
+    });
+    expect(single.summary.totalTasks).toBe(1);
+    expect(single.summary.suiteId).toBe("selected-tasks");
+    const multiple = await startRunWith({
+      taskSelections: [
+        { suitePath: "suites/smoke/smoke.yaml", taskId: "text-exact" },
+        { suitePath: "suites/smoke/smoke.yaml", taskId: "tool-call" },
+      ],
+    });
+    expect(multiple.summary.totalTasks).toBe(2);
+    expect(multiple.summary.toolCalls).toBeGreaterThan(0);
   });
 
   it("checks health and rejects path traversal", async () => {

@@ -108,6 +108,7 @@ export function createUiServer(options = {}) {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
+      if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
       if (url.pathname.startsWith("/api/results/") && url.pathname.endsWith("/file") && request.method === "GET") {
@@ -195,12 +196,48 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/runs" && request.method === "POST") {
         if ([...runs.values()].some((run) => run.status === "running")) throw Object.assign(new Error("a run is already active"), { statusCode: 409 });
         const input = await body(request);
-        const suitePath = String(input.suite ?? "");
+        let suitePath = String(input.suite ?? "");
         const targetPath = String(input.target ?? "");
-        if (!suitePath || !targetPath) throw Object.assign(new Error("suite and target are required"), { statusCode: 400 });
+        const selections = Array.isArray(input.taskSelections) ? input.taskSelections : [];
+        if (selections.length > 0) {
+          const selected = [];
+          const ids = new Set();
+          for (const selection of selections) {
+            const sourcePath = resolve(root, String(selection.suitePath ?? ""));
+            if (!inside(join(root, "suites"), sourcePath)) {
+              throw Object.assign(new Error("task source is outside the allowed directory"), { statusCode: 400 });
+            }
+            const data = parseData(await readFile(sourcePath, "utf8"), extname(sourcePath));
+            const task = Array.isArray(data.tasks) ? data.tasks.find((candidate) => candidate.id === selection.taskId) : undefined;
+            if (!task) throw Object.assign(new Error(`task not found: ${selection.taskId}`), { statusCode: 400 });
+            let id = String(task.id);
+            let suffix = 2;
+            while (ids.has(id)) id = `${task.id}-${suffix++}`;
+            ids.add(id);
+            selected.push({ ...task, id });
+          }
+          if (selected.length === 0) throw Object.assign(new Error("no tasks selected"), { statusCode: 400 });
+          const runtimeDir = join(root, ".runtime", "suites");
+          await mkdir(runtimeDir, { recursive: true });
+          const combinedPath = join(runtimeDir, `${randomUUID()}.json`);
+          await writeFile(combinedPath, JSON.stringify({
+            schemaVersion: "1.0",
+            id: "selected-tasks",
+            title: `Selected tasks (${selected.length})`,
+            description: "Tasks selected in the Evals UI",
+            suiteKind: "capability",
+            tags: ["selected"],
+            tasks: selected,
+          }, null, 2), "utf8");
+          suitePath = relative(root, combinedPath);
+        }
+        if (!suitePath || !targetPath) throw Object.assign(new Error("suite or task selection and target are required"), { statusCode: 400 });
         const suiteAbs = resolve(root, suitePath);
         const targetAbs = resolve(root, targetPath);
-        if (!inside(join(root, "suites"), suiteAbs) || !inside(join(root, "targets"), targetAbs)) {
+        if (
+          !(inside(join(root, "suites"), suiteAbs) || inside(join(root, ".runtime", "suites"), suiteAbs)) ||
+          !inside(join(root, "targets"), targetAbs)
+        ) {
           throw Object.assign(new Error("suite or target is outside the allowed directories"), { statusCode: 400 });
         }
         const id = randomUUID();
@@ -274,6 +311,31 @@ async function listSuitesFor(root) {
     }
   }
   return suites.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+}
+
+async function listTasksFor(root) {
+  const tasks = [];
+  for (const path of await walk(join(root, "suites"))) {
+    if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
+    try {
+      const data = parseData(await readFile(path, "utf8"), extname(path));
+      for (const task of Array.isArray(data.tasks) ? data.tasks : []) {
+        tasks.push({
+          suitePath: relative(root, path),
+          suiteId: data.id,
+          suiteTitle: data.title,
+          id: task.id,
+          title: task.title,
+          tags: Array.isArray(task.tags) ? task.tags : [],
+          polarity: task.polarity ?? "positive",
+          hasReferenceSolution: Boolean(task.referenceSolution),
+        });
+      }
+    } catch {
+      // Ignore malformed suites in the picker; they remain visible in Tasks.
+    }
+  }
+  return tasks.sort((a, b) => `${a.suiteTitle}:${a.title}`.localeCompare(`${b.suiteTitle}:${b.title}`));
 }
 
 async function listTargetsFor(root) {

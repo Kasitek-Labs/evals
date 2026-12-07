@@ -196,3 +196,15 @@ h1, h2, h3, p { margin-top: 0; }
 .output-file { border: 1px solid var(--line); margin: 6px 0; }
 .output-file summary { cursor: pointer; padding: 8px 10px; font-family: var(--mono); font-size: 11px; background: #ebe5da; }
 .output-file .code { margin: 0; max-height: 280px; }
+
+.task-picker-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
+.task-picker-toolbar input { flex: 1; border: 1px solid var(--line-strong); background: transparent; padding: 8px 10px; font: inherit; font-size: 13px; }
+.task-picker-list { max-height: 380px; overflow: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 8px 0; display: grid; gap: 14px; }
+.task-group { display: grid; gap: 4px; }
+.task-group h3 { margin: 6px 0 2px; font-size: 10px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 500; }
+.task-option { display: flex; align-items: flex-start; gap: 9px; padding: 7px 8px; border: 1px solid transparent; cursor: pointer; }
+.task-option:hover { border-color: var(--line); background: rgba(22,19,15,.03); }
+.task-option input { margin-top: 3px; }
+.task-option-body { display: grid; gap: 1px; }
+.task-option-body strong { font-size: 13px; font-weight: 500; }
+.task-option-body small { color: var(--muted); font-size: 10px; font-family: var(--mono); }
