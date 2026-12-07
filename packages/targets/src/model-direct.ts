@@ -10,6 +10,7 @@ import type {
   TrialExecution,
 } from "@kasitek/evals-contracts";
 import { asString, getPath, jsonObject } from "./template.js";
+import { trajectoryFrom } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -110,6 +111,7 @@ export class ModelDirectTargetAdapter implements TargetAdapter {
       metrics: {
         latencyMs: Date.now() - started,
         turns: task.turns.length,
+        modelCalls: 1,
         toolCalls: 0,
         inputTokens,
         outputTokens,
@@ -117,6 +119,7 @@ export class ModelDirectTargetAdapter implements TargetAdapter {
         costUsd: cost,
       },
       environmentOutcome: { state: {}, sideEffects: [] },
+      trajectory: trajectoryFrom(transcript, []),
     };
   }
 }

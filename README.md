@@ -141,6 +141,7 @@ checksums.sha256
 - **Tasks** — suites and single tasks, with Run and Validate actions
 - **Targets** — configured targets with health checks and Run actions
 - **Run detail** — Summary, Trials, Config, and Artifacts tabs
+- **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files
 
 Single tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs.
 

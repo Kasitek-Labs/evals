@@ -1,7 +1,47 @@
+function pathSegments(path: string): string[] {
+  const segments: string[] = [];
+  let index = 0;
+  while (index < path.length) {
+    if (path[index] === ".") { index += 1; continue; }
+    if (path[index] === "[") {
+      index += 1;
+      const quote = path[index];
+      if (quote === '"' || quote === "'") {
+        index += 1;
+        let segment = "";
+        while (index < path.length && path[index] !== quote) {
+          if (path[index] === "\\" && index + 1 < path.length) index += 1;
+          segment += path[index];
+          index += 1;
+        }
+        if (path[index] === quote) index += 1;
+        if (path[index] === "]") index += 1;
+        segments.push(segment);
+        continue;
+      }
+      let segment = "";
+      while (index < path.length && path[index] !== "]") {
+        segment += path[index];
+        index += 1;
+      }
+      if (path[index] === "]") index += 1;
+      segments.push(segment);
+      continue;
+    }
+    let segment = "";
+    while (index < path.length && path[index] !== "." && path[index] !== "[") {
+      segment += path[index];
+      index += 1;
+    }
+    if (segment) segments.push(segment);
+  }
+  return segments;
+}
+
 export function getPath(value: unknown, path: string): unknown {
   if (!path) return value;
   let current: unknown = value;
-  for (const segment of path.split(".").filter(Boolean)) {
+  for (const segment of pathSegments(path)) {
     if (current === null || current === undefined) return undefined;
     if (Array.isArray(current)) {
       const index = Number(segment);

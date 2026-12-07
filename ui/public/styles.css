@@ -177,3 +177,22 @@ h1, h2, h3, p { margin-top: 0; }
   .metric-grid { grid-template-columns: repeat(2, 1fr); }
   .form-grid, .form-grid.three { grid-template-columns: 1fr; }
 }
+
+.metric-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.metric-chip { border: 1px solid var(--line); padding: 7px 10px; min-width: 86px; }
+.metric-chip span { display: block; color: var(--muted); font-size: 9px; letter-spacing: .1em; text-transform: uppercase; }
+.metric-chip strong { font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.trial-detail h4 { margin: 18px 0 8px; font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+.trial-error { color: var(--bad); background: #fbeeeb; padding: 8px 10px; font-size: 12px; }
+.trajectory { display: grid; gap: 6px; border-left: 1px solid var(--line-strong); padding-left: 12px; }
+.trajectory-step { border-bottom: 1px solid var(--line); padding: 6px 0 8px; font-size: 12px; }
+.trajectory-head { display: flex; align-items: center; gap: 8px; }
+.trajectory-kind { font-family: var(--mono); font-size: 9px; text-transform: uppercase; color: var(--accent); min-width: 48px; }
+.trajectory-role { font-size: 10px; text-transform: uppercase; color: var(--muted); }
+.trajectory-name { font-family: var(--mono); font-size: 11px; }
+.trajectory-status { margin-left: auto; font-size: 10px; text-transform: uppercase; color: var(--muted); }
+.trajectory-content { margin-top: 4px; white-space: pre-wrap; line-height: 1.45; }
+.trajectory-json { margin: 5px 0 0; max-height: 180px; overflow: auto; background: #1b1814; color: #e8e1d5; padding: 8px 10px; font-family: var(--mono); font-size: 10px; white-space: pre-wrap; }
+.output-file { border: 1px solid var(--line); margin: 6px 0; }
+.output-file summary { cursor: pointer; padding: 8px 10px; font-family: var(--mono); font-size: 11px; background: #ebe5da; }
+.output-file .code { margin: 0; max-height: 280px; }

@@ -65,6 +65,8 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
       hardGateViolations: attempts.reduce((sum, trial) => sum + trial.hardGateViolations, 0),
       latencyP50Ms: percentile(latencies, 0.5),
       latencyP95Ms: percentile(latencies, 0.95),
+      modelCalls: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.modelCalls ?? trial.execution.metrics.turns), 0),
+      toolCalls: attempts.reduce((sum, trial) => sum + trial.execution.metrics.toolCalls, 0),
       totalTokens: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.totalTokens ?? 0), 0),
       costUsd: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.costUsd ?? 0), 0),
     });
@@ -95,6 +97,8 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
     hardGateViolations: trials.reduce((sum, trial) => sum + trial.hardGateViolations, 0),
     latencyP50Ms: percentile(latencies, 0.5),
     latencyP95Ms: percentile(latencies, 0.95),
+    modelCalls: trials.reduce((sum, trial) => sum + (trial.execution.metrics.modelCalls ?? trial.execution.metrics.turns), 0),
+    toolCalls: trials.reduce((sum, trial) => sum + trial.execution.metrics.toolCalls, 0),
     totalTokens,
     costUsd,
     costPerPassedTask: totalPassed > 0 ? costUsd / totalPassed : 0,

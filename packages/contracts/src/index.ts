@@ -57,11 +57,25 @@ export interface ApprovalRecord {
 export interface TrialMetrics {
   latencyMs: number;
   turns: number;
+  modelCalls?: number;
   toolCalls: number;
   inputTokens?: number;
   outputTokens?: number;
   totalTokens?: number;
   costUsd?: number;
+}
+
+export interface TrajectoryStep {
+  type: "message" | "tool_call" | "approval" | "model_call" | "error";
+  at?: string;
+  role?: "system" | "user" | "assistant" | "tool";
+  content?: string;
+  name?: string;
+  callId?: string;
+  arguments?: JsonObject;
+  result?: JsonValue;
+  status?: string;
+  durationMs?: number;
 }
 
 export interface SideEffect {
@@ -300,6 +314,7 @@ export interface TrialExecution {
   approvals: ApprovalRecord[];
   metrics: TrialMetrics;
   environmentOutcome?: EnvironmentOutcome;
+  trajectory?: TrajectoryStep[];
   error?: string;
 }
 
@@ -344,6 +359,8 @@ export interface TaskSummary {
   hardGateViolations: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
+  modelCalls: number;
+  toolCalls: number;
   totalTokens: number;
   costUsd: number;
 }
@@ -365,6 +382,8 @@ export interface RunSummary {
   hardGateViolations: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
+  modelCalls: number;
+  toolCalls: number;
   totalTokens: number;
   costUsd: number;
   costPerPassedTask: number;

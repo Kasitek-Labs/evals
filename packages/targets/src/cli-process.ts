@@ -13,6 +13,7 @@ import type {
   TrialExecution,
 } from "@kasitek/evals-contracts";
 import { asString, jsonObject } from "./template.js";
+import { trajectoryFrom } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -139,6 +140,7 @@ export class CliProcessTargetAdapter implements TargetAdapter {
     let finalOutput = result.stdout.trim();
     let totalTokens = 0;
     let costUsd = 0;
+    let modelCalls = task.turns.length;
     for (const event of events) {
       const type = asString(event.type);
       if (type === "message" || type === "assistant" || event.role === "assistant") {
@@ -156,6 +158,7 @@ export class CliProcessTargetAdapter implements TargetAdapter {
         const content = asString(event.output ?? event.content ?? event.text);
         if (content) finalOutput = content;
       }
+      if (type === "model" || type === "model_call") modelCalls += 1;
       const metrics = jsonObject(event.metrics ?? event.usage);
       totalTokens += Number(metrics.totalTokens ?? 0);
       costUsd += Number(metrics.costUsd ?? 0);
@@ -174,11 +177,13 @@ export class CliProcessTargetAdapter implements TargetAdapter {
       metrics: {
         latencyMs: Date.now() - started,
         turns: task.turns.length,
+        modelCalls,
         toolCalls: toolCalls.length,
         totalTokens,
         costUsd,
       },
       environmentOutcome: { state: {}, sideEffects: [] },
+      trajectory: trajectoryFrom(transcript, toolCalls),
       ...(result.timedOut ? { error: "CLI target timed out" } : result.code !== 0 ? { error: result.stderr.trim() || `exit ${result.code}` } : {}),
     };
   }

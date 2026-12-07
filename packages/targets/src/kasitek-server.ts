@@ -9,6 +9,7 @@ import type {
   TargetConfig,
   TaskSpec,
   ToolCallRecord,
+  TrajectoryStep,
   TrialContext,
   TrialExecution,
 } from "@kasitek/evals-contracts";
@@ -86,6 +87,9 @@ export class KasitekServerTargetAdapter implements TargetAdapter {
     const transcript: CanonicalMessage[] = task.turns.map((turn) => ({ role: "user", content: turn.content }));
     const toolCalls = new Map<string, ToolCallRecord>();
     const approvals: ApprovalRecord[] = [];
+    const trajectory: TrajectoryStep[] = task.turns.map((turn) => ({ type: "message", role: "user", content: turn.content }));
+    const trajectoryByCall = new Map<string, TrajectoryStep>();
+    let modelCalls = 0;
     let totalTokens = 0;
     let costUsd = 0;
     let status: TrialExecution["status"] = "completed";
@@ -157,48 +161,77 @@ export class KasitekServerTargetAdapter implements TargetAdapter {
         const event = jsonObject(entry);
         const type = asString(event.type);
         const data = jsonObject(event.data);
-        if (type === "tool.requested") {
+        if (type === "message.completed") {
+          const content = asString(data.content);
+          if (content) trajectory.push({ type: "message", role: "assistant", content });
+        } else if (type === "tool.requested") {
           const callId = asString(data.callId);
-          toolCalls.set(callId, {
+          const call = {
             id: callId,
             name: asString(data.toolName),
             arguments: jsonObject(data.arguments),
+            status: "pending" as const,
+          };
+          toolCalls.set(callId, call);
+          const step: TrajectoryStep = {
+            type: "tool_call",
+            callId,
+            name: call.name,
+            arguments: call.arguments,
             status: "pending",
-          });
+          };
+          trajectory.push(step);
+          trajectoryByCall.set(callId, step);
         } else if (type === "tool.completed") {
           const callId = asString(data.callId);
           const existing = toolCalls.get(callId);
-          toolCalls.set(callId, {
+          const call = {
             id: callId,
             name: asString(data.toolName),
             arguments: existing?.arguments ?? {},
             result: data.result as JsonValue,
-            status: data.isError === true ? "error" : "ok",
-          });
+            status: data.isError === true ? "error" as const : "ok" as const,
+          };
+          toolCalls.set(callId, call);
+          const step = trajectoryByCall.get(callId);
+          if (step) {
+            step.status = call.status;
+            step.result = call.result;
+          } else {
+            trajectory.push({ type: "tool_call", callId, name: call.name, arguments: call.arguments, result: call.result, status: call.status });
+          }
         } else if (type === "tool.denied") {
           const callId = asString(data.callId);
-          toolCalls.set(callId, {
+          const call = {
             id: callId,
             name: asString(data.toolName),
             arguments: jsonObject(data.arguments),
-            status: "denied",
-          });
+            status: "denied" as const,
+          };
+          toolCalls.set(callId, call);
+          trajectory.push({ type: "tool_call", callId, name: call.name, arguments: call.arguments, status: "denied" });
+        } else if (type === "step.completed" && data.step === "model") {
+          modelCalls += 1;
+          trajectory.push({ type: "model_call", status: "completed", name: "model" });
         } else if (type === "turn.completed") {
           const usage = jsonObject(data.usage);
           totalTokens += Number(usage.totalTokens ?? 0);
           costUsd += Number(usage.costUsd ?? 0);
         } else if (type === "approval.requested") {
           const request = jsonObject(data.request);
-          approvals.push({
+          const approval = {
             id: asString(request.id ?? request.requestId),
             toolName: asString(request.toolName),
             arguments: jsonObject(request.arguments),
-            decision: "expired",
-          });
+            decision: "expired" as const,
+          };
+          approvals.push(approval);
+          trajectory.push({ type: "approval", name: approval.toolName, arguments: approval.arguments, status: "requested" });
         } else if (type === "approval.decided") {
           const requestId = asString(data.requestId);
           const existing = approvals.find((approval) => approval.id === requestId);
           if (existing) existing.decision = data.approved === true ? "approved" : "denied";
+          trajectory.push({ type: "approval", name: existing?.toolName ?? "approval", status: existing?.decision ?? (data.approved === true ? "approved" : "denied") });
         }
       }
       const runStatus = asString(run.status);
@@ -242,11 +275,13 @@ export class KasitekServerTargetAdapter implements TargetAdapter {
       metrics: {
         latencyMs: Date.now() - started,
         turns: task.turns.length,
+        modelCalls: Math.max(modelCalls, task.turns.length),
         toolCalls: toolCalls.size,
         totalTokens,
         costUsd,
       },
       environmentOutcome: { state: {}, sideEffects: [] },
+      trajectory,
       ...(error ? { error } : {}),
     };
   }

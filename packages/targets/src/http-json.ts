@@ -12,6 +12,7 @@ import type {
   TrialExecution,
 } from "@kasitek/evals-contracts";
 import { asString, getPath, interpolateTemplate, jsonObject } from "./template.js";
+import { trajectoryFrom } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -150,12 +151,14 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
       metrics: {
         latencyMs: Date.now() - started,
         turns: task.turns.length,
+        modelCalls: typeof metrics.modelCalls === "number" ? metrics.modelCalls : task.turns.length,
         toolCalls: toolCalls.length,
         ...(typeof metrics.totalTokens === "number" ? { totalTokens: metrics.totalTokens } : {}),
         ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
         ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
         ...(typeof metrics.costUsd === "number" ? { costUsd: metrics.costUsd } : {}),
       },
+      trajectory: trajectoryFrom(transcript, toolCalls),
       ...(!response.ok ? { error: `HTTP target returned ${response.status}` } : {}),
     };
   }
