@@ -51,7 +51,9 @@ environments  targets
 
 The UI is organized as pages rather than one long dashboard: Runs, Launch, Tasks, Targets, and Compare. Run detail has Summary, Trials, Config, and Artifacts tabs. The Launch page supports a versioned suite, a selection of one or many tasks from any suite, and an inline new task. Single tasks are written to `suites/tasks/`; selections are materialized as temporary generated suites under `.runtime/suites/`.
 
-The new-task editor has Form and JSON modes. Both submit a full TaskSpec to `POST /api/tasks`, which validates it with the same `validateSuite` used by the CLI before writing YAML. Form covers the common fields; JSON exposes the complete contract, including turn actions, approval directives, arbitrary grader variants, and full reference solutions.
+New task starts with a catalog served by `GET /api/task-templates` from `ui/task-templates.json`. A template is a complete TaskSpec, so selecting one fills the same editor used for manual authoring. Templates that use turn-level approvals or environment timeouts open in JSON mode to preserve fields the Form does not expose.
+
+The editor has Form and JSON modes. Both submit a full TaskSpec to `POST /api/tasks`, which validates it with the same `validateSuite` used by the CLI before writing YAML. Form covers the common fields; JSON exposes the complete contract, including turn actions, approval directives, arbitrary grader variants, and full reference solutions.
 
 ## Non-goals
 

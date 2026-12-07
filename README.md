@@ -137,13 +137,15 @@ checksums.sha256
 `pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320` with top-level navigation:
 
 - **Runs** — every bundle, with explicit Open, Re-run, Delete, Compare, and Clear actions
-- **Launch** — choose a suite, pick one or many tasks from any suite, or create a new task inline
+- **Launch** — choose a suite, pick one or many tasks from any suite, start from a pre-made task template, or create a blank task
 - **Tasks** — suites and single tasks, with Run and Validate actions
 - **Targets** — configured targets with health checks and Run actions
 - **Run detail** — Summary, Trials, Config, and Artifacts tabs
 - **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files
 
 Single tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs. Task selections run as one bundle and can contain one task or many.
+
+New task opens on a gallery of pre-made tasks: direct answer, JSON contract, multi-turn continuity, tool discipline, ground-truth state, file output, approval safety, mock MCP CRUD, and budget limits. Selecting one fills the full editor with a ready-to-run task; **Blank task** is still available for manual authoring.
 
 The New task editor has two modes. **Form** covers the common definition: id, title, description, tags, multi-turn prompts, environment kind and seed, expected text, grader JSON, scoring mode and threshold, transcript limits, polarity, and a reference solution. **JSON** exposes the complete TaskSpec, including per-turn cancel actions and approval directives, every grader variant, and full reference-solution fields. Submitted tasks are validated against the built suite schema before they are written.
 
