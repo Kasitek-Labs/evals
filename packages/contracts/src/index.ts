@@ -85,6 +85,7 @@ export interface EnvironmentPrepareContext {
   suiteId: string;
   taskId: string;
   trial: number;
+  environment: EnvironmentSpec;
   signal: AbortSignal;
 }
 
