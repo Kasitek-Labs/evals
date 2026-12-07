@@ -1,0 +1,25 @@
+{
+  "name": "kasitek-evals-harness",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.30.1",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @kasitek/evals-service test",
+    "dev": "pnpm --parallel --filter @kasitek/evals-service --filter @kasitek/evals dev",
+    "dev:service": "pnpm --filter @kasitek/evals-service dev",
+    "dev:web": "pnpm --filter @kasitek/evals dev",
+    "migrate": "pnpm --filter @kasitek/evals-service migrate",
+    "eval": "pnpm --filter @kasitek/evals-service eval",
+    "release:gate": "pnpm --filter @kasitek/evals-service release:gate"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
