@@ -208,3 +208,7 @@ h1, h2, h3, p { margin-top: 0; }
 .task-option-body { display: grid; gap: 1px; }
 .task-option-body strong { font-size: 13px; font-weight: 500; }
 .task-option-body small { color: var(--muted); font-size: 10px; font-family: var(--mono); }
+
+.editor-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.editor-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 8px 14px; font: inherit; font-size: 12px; cursor: pointer; }
+.editor-tab.active { color: var(--ink); border-bottom-color: var(--ink); background: #ebe5da; }

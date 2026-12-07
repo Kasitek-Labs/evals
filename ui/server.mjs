@@ -140,12 +140,40 @@ export function createUiServer(options = {}) {
       }
       if (url.pathname === "/api/tasks" && request.method === "POST") {
         const input = await body(request);
-        const slug = String(input.id ?? "").trim().toLowerCase();
-        const title = String(input.title ?? "").trim();
-        const prompt = String(input.prompt ?? "").trim();
-        const expected = String(input.expectedContains ?? "").trim();
+        const rawTask = input.task && typeof input.task === "object" ? input.task : {
+          id: input.id,
+          title: input.title,
+          turns: [{ content: input.prompt }],
+          graders: [{ type: "text", op: "contains", value: input.expectedContains }],
+          ...(input.expectedContains ? { referenceSolution: { finalOutput: input.expectedContains } } : {}),
+        };
+        const slug = String(rawTask.id ?? input.id ?? "").trim().toLowerCase();
         if (!/^[a-z0-9][a-z0-9._-]{0,80}$/.test(slug)) throw Object.assign(new Error("task id must use letters, digits, dots, dashes or underscores"), { statusCode: 400 });
-        if (!title || !prompt || !expected) throw Object.assign(new Error("title, prompt and expectedContains are required"), { statusCode: 400 });
+        if (!rawTask.title || !Array.isArray(rawTask.turns) || rawTask.turns.length === 0) {
+          throw Object.assign(new Error("task title and at least one turn are required"), { statusCode: 400 });
+        }
+        const suite = {
+          schemaVersion: "1.0",
+          id: `task-${slug}`,
+          title: String(rawTask.title),
+          description: String(input.description ?? rawTask.description ?? "Task created from the Evals UI"),
+          suiteKind: "capability",
+          tags: Array.isArray(input.tags) ? input.tags.map(String) : (Array.isArray(rawTask.tags) ? rawTask.tags : ["single-task"]),
+          tasks: [{ ...rawTask, id: slug }],
+        };
+        try {
+          const module = await import(new URL("../packages/core/dist/index.js", import.meta.url).href);
+          module.validateSuite(suite);
+        } catch (error) {
+          if (error?.issues) {
+            throw Object.assign(new Error(`Task validation failed: ${error.issues.map((issue) => `${issue.path} ${issue.message}`).join("; ")}`), { statusCode: 400 });
+          }
+          if (String(error?.message ?? "").includes("Cannot find")) {
+            // The server is being run without a build; the CLI will validate on run.
+          } else {
+            throw Object.assign(new Error(`Task validation failed: ${error instanceof Error ? error.message : String(error)}`), { statusCode: 400 });
+          }
+        }
         const tasksDir = join(root, "suites", "tasks");
         await mkdir(tasksDir, { recursive: true });
         const path = join(tasksDir, `${slug}.yaml`);
@@ -156,21 +184,6 @@ export function createUiServer(options = {}) {
         } catch (error) {
           if (error.statusCode) throw error;
         }
-        const suite = {
-          schemaVersion: "1.0",
-          id: `task-${slug}`,
-          title,
-          description: `Single task created from the Evals UI`,
-          suiteKind: "capability",
-          tags: Array.isArray(input.tags) ? input.tags.map(String) : ["single-task"],
-          tasks: [{
-            id: slug,
-            title,
-            turns: [{ content: prompt }],
-            graders: [{ type: "text", op: "contains", value: expected }],
-            referenceSolution: { finalOutput: expected },
-          }],
-        };
         await writeFile(path, stringifyYaml(suite), "utf8");
         return send(response, 201, { path: relative(root, path), suite });
       }

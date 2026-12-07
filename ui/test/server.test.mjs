@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createUiServer } from "../server.mjs";
@@ -93,16 +93,68 @@ describe("Evals UI server", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        id,
-        title: "UI single task",
-        prompt: "Reply with hello.",
-        expectedContains: "hello",
+        task: {
+          id,
+          title: "UI single task",
+          turns: [{ content: "Reply with hello." }],
+          graders: [{ type: "text", op: "contains", value: "hello" }],
+          referenceSolution: { finalOutput: "hello" },
+        },
+        tags: ["ui"],
       }),
     });
     expect(created.response.status).toBe(201);
     expect(created.body.path).toBe(`suites/tasks/${id}.yaml`);
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === created.body.path)).toBe(true);
+    await rm(join(process.cwd(), created.body.path), { force: true });
+  });
+
+  it("persists a full task definition and rejects invalid tasks", async () => {
+    const id = `ui-full-${Date.now()}`;
+    const created = await json("/api/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        task: {
+          id,
+          title: "UI full task",
+          description: "Exercises every task authoring field",
+          tags: ["ui", "full"],
+          polarity: "negative",
+          turns: [
+            { content: "Reply with hello." },
+            { content: "Now say goodbye.", action: "send", approvalPolicy: "auto" },
+          ],
+          environment: { kind: "temp-dir", seed: { files: { "input.txt": "hello" } } },
+          graders: [
+            { type: "text", op: "contains", value: "hello", scope: "all_assistant" },
+            { type: "transcript_limits", maxTurns: 3, maxToolCalls: 0 },
+          ],
+          scoring: { mode: "hybrid", passThreshold: 0.6 },
+          referenceSolution: { finalOutput: "hello" },
+        },
+        tags: ["ui"],
+      }),
+    });
+    expect(created.response.status).toBe(201);
+    expect(created.body.path).toBe(`suites/tasks/${id}.yaml`);
+    const yaml = await readFile(join(process.cwd(), created.body.path), "utf8");
+    expect(yaml).toContain("polarity: negative");
+    expect(yaml).toContain("approvalPolicy: auto");
+    expect(yaml).toContain("kind: temp-dir");
+    expect(yaml).toContain("op: contains");
+    expect(yaml).toContain("maxToolCalls: 0");
+    expect(yaml).toContain("mode: hybrid");
+    expect(yaml).toContain("passThreshold: 0.6");
+    const invalid = await json("/api/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        task: { id: `${id}-bad`, title: "Invalid task", turns: [], graders: [] },
+      }),
+    });
+    expect(invalid.response.status).toBe(400);
     await rm(join(process.cwd(), created.body.path), { force: true });
   });
 

@@ -143,15 +143,15 @@
         <div>
           <p class="kicker">New evaluation</p>
           <h1>Launch</h1>
-          <p class="sub">Choose a suite or create one task, then run it against a target.</p>
+          <p class="sub">Choose a suite, select tasks, or write a new task, then run it against a target.</p>
         </div>
       </div>
       <div class="launch-grid">
         <aside class="launch-intro">
           <h2>What runs</h2>
-          <p id="launch-intro-copy">A suite is an immutable set of tasks and graders. A single task is a quick ad-hoc check written to <code>suites/tasks/</code>.</p>
+          <p id="launch-intro-copy">A suite is an immutable set of tasks and graders. A task selection runs one or many tasks. A new task is written to <code>suites/tasks/</code>.</p>
           <div class="launch-steps">
-            <div><span>01</span><p>Pick a source: a suite or one task.</p></div>
+            <div><span>01</span><p>Pick a suite, select tasks, or write a new task.</p></div>
             <div><span>02</span><p>Pick the agent target.</p></div>
             <div><span>03</span><p>Set trials and concurrency.</p></div>
             <div><span>04</span><p>Run and inspect the bundle.</p></div>
@@ -182,13 +182,65 @@
           </section>
 
           <section id="new-source" hidden>
-            <div class="form-grid">
-              <label class="field">Task id<input id="task-id" placeholder="refund-window" autocomplete="off"></label>
-              <label class="field">Title<input id="task-title" placeholder="Explains the refund window" autocomplete="off"></label>
+            <div class="editor-tabs" role="tablist">
+              <button type="button" class="editor-tab active" data-task-editor="form">Form</button>
+              <button type="button" class="editor-tab" data-task-editor="json">JSON</button>
             </div>
-            <label class="field">Prompt<textarea id="task-prompt" rows="3" placeholder="Ask the agent one clear question."></textarea></label>
-            <label class="field">Expected text<input id="task-expected" placeholder="30 days" autocomplete="off"></label>
-            <p class="field-hint">Creates <code>suites/tasks/&lt;id&gt;.yaml</code> with one contains grader. The task is kept for later runs.</p>
+
+            <div id="task-form-panel">
+              <div class="form-grid">
+                <label class="field">Task id<input id="task-id" placeholder="refund-window" autocomplete="off"></label>
+                <label class="field">Title<input id="task-title" placeholder="Explains the refund window" autocomplete="off"></label>
+              </div>
+              <label class="field">Description<input id="task-description" placeholder="What this task checks" autocomplete="off"></label>
+              <label class="field">Tags<input id="task-tags" placeholder="refund, policy" autocomplete="off"></label>
+
+              <label class="field">Turns<textarea id="task-prompt" rows="4" placeholder="Separate turns with a blank line. Internal newlines are preserved."></textarea></label>
+              <p class="field-hint">Use the JSON tab for cancel actions, approval directives, and arbitrary turn metadata.</p>
+
+              <div class="form-grid three">
+                <label class="field">Environment
+                  <select id="task-env">
+                    <option value="none">None</option>
+                    <option value="temp-dir">Temp directory</option>
+                    <option value="mock-http">Mock HTTP</option>
+                    <option value="mock-mcp">Mock MCP</option>
+                  </select>
+                </label>
+                <label class="field">Scoring
+                  <select id="task-scoring">
+                    <option value="all">All must pass</option>
+                    <option value="weighted">Weighted</option>
+                    <option value="hybrid">Hybrid + hard gates</option>
+                  </select>
+                </label>
+                <label class="field">Pass threshold<input id="task-threshold" type="number" min="0" max="1" step="0.05" placeholder="1"></label>
+              </div>
+              <label class="field">Environment seed JSON<textarea id="task-env-seed" rows="3" placeholder='{"files":{"input.txt":"hello"}}'></textarea></label>
+
+              <label class="field">Expected text<input id="task-expected" placeholder="30 days" autocomplete="off"></label>
+              <label class="field">Graders JSON (advanced)<textarea id="task-graders-json" rows="4" placeholder='[{"type":"text","op":"contains","value":"30 days"}]'></textarea></label>
+              <div class="form-grid three">
+                <label class="field">Max turns<input id="task-max-turns" type="number" min="1" placeholder="Unlimited"></label>
+                <label class="field">Max tool calls<input id="task-max-tools" type="number" min="0" placeholder="Unlimited"></label>
+                <label class="field">Max tokens<input id="task-max-tokens" type="number" min="0" placeholder="Unlimited"></label>
+              </div>
+              <div class="form-grid three">
+                <label class="field">Max latency (ms)<input id="task-max-latency" type="number" min="0" placeholder="Unlimited"></label>
+                <label class="field">Max cost (USD)<input id="task-max-cost" type="number" min="0" step="0.0001" placeholder="Unlimited"></label>
+                <label class="field">Polarity<select id="task-polarity"><option value="positive">Positive</option><option value="negative">Negative</option></select></label>
+              </div>
+              <label class="field">Reference solution JSON<textarea id="task-reference" rows="3" placeholder='{"finalOutput":"30 days"}'></textarea></label>
+              <p class="field-hint">The task is written to <code>suites/tasks/&lt;id&gt;.yaml</code> and kept for later runs. The JSON tab exposes the full TaskSpec.</p>
+            </div>
+
+            <div id="task-json-panel" hidden>
+              <label class="field">Task JSON<textarea id="task-json" rows="18" spellcheck="false"></textarea></label>
+              <div class="actions">
+                <button type="button" id="task-json-sync" class="button secondary">Reset from form</button>
+                <span class="meta">When this tab is active, Submit uses this JSON.</span>
+              </div>
+            </div>
           </section>
 
           <div class="form-divider"></div>

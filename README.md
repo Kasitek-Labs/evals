@@ -145,6 +145,8 @@ checksums.sha256
 
 Single tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs. Task selections run as one bundle and can contain one task or many.
 
+The New task editor has two modes. **Form** covers the common definition: id, title, description, tags, multi-turn prompts, environment kind and seed, expected text, grader JSON, scoring mode and threshold, transcript limits, polarity, and a reference solution. **JSON** exposes the complete TaskSpec, including per-turn cancel actions and approval directives, every grader variant, and full reference-solution fields. Submitted tasks are validated against the built suite schema before they are written.
+
 ## Development
 
 ```sh
