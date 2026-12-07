@@ -238,7 +238,10 @@ async function runtimeCommand(parsed: Parsed): Promise<number> {
     const profile = flag(parsed.flags, "profile") === "full" ? "full" : "lite";
     const result = await startManagedRuntime({ profile, keepVolumes: has(parsed.flags, "keep") });
     if (jsonMode(parsed.flags)) {
-      console.log(JSON.stringify({ ok: true, data: result }));
+      console.log(JSON.stringify({
+        ok: true,
+        data: { ...result, connection: publicConnection(result.connection) },
+      }));
     } else {
       console.log(`runtime ${result.runtime.id} ready at ${result.runtime.baseUrl}`);
       console.log(`connection ${result.connection.id} · ${result.agents.length} agent(s)`);

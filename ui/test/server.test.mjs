@@ -282,7 +282,7 @@ describe("Evals UI server", () => {
         response.end(JSON.stringify(value));
       };
       if (url.pathname === "/health") return send(200, { status: "ok" });
-      if (url.pathname === "/oauth/authorize") {
+      if (url.pathname === "/ui/oauth/authorize") {
         const redirect = new URL(url.searchParams.get("redirect_uri"));
         redirect.searchParams.set("code", "ui-code");
         redirect.searchParams.set("state", url.searchParams.get("state"));

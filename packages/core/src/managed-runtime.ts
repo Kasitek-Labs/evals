@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { connectAgentServer, type AgentConnection } from "./connections.js";
@@ -68,6 +69,9 @@ function defaultRunner(command: string, args: string[], options: { env?: NodeJS.
 }
 
 async function findCommand(runner: CommandRunner): Promise<string> {
+  if (!process.env.DOCKER_HOST && existsSync("/var/run/docker.sock")) {
+    process.env.DOCKER_HOST = "unix:///var/run/docker.sock";
+  }
   const configured = process.env.EVALS_CONTAINER_COMMAND;
   if (configured) return configured;
   for (const command of ["docker", "podman"]) {
@@ -121,9 +125,20 @@ async function waitForHealth(baseUrl: string, timeoutMs = 180_000): Promise<void
   throw new Error(`managed agent server did not become ready: ${lastError}`);
 }
 
-async function writeOverride(file: string, port: number): Promise<void> {
+async function writeOverride(file: string, port: number, profile: RuntimeProfile): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n`;
+  const executionMode = profile === "full" ? "engine" : "inline";
+  const workerInline = profile === "full" ? "true" : "false";
+  const environment = `environment:
+      SERVER_API_KEY: \${EVALS_RUNTIME_API_KEY}
+      SERVER_TENANT_ID: \${EVALS_RUNTIME_TENANT_ID}
+      SERVER_TENANT_NAME: Evals managed runtime
+      SERVER_PRINCIPAL_ID: evals
+      REGISTRATION_MODE: closed
+      EXECUTION_MODE: ${executionMode}
+      WORKER_INLINE: "${workerInline}"
+      KNOWLEDGE_WORKER_INLINE: "false"`;
+  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n`;
   await writeFile(file, content, "utf8");
 }
 
@@ -155,19 +170,15 @@ export async function startManagedRuntime(options: {
   const port = await freePort();
   const projectName = `kasitek-evals-${randomUUID().slice(0, 8)}`;
   const overrideFile = join(process.cwd(), ".runtime", "compose", `${projectName}.yaml`);
-  await writeOverride(overrideFile, port);
   const apiKey = `sk_eval_bootstrap_${randomUUID().replace(/-/g, "")}`;
+  await writeOverride(overrideFile, port, profile);
   const tenantId = `eval-${projectName}`;
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...options.env,
     AGENT_API_PORT: String(port),
-    SERVER_API_KEY: apiKey,
-    SERVER_TENANT_ID: tenantId,
-    SERVER_TENANT_NAME: `Evals ${projectName}`,
-    SERVER_PRINCIPAL_ID: "evals",
-    REGISTRATION_MODE: "closed",
-    EXECUTION_MODE: profile === "full" ? "engine" : "inline",
+    EVALS_RUNTIME_API_KEY: apiKey,
+    EVALS_RUNTIME_TENANT_ID: tenantId,
     WORKER_INLINE: profile === "full" ? "true" : "false",
     KNOWLEDGE_WORKER_INLINE: "false",
     UI_SESSION_SECRET: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
