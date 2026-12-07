@@ -458,7 +458,14 @@ async function listTargetsFor(root) {
     if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
     try {
       const data = parseData(await readFile(path, "utf8"), extname(path));
-      targets.push({ path: relative(root, path), id: data.id, title: data.title, adapter: data.adapter });
+      targets.push({
+        path: relative(root, path),
+        id: data.id,
+        title: data.title,
+        adapter: data.adapter,
+        internal: data.adapter === "fixture",
+        example: basename(path).includes(".example."),
+      });
     } catch (error) {
       targets.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
     }

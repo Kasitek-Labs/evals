@@ -273,6 +273,7 @@
           <div class="form-divider"></div>
 
           <label class="field">Target<select id="launch-target"></select></label>
+          <p id="target-hint" class="field-hint"></p>
           <div class="form-grid three">
             <label class="field">Trials<input id="launch-trials" type="number" min="1" value="1"></label>
             <label class="field">Concurrency<input id="launch-concurrency" type="number" min="1" value="4"></label>
@@ -319,6 +320,7 @@
       </div>
       <section class="panel">
         <div class="panel-head"><h2>Configured targets</h2></div>
+        <p class="field-hint">Only real target configs are available in Launch. The fixture is an internal validation adapter, and <code>.example.yaml</code> files are setup templates.</p>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Title</th><th>Adapter</th><th>Config</th><th>Health</th><th class="actions-col">Actions</th></tr></thead>

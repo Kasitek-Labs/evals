@@ -64,7 +64,8 @@ describe("Evals UI server", () => {
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
-    expect(targets.body.targets.some((target) => target.adapter === "fixture")).toBe(true);
+    expect(targets.body.targets.some((target) => target.adapter === "fixture" && target.internal)).toBe(true);
+    expect(targets.body.targets.some((target) => target.example)).toBe(true);
   });
 
   it("lists task templates as selectable task files", async () => {

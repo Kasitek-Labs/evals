@@ -176,16 +176,34 @@ function populateSelects() {
     if (item.error) continue;
     option(suiteSelect, item.path, `${item.title || item.id} · ${item.taskCount} tasks`);
   }
-  for (const item of state.targets) {
-    if (item.error) continue;
+  const runnableTargets = state.targets.filter((item) => !item.error && !item.internal && !item.example);
+  for (const item of runnableTargets) {
     option(targetSelect, item.path, `${item.title || item.id} · ${item.adapter}`);
   }
+  targetSelect.disabled = runnableTargets.length === 0;
+  if (runnableTargets.length === 0) option(targetSelect, "", "No runnable target configured");
   const preferredSuite = state.suites.find((item) => item.id === "smoke" || item.path.includes("/smoke/"));
-  const preferredTarget = state.targets.find((item) => item.adapter === "fixture");
+  const preferredTarget = runnableTargets.find((item) => item.adapter === "kasitek-server") ?? runnableTargets[0];
   if (currentSuite) suiteSelect.value = currentSuite;
   else if (preferredSuite) suiteSelect.value = preferredSuite.path;
-  if (currentTarget) targetSelect.value = currentTarget;
+  if (currentTarget && runnableTargets.some((item) => item.path === currentTarget)) targetSelect.value = currentTarget;
   else if (preferredTarget) targetSelect.value = preferredTarget.path;
+  else targetSelect.value = "";
+  updateTargetHint();
+  updateTaskSelection();
+}
+
+function updateTargetHint() {
+  const hint = $("target-hint");
+  if (!hint) return;
+  const target = state.targets.find((item) => item.path === $("launch-target").value);
+  hint.classList.remove("warn");
+  if (!target) {
+    hint.textContent = "No runnable target is configured. Copy targets/kasitek-server.example.yaml to targets/kasitek-server.yaml, set its environment variables, and restart the UI.";
+    hint.classList.add("warn");
+    return;
+  }
+  hint.textContent = `${target.title || target.id} uses the ${target.adapter} adapter.`;
 }
 
 function updateSelection() {
@@ -478,14 +496,17 @@ function updateTaskSelection() {
   $("task-selection-count").textContent = count === 0
     ? "No tasks selected."
     : `${count} task${count === 1 ? "" : "s"} selected.`;
-  if (state.launchMode === "tasks") {
+  const hasTarget = Boolean($("launch-target").value);
+  if (!hasTarget) {
+    $("launch-run").textContent = "Configure target";
+  } else if (state.launchMode === "tasks") {
     $("launch-run").textContent = count === 0 ? "Select a task" : count === 1 ? "Run 1 task" : `Run ${count} tasks`;
   } else if (state.launchMode === "new") {
     $("launch-run").textContent = "Create and run";
   } else {
     $("launch-run").textContent = "Start run";
   }
-  $("launch-run").disabled = state.launchMode === "tasks" && count === 0;
+  $("launch-run").disabled = !hasTarget || (state.launchMode === "tasks" && count === 0);
 }
 
 function filteredTasks() {
@@ -632,7 +653,11 @@ function renderLaunch() {
     }
     $("launch-suite").value = requestedSuite;
   }
-  if (query.get("target")) $("launch-target").value = query.get("target");
+  const requestedTarget = query.get("target");
+  if (requestedTarget && [...$("launch-target").options].some((item) => item.value === requestedTarget)) {
+    $("launch-target").value = requestedTarget;
+  }
+  updateTargetHint();
   const mode = query.get("mode");
   const defaultMode = requestedSuite ? "suite" : "tasks";
   setLaunchMode(mode === "suite" ? "suite" : mode === "new" || mode === "single" ? "new" : defaultMode);
@@ -733,7 +758,11 @@ function renderTargets() {
   body.replaceChildren();
   for (const target of state.targets) {
     const row = document.createElement("tr");
-    row.appendChild(el("td", "row-title", target.title || target.id || target.path));
+    const title = el("td", "row-title");
+    title.appendChild(document.createTextNode(target.title || target.id || target.path));
+    if (target.internal) title.appendChild(el("small", "target-kind", "internal validation"));
+    else if (target.example) title.appendChild(el("small", "target-kind", "example config"));
+    row.appendChild(title);
     row.appendChild(el("td", "", target.adapter || "—"));
     row.appendChild(el("td", "row-sub", target.path));
     const healthCell = el("td", "", target.error ? "invalid" : "unknown");
@@ -757,9 +786,11 @@ function renderTargets() {
       }
     });
     group.appendChild(health);
-    const run = el("a", "button secondary", "Run");
-    run.href = `#/launch?target=${encodeURIComponent(target.path)}`;
-    group.appendChild(run);
+    if (!target.internal && !target.example) {
+      const run = el("a", "button secondary", "Run");
+      run.href = `#/launch?target=${encodeURIComponent(target.path)}`;
+      group.appendChild(run);
+    }
     actions.appendChild(group);
     row.appendChild(actions);
     body.appendChild(row);
@@ -1027,6 +1058,10 @@ function bind() {
   $("active-run-stop").addEventListener("click", stopActiveRun);
   $("launch-form").addEventListener("submit", submitLaunch);
   $("launch-validate").addEventListener("click", validateCurrentSuite);
+  $("launch-target").addEventListener("change", () => {
+    updateTargetHint();
+    updateTaskSelection();
+  });
   for (const tab of document.querySelectorAll(".source-tab")) {
     tab.addEventListener("click", () => setLaunchMode(tab.dataset.source));
   }
