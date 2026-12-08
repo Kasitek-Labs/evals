@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -37,7 +37,11 @@ describe("managed agent-server runtime", () => {
     })).rejects.toThrow(/compose failed/);
     const records = await listManagedRuntimes(runtimesPath);
     expect(records).toHaveLength(1);
-    expect(records[0]?.status).toBe("failed");
+    const record = records[0];
+    if (!record) throw new Error("managed runtime record was not saved");
+    expect(record.status).toBe("failed");
+    const override = await readFile(record.overrideFile, "utf8");
+    expect(override).toContain("SERVER_PRINCIPAL_ROLE: admin");
     expect(calls.some((call) => call.includes("-p") && call.includes("up"))).toBe(true);
     expect(calls.some((call) => call.includes("api") && call.includes("knowledge-worker"))).toBe(true);
   });

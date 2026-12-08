@@ -177,6 +177,27 @@ async function connectionHealth(connection, options = {}) {
   return value;
 }
 
+async function requestConnectionProvider(connection, options = {}) {
+  const method = options.method ?? "GET";
+  const response = await fetch(new URL(options.path ?? "/v1/providers", connection.baseUrl), {
+    method,
+    headers: {
+      authorization: `Bearer ${connection.apiKey}`,
+      ...(options.body ? { "content-type": "application/json" } : {}),
+    },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = typeof payload.error === "string"
+      ? payload.error
+      : payload.error?.message ?? `Provider request returned ${response.status}`;
+    throw Object.assign(new Error(message), { statusCode: response.status });
+  }
+  return payload;
+}
+
 async function readOptionalJson(path, fallback) {
   try {
     return await jsonFile(path);
@@ -667,6 +688,37 @@ export function createUiServer(options = {}) {
           health: await connectionHealth(connection, { fresh }),
         })));
         return send(response, 200, { connections: checked });
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/provider/test") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/provider/test".length));
+        const core = await coreModule();
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        const input = await body(request);
+        const result = await requestConnectionProvider(connection, {
+          method: "POST",
+          path: "/v1/providers/test",
+          body: input,
+        });
+        return send(response, 200, result);
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/provider")) {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/provider".length));
+        const core = await coreModule();
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        if (request.method === "GET") {
+          const result = await requestConnectionProvider(connection);
+          return send(response, 200, result);
+        }
+        if (request.method === "PUT") {
+          const input = await body(request);
+          const result = await requestConnectionProvider(connection, {
+            method: "PUT",
+            body: input,
+          });
+          return send(response, 200, result);
+        }
       }
       if (url.pathname === "/api/connections" && request.method === "GET") {
         const core = await coreModule();

@@ -328,25 +328,53 @@ describe("Evals UI server", () => {
   });
 
   it("connects to an agent server and exposes its agents", async () => {
-    const agentServer = createServer((request, response) => {
+    const agentServer = createServer(async (request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (status, value) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(value));
+      };
       if (url.pathname === "/health") {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ status: "ok" }));
+        send(200, { status: "ok" });
         return;
       }
       if (url.pathname === "/v1/auth/me") {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [], serverVersion: "test" }));
+        send(200, { tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [], serverVersion: "test" });
         return;
       }
       if (url.pathname === "/v1/agents") {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ agents: [{ id: "agent-test", name: "Test Agent", latest_version: 1, deployment_id: "deployment-test", model: "test/model" }] }));
+        send(200, { agents: [{ id: "agent-test", name: "Test Agent", latest_version: 1, deployment_id: "deployment-test", model: "test/model" }] });
         return;
       }
-      response.writeHead(404);
-      response.end("not found");
+      if (url.pathname === "/v1/providers" && request.method === "GET") {
+        send(200, {
+          provider: null,
+          presets: [{ id: "openrouter", name: "OpenRouter", protocol: "openai-chat", defaultBaseUrl: "https://openrouter.ai/api/v1", apiKeyOptional: false }],
+        });
+        return;
+      }
+      if (url.pathname === "/v1/providers" && request.method === "PUT") {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        send(200, {
+          provider: {
+            provider: input.provider,
+            name: "OpenRouter",
+            protocol: "openai-chat",
+            baseUrl: input.baseUrl,
+            model: input.model,
+            hasApiKey: true,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+      if (url.pathname === "/v1/providers/test" && request.method === "POST") {
+        send(200, { ok: true, models: 3 });
+        return;
+      }
+      send(404, { error: { message: "not found" } });
     });
     await new Promise((resolve) => agentServer.listen(0, "127.0.0.1", resolve));
     const address = agentServer.address();
@@ -369,6 +397,29 @@ describe("Evals UI server", () => {
       expect(healthy.health.status).toBe("online");
       expect(healthy.health.agentCount).toBe(1);
       expect(healthy.health.tenantId).toBe("tenant-test");
+      const provider = await json(`/api/connections/${encodeURIComponent(connectionId)}/provider`);
+      expect(provider.response.status).toBe(200);
+      expect(provider.body.presets.some((preset) => preset.id === "openrouter")).toBe(true);
+      const savedProvider = await json(`/api/connections/${encodeURIComponent(connectionId)}/provider`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          provider: "openrouter",
+          baseUrl: "https://openrouter.ai/api/v1",
+          model: "openrouter/free",
+          apiKey: "test-key",
+        }),
+      });
+      expect(savedProvider.response.status).toBe(200);
+      expect(savedProvider.body.provider.provider).toBe("openrouter");
+      expect(savedProvider.body.provider.hasApiKey).toBe(true);
+      const testedProvider = await json(`/api/connections/${encodeURIComponent(connectionId)}/provider/test`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "openrouter" }),
+      });
+      expect(testedProvider.response.status).toBe(200);
+      expect(testedProvider.body.models).toBe(3);
       const listed = await json("/api/connections");
       expect(listed.body.connections.some((connection) => connection.id === connectionId && !("apiKey" in connection))).toBe(true);
     } finally {

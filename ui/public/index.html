@@ -185,6 +185,32 @@
           <dl id="agent-config" class="config-list"></dl>
         </section>
 
+        <section class="panel" id="provider-panel">
+          <div class="panel-head"><h2>Model provider</h2><span id="provider-current" class="meta"></span></div>
+          <p id="provider-hint" class="field-hint"></p>
+          <form id="provider-form">
+            <div class="settings-grid">
+              <label class="field">Provider
+                <select id="provider-preset"></select>
+              </label>
+              <label class="field">Model
+                <input id="provider-model" placeholder="provider model id" autocomplete="off">
+              </label>
+              <label class="field">Base URL
+                <input id="provider-base-url" placeholder="https://..." autocomplete="off">
+              </label>
+              <label class="field">API key
+                <input id="provider-api-key" type="password" placeholder="Leave blank to keep the saved key" autocomplete="off">
+              </label>
+            </div>
+            <div class="actions">
+              <button type="submit" id="provider-save" class="button primary">Save provider</button>
+              <button type="button" id="provider-test" class="button secondary">Test provider</button>
+              <span id="provider-status" class="field-hint"></span>
+            </div>
+          </form>
+        </section>
+
         <section class="panel">
           <div class="panel-head"><h2>Deploy</h2></div>
           <p class="field-hint">Applying the profile creates or updates its agent on the selected server. Runs do this automatically.</p>

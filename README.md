@@ -156,6 +156,8 @@ The agent server is multi-provider. A profile names the model; the credential li
 
 The managed lite/full stack starts with a fresh tenant and no model-provider credential, so its first model-backed run needs one configured on that server. The readiness message names the provider the profile's model needs.
 
+Profile **Settings → Model provider** provides the full selector: provider preset, base URL, default model, API key, and a test action. The managed runtime uses an admin bootstrap key so the selector can save these credentials; attached servers need an admin API key for provider changes. Provider credentials are stored encrypted on the agent server, never in run bundles.
+
 ## Local managed server
 
 The **Connect a server** sheet can start a local `agent-server` stack from the sibling checkout. The `lite` profile runs Postgres, API, worker, and knowledge worker; `full` adds the execution engine. Docker or Podman must be running.
@@ -189,6 +191,7 @@ checksums.sha256
 - **Profile** shows readiness, score trend, and tabs for **Scenarios**, **Releases**, and **Settings**.
 - **Run** selects scenarios and an online server, then applies the profile and starts the evaluation.
 - **Connect a server** manages saved servers, health, local lite/full servers, API keys, and OAuth.
+- **Settings → Model provider** selects OpenAI, OpenRouter, Anthropic, Gemini, DeepSeek, OpenCode, or a custom OpenAI-compatible provider and tests the credential.
 - Run and trial drill-downs keep the bundle evidence and comparison views.
 - Runs that are not linked to a profile stay available under **Unlinked runs**.
 
