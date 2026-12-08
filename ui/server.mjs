@@ -13,7 +13,10 @@ const TARGETS = join(ROOT, "targets");
 const RESULTS = join(ROOT, "results");
 const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
+const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
+const HEALTH_TIMEOUT_MS = 1_000;
+const HEALTH_TTL_MS = 30_000;
 
 function inside(base, candidate) {
   const root = resolve(base);
@@ -110,6 +113,68 @@ async function runCliJson(root, args) {
   child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
   const code = await new Promise((resolve) => child.on("close", resolve));
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+}
+
+function connectionHealthKey(connection) {
+  return `${connection.id}:${connection.baseUrl}:${connection.updatedAt ?? ""}`;
+}
+
+function invalidateConnectionHealth(id) {
+  for (const key of CONNECTION_HEALTH.keys()) {
+    if (key === id || key.startsWith(`${id}:`)) CONNECTION_HEALTH.delete(key);
+  }
+}
+
+async function timedFetch(url, options = {}, timeoutMs = HEALTH_TIMEOUT_MS) {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+}
+
+async function connectionHealth(connection, options = {}) {
+  const key = connectionHealthKey(connection);
+  const cached = CONNECTION_HEALTH.get(key);
+  if (!options.fresh && cached && Date.now() - cached.at < HEALTH_TTL_MS) return cached.value;
+  const checkedAt = new Date().toISOString();
+  const headers = connection.apiKey ? { authorization: `Bearer ${connection.apiKey}` } : {};
+  let value;
+  try {
+    const health = await timedFetch(new URL("/health", connection.baseUrl));
+    if (!health.ok) {
+      value = { status: "error", error: `Health check returned ${health.status}`, checkedAt };
+    } else {
+      const meResponse = await timedFetch(new URL("/v1/auth/me", connection.baseUrl), { headers });
+      if (meResponse.status === 401 || meResponse.status === 403) {
+        value = { status: "auth", error: "The server rejected the API key", checkedAt };
+      } else if (!meResponse.ok) {
+        value = { status: "error", error: `Identity check returned ${meResponse.status}`, checkedAt };
+      } else {
+        const me = await meResponse.json().catch(() => ({}));
+        const agentsResponse = await timedFetch(new URL("/v1/agents", connection.baseUrl), { headers });
+        if (agentsResponse.status === 401 || agentsResponse.status === 403) {
+          value = { status: "auth", error: "The server rejected the API key", checkedAt };
+        } else if (!agentsResponse.ok) {
+          value = { status: "error", error: `Agent list returned ${agentsResponse.status}`, checkedAt };
+        } else {
+          const payload = await agentsResponse.json().catch(() => ({}));
+          value = {
+            status: "online",
+            agentCount: Array.isArray(payload.agents) ? payload.agents.length : 0,
+            tenantId: typeof me.tenantId === "string" ? me.tenantId : connection.tenantId,
+            role: typeof me.role === "string" ? me.role : connection.role,
+            serverVersion: typeof me.serverVersion === "string" ? me.serverVersion : connection.serverVersion,
+            checkedAt,
+          };
+        }
+      }
+    }
+  } catch (error) {
+    value = {
+      status: "offline",
+      error: error instanceof Error ? error.message : String(error),
+      checkedAt,
+    };
+  }
+  CONNECTION_HEALTH.set(key, { at: Date.now(), value });
+  return value;
 }
 
 async function readOptionalJson(path, fallback) {
@@ -283,12 +348,30 @@ async function profileDetailFor(root, profileId) {
         history,
       };
     });
+  let latestError;
+  const latest = runs[0];
+  if (latest?.summary?.status === "failed") {
+    try {
+      const lines = (await readFile(join(root, "results", latest.bundle, "trials.jsonl"), "utf8")).split("\n").filter(Boolean);
+      for (const line of lines) {
+        const trial = JSON.parse(line);
+        const error = trial?.execution?.error ?? trial?.error;
+        if (error) {
+          latestError = String(error);
+          break;
+        }
+      }
+    } catch {
+      // Older bundles may not have trial rows.
+    }
+  }
   return {
     profile: { ...entry.profile, path: entry.path },
     settings: { ...settings, suitePath: suitePath ?? null },
     suite,
     scenarios,
     runs,
+    latestError,
     trend: profileSummary(entry, settings, suitePath, suite, runs).trend,
   };
 }
@@ -575,6 +658,16 @@ export function createUiServer(options = {}) {
           agents: entry.agents,
         });
       }
+      if (url.pathname === "/api/connections/health" && request.method === "GET") {
+        const core = await coreModule();
+        const connections = await core.loadConnections(connectionsPath(root));
+        const fresh = url.searchParams.get("fresh") === "1";
+        const checked = await Promise.all(connections.map(async (connection) => ({
+          ...core.publicConnection(connection),
+          health: await connectionHealth(connection, { fresh }),
+        })));
+        return send(response, 200, { connections: checked });
+      }
       if (url.pathname === "/api/connections" && request.method === "GET") {
         const core = await coreModule();
         const connections = await core.loadConnections(connectionsPath(root));
@@ -623,6 +716,7 @@ export function createUiServer(options = {}) {
         const core = await coreModule();
         const removed = await core.removeConnection(id, connectionsPath(root));
         if (!removed) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        invalidateConnectionHealth(id);
         return send(response, 200, { removed: true });
       }
       if (url.pathname === "/api/agents" && request.method === "GET") {

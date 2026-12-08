@@ -134,18 +134,23 @@ Target files support `${ENV_VAR}` interpolation. See `targets/*.example.yaml`.
 
 ## Agent connections and profiles
 
-The primary flow is connection-based:
+The cockpit is profile-first:
 
-1. Open **Agents** in the UI.
-2. Enter the server URL and API key, sign in with browser OAuth + PKCE, or use **Connect local**.
-3. Select an existing agent, or apply a profile.
-4. Open **Launch**, choose tasks, and run.
+1. Open **Agents**. The header button reads **Connect** when no server is reachable, **Reconnect** when saved servers are offline, and **Connected** when at least one is healthy.
+2. Click it to open **Connect a server**:
+   - choose a saved server;
+   - start a local lite/full server;
+   - connect an existing server with a URL and API key;
+   - use local development credentials; or
+   - sign in with browser OAuth + PKCE.
+3. Open an agent profile. Its readiness panel shows whether the scenario suite is bound and whether the selected server is online.
+4. Click **Run**, choose the scenarios and an online server, and start. The profile is applied or updated automatically before the run.
 
-An agent profile is a declarative eval agent: instructions, model, knowledge bases, fixtures, and deployment. `evals profile apply` is idempotent; changed profiles create a new agent version.
+An agent profile is a declarative eval agent: instructions, model, knowledge bases, fixtures, and deployment. `evals profile apply` is idempotent; changed profiles create a new agent version. Profile defaults are stored in `.runtime/profiles.json`, not in the profile file.
 
-## Managed runtime
+## Local managed server
 
-The **Agents** page can start a local `agent-server` stack from the sibling checkout. The `lite` profile runs Postgres, API, worker, and knowledge worker; `full` adds the execution engine. Docker or Podman must be running.
+The **Connect a server** sheet can start a local `agent-server` stack from the sibling checkout. The `lite` profile runs Postgres, API, worker, and knowledge worker; `full` adds the execution engine. Docker or Podman must be running.
 
 ```bash
 pnpm exec evals runtime start --profile lite
@@ -167,6 +172,17 @@ checksums.sha256
 ```
 
 `trials.jsonl` is streamed so partial runs survive crashes. `checksums.sha256` verifies every file.
+
+## Local UI
+
+`pnpm ui` starts the zero-bundler cockpit on `127.0.0.1:4320`:
+
+- **Agents** lists profiles with latest score, delta, scenario count, release count, and trend.
+- **Profile** shows readiness, score trend, and tabs for **Scenarios**, **Releases**, and **Settings**.
+- **Run** selects scenarios and an online server, then applies the profile and starts the evaluation.
+- **Connect a server** manages saved servers, health, local lite/full servers, API keys, and OAuth.
+- Run and trial drill-downs keep the bundle evidence and comparison views.
+- Runs that are not linked to a profile stay available under **Unlinked runs**.
 
 ## CLI essentials
 

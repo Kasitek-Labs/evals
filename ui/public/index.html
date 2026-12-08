@@ -19,8 +19,11 @@
       <a href="#/agents" data-nav="agents">Agents</a>
     </nav>
     <div class="topbar-actions">
-      <span id="environment-status" class="environment-status">No server</span>
-      <button type="button" id="environment-open" class="button secondary">Environment</button>
+      <button type="button" id="connect-open" class="button secondary connect-button" aria-haspopup="dialog">
+        <span id="connect-dot" class="status-dot"></span>
+        <span id="connect-label">Connect</span>
+        <span class="chevron" aria-hidden="true">▾</span>
+      </button>
       <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false">Dark</button>
     </div>
   </header>
@@ -57,11 +60,11 @@
       <div id="profiles-empty" class="empty-state" hidden>
         <h3>No agent profiles yet</h3>
         <p>Add an agent profile to <code>profiles/</code>, then refresh this page.</p>
-        <button type="button" class="button secondary" id="profiles-empty-environment">Connect a server</button>
+        <button type="button" class="button secondary" id="profiles-empty-connect">Connect a server</button>
       </div>
 
       <details id="unassigned-panel" class="unassigned" hidden>
-        <summary>Other runs <span id="unassigned-count" class="meta"></span></summary>
+        <summary>Unlinked runs <span id="unassigned-count" class="meta"></span></summary>
         <p class="field-hint">Bundles that are not linked to a profile yet. Open one to inspect its evidence.</p>
         <div class="table-wrap">
           <table class="data-table">
@@ -83,9 +86,14 @@
         </div>
         <div class="actions">
           <button type="button" id="agent-run" class="button primary">Run</button>
-          <button type="button" id="agent-environment" class="button secondary">Environment</button>
+          <button type="button" id="agent-connect" class="button secondary" aria-haspopup="dialog">
+            <span id="agent-connect-dot" class="status-dot"></span>
+            <span id="agent-connect-label">Connect</span>
+          </button>
         </div>
       </div>
+
+      <section id="agent-readiness" class="readiness" hidden></section>
 
       <div id="agent-metrics" class="metric-grid"></div>
 
@@ -156,7 +164,7 @@
             <label class="field">Scenario suite
               <select id="setting-suite"></select>
             </label>
-            <label class="field">Default connection
+            <label class="field">Default server
               <select id="setting-connection"></select>
             </label>
             <label class="field">Default trials
@@ -275,12 +283,13 @@
       <p id="run-suite-label" class="field-hint"></p>
       <div id="run-scenarios" class="scenario-picker"></div>
       <div class="form-grid three">
-        <label class="field">Connection<select id="run-connection"></select></label>
+        <label class="field">Server<select id="run-connection"></select></label>
         <label class="field">Trials<input id="run-trials" type="number" min="1" max="50" value="1"></label>
         <label class="field">Concurrency<input id="run-concurrency" type="number" min="1" max="16" value="4"></label>
       </div>
+      <p id="run-preflight" class="run-preflight"></p>
       <p id="run-connection-hint" class="field-hint"></p>
-      <button type="button" id="run-open-environment" class="button secondary" hidden>Connect a server</button>
+      <button type="button" id="run-open-connect" class="button secondary" hidden>Connect a server</button>
       <div class="actions">
         <button type="submit" id="run-start" class="button primary">Start run</button>
         <button type="button" class="button secondary" data-close-dialog="run-dialog">Cancel</button>
@@ -288,27 +297,47 @@
     </form>
   </dialog>
 
-  <dialog id="environment-dialog" class="sheet">
+  <dialog id="connect-dialog" class="sheet">
     <div class="sheet-head">
       <div>
-        <p class="kicker">Infrastructure</p>
-        <h2>Environment</h2>
+        <p class="kicker">Server connection</p>
+        <h2>Connect a server</h2>
       </div>
-      <button type="button" class="sheet-close" data-close-dialog="environment-dialog" aria-label="Close">×</button>
+      <button type="button" class="sheet-close" data-close-dialog="connect-dialog" aria-label="Close">×</button>
     </div>
 
     <section class="panel">
-      <div class="panel-head"><h2>Agent servers</h2><button type="button" id="connections-refresh" class="button secondary">Refresh</button></div>
+      <div class="panel-head"><h2>Saved servers</h2><button type="button" id="connections-refresh" class="button secondary">Refresh</button></div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Connection</th><th>URL</th><th>Tenant</th><th>Auth</th><th class="actions-col">Actions</th></tr></thead>
+          <thead><tr><th>Server</th><th>Status</th><th>Agents</th><th class="actions-col">Actions</th></tr></thead>
           <tbody id="connection-list"></tbody>
         </table>
       </div>
     </section>
 
     <section class="panel">
-      <div class="panel-head"><h2>Connect a server</h2></div>
+      <div class="panel-head"><h2>Start a local server</h2></div>
+      <p class="field-hint">Lite runs the API and workers. Full adds the execution engine. Docker or Podman is required.</p>
+      <div class="actions">
+        <select id="runtime-profile" class="inline-select">
+          <option value="lite">Lite</option>
+          <option value="full">Full</option>
+        </select>
+        <button type="button" id="runtime-start" class="button secondary">Start</button>
+        <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Server</th><th>Mode</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
+          <tbody id="runtime-list"></tbody>
+        </table>
+      </div>
+      <pre id="runtime-logs" class="log" hidden></pre>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Connect to an existing server</h2></div>
       <form id="connection-form">
         <div class="form-grid three">
           <label class="field">Server URL<input id="connection-url" value="http://127.0.0.1:3100" placeholder="http://127.0.0.1:3100" autocomplete="off"></label>
@@ -323,26 +352,6 @@
         </div>
       </form>
     </section>
-
-    <details class="runtime-section">
-      <summary>Local managed runtime</summary>
-      <p class="field-hint">Starts the local agent-server stack with Postgres, API, worker, and knowledge worker. Full adds the execution engine. Docker or Podman is required.</p>
-      <div class="actions">
-        <select id="runtime-profile" class="inline-select">
-          <option value="lite">Lite</option>
-          <option value="full">Full</option>
-        </select>
-        <button type="button" id="runtime-start" class="button secondary">Start stack</button>
-        <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Runtime</th><th>Profile</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
-          <tbody id="runtime-list"></tbody>
-        </table>
-      </div>
-      <pre id="runtime-logs" class="log" hidden></pre>
-    </details>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
