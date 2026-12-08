@@ -71,9 +71,9 @@ Evals can target any HTTP service, CLI process, or model, and can also connect t
 
 | Project | Description |
 |---|---|
-| [Agent Runtime](https://github.com/iamenochchirima/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
-| [Execution Engine](https://github.com/iamenochchirima/execution-engine) | Durable execution, scheduling, and workload management. |
-| [Agent Server](https://github.com/iamenochchirima/agent-server) | Deploy and manage agents through a standalone server. |
+| [Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
+| [Execution Engine](https://github.com/Kasitek-Labs/execution-engine) | Durable execution, scheduling, and workload management. |
+| [Agent Server](https://github.com/Kasitek-Labs/agent-server) | Deploy and manage agents through a standalone server. |
 
 ## Documentation
 
@@ -84,4 +84,4 @@ Evals can target any HTTP service, CLI process, or model, and can also connect t
 
 ## Contributing
 
-Contributions are welcome. Open an issue or pull request to get started.
+Contributions are welcome. See the [contributing guide](CONTRIBUTING.md) to get started.

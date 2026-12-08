@@ -37,10 +37,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iamenochchirima/evals.git"
+    "url": "git+https://github.com/Kasitek-Labs/evals.git"
   },
-  "homepage": "https://github.com/iamenochchirima/evals#readme",
+  "homepage": "https://github.com/Kasitek-Labs/evals#readme",
   "bugs": {
-    "url": "https://github.com/iamenochchirima/evals/issues"
+    "url": "https://github.com/Kasitek-Labs/evals/issues"
   }
 }
