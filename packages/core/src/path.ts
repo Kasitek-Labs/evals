@@ -76,6 +76,6 @@ export function asText(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function jsonEvidence(value: unknown): import("@kasitek/evals-contracts").JsonValue {
-  return JSON.parse(JSON.stringify(value ?? null)) as import("@kasitek/evals-contracts").JsonValue;
+export function jsonEvidence(value: unknown): import("evals-contracts").JsonValue {
+  return JSON.parse(JSON.stringify(value ?? null)) as import("evals-contracts").JsonValue;
 }

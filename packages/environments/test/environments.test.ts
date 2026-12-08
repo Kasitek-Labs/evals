@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { EnvironmentSpec } from "@kasitek/evals-contracts";
+import type { EnvironmentSpec } from "evals-contracts";
 import { createEnvironmentRegistry } from "../src/index.js";
 
 const registry = createEnvironmentRegistry();

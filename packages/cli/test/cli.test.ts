@@ -45,7 +45,7 @@ async function writeFixtures(): Promise<{ suite: string; target: string; dir: st
   return { suite: suitePath, target: targetPath, dir };
 }
 
-describe("kasitek-evals CLI", () => {
+describe("evals CLI", () => {
   it("validates a suite", async () => {
     const { suite } = await writeFixtures();
     expect(await main(["validate", suite])).toBe(0);

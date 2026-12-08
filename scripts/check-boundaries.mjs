@@ -6,20 +6,20 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const packagesDir = join(root, "packages");
 
 const packageDeps = {
-  "@kasitek/evals-contracts": [],
-  "@kasitek/evals-core": ["@kasitek/evals-contracts"],
-  "@kasitek/evals-environments": ["@kasitek/evals-contracts"],
-  "@kasitek/evals-targets": ["@kasitek/evals-contracts"],
-  "@kasitek/evals-cli": [
-    "@kasitek/evals-contracts",
-    "@kasitek/evals-core",
-    "@kasitek/evals-environments",
-    "@kasitek/evals-targets",
+  "evals-contracts": [],
+  "evals-core": ["evals-contracts"],
+  "evals-environments": ["evals-contracts"],
+  "evals-targets": ["evals-contracts"],
+  "evals-cli": [
+    "evals-contracts",
+    "evals-core",
+    "evals-environments",
+    "evals-targets",
   ],
 };
 
 const external = new Set(["yaml", "ajv", "ajv-formats", "json-source-map", "vitest"]);
-const forbidden = [/^products\//, /^services\//, /^apps\//, /^\.\.\/kasitek-/, /^\.\.\/\.\.\/kasitek-/, /^file:/, /^\/home\//];
+const forbidden = [/^products\//, /^services\//, /^apps\//, /^\.\.\/(?:kasitek-|agent-|evals|execution-)/, /^file:/, /^\/home\//];
 
 function fail(message) {
   console.error(`boundary check: ${message}`);
@@ -49,7 +49,7 @@ for (const entry of await readdir(packagesDir, { withFileTypes: true })) {
     continue;
   }
   for (const dep of Object.keys(pkg.dependencies ?? {})) {
-    if (dep.startsWith("@kasitek/") && !allowed.includes(dep)) {
+    if (dep.startsWith("evals-") && !allowed.includes(dep)) {
       fail(`${pkg.name} may not depend on ${dep}`);
     }
   }
@@ -69,13 +69,14 @@ for (const [pkgName, pkgDir] of packageNames) {
       }
       if (specifier.startsWith(".")) continue;
       if (specifier.startsWith("node:")) {
-        if (pkgName === "@kasitek/evals-contracts") {
+        if (pkgName === "evals-contracts") {
           fail(`${relative(root, file)} imports node builtin in contracts`);
         }
         continue;
       }
-      if (specifier.startsWith("@kasitek/")) {
-        if (!allowed.includes(specifier)) {
+      if (specifier.startsWith("evals-")) {
+        const packageName = specifier.split("/")[0];
+        if (!allowed.includes(packageName)) {
           fail(`${relative(root, file)} imports disallowed workspace package ${specifier}`);
         }
         continue;

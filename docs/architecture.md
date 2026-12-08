@@ -11,11 +11,11 @@ environments  targets
 
 ## Packages
 
-- `@kasitek/evals-contracts` — public types and JSON schemas. No runtime dependencies.
-- `@kasitek/evals-core` — suite loading, validation, redaction, grading, scoring, statistics, Run Bundles, runner, comparison.
-- `@kasitek/evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
-- `@kasitek/evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
-- `@kasitek/evals-cli` — the `kasitek-evals` binary.
+- `evals-contracts` — public types and JSON schemas. No runtime dependencies.
+- `evals-core` — suite loading, validation, redaction, grading, scoring, statistics, Run Bundles, runner, comparison.
+- `evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
+- `evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
+- `evals-cli` — the `evals` binary.
 - `ui/` — zero-bundler local cockpit and its localhost API.
 
 ## Trial lifecycle
@@ -63,7 +63,7 @@ The primary UI flow connects to an agent server and evaluates an agent from that
 - Connections and credentials live in `.runtime/connections.json` (ignored by git, mode 0600) and are never written to Run Bundles.
 - Browser auth uses OAuth 2.0 Authorization Code + PKCE with a loopback callback. The agent server issues a scoped eval API key after the user signs in and approves the client.
 - An Agent Profile is a JSON document describing an eval agent: instructions, model, tools, knowledge bases, retrieval/citation settings, and metadata. Applying a profile is idempotent: it ensures tools and knowledge, uploads fixture documents, waits for indexing, creates or versions the agent, and deploys it.
-- The run request accepts a connection ID and agent ID. The harness builds an in-memory `kasitek-server` target and records the connection, tenant, agent version, deployment, model, and profile hash in the run manifest. `deploymentId` is pinned when available.
+- The run request accepts a connection ID and agent ID. The harness builds an in-memory `agent-server` target and records the connection, tenant, agent version, deployment, model, and profile hash in the run manifest. `deploymentId` is pinned when available.
 - The managed runtime provider starts a local agent-server Compose stack with a random eval API key and tenant. Lite runs Postgres, API, worker, and knowledge worker; full adds the execution engine. The resulting runtime is used through the same connection and agent-selection flow.
 
 Target YAML files remain the advanced CI/automation interface. They are no longer required for local UI evaluation.

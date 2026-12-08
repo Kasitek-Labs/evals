@@ -2,7 +2,7 @@ import type {
   EnvironmentHandle,
   EnvironmentPrepareContext,
   EnvironmentProvider,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import { NoneEnvironmentProvider } from "./none.js";
 import { TempDirEnvironmentProvider } from "./temp-dir.js";
 import { MockHttpEnvironmentProvider } from "./mock-http.js";

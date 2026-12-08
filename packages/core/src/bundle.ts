@@ -7,7 +7,7 @@ import {
   type RunSummary,
   type SuiteSpec,
   type TrialResult,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import { BundleError } from "./errors.js";
 
 const MANIFEST = "manifest.json";

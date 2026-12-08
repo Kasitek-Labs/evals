@@ -177,14 +177,14 @@ export async function startManagedRuntime(options: {
 } = {}): Promise<{ runtime: ManagedRuntimeRecord; connection: AgentConnection; agents: Awaited<ReturnType<typeof connectAgentServer>>["agents"] }> {
   const runner = options.runner ?? defaultRunner;
   const profile = options.profile ?? "lite";
-  const agentServerDir = resolve(options.agentServerDir ?? process.env.KASITEK_AGENT_SERVER_DIR ?? join(process.cwd(), "..", "agent-server"));
+  const agentServerDir = resolve(options.agentServerDir ?? process.env.AGENT_SERVER_DIR ?? join(process.cwd(), "..", "agent-server"));
   const composeFile = join(agentServerDir, "docker-compose.yml");
   await access(composeFile).catch(() => {
     throw new Error(`agent-server compose file not found: ${composeFile}`);
   });
   const command = await findCommand(runner);
   const port = await freePort();
-  const projectName = `kasitek-evals-${randomUUID().slice(0, 8)}`;
+  const projectName = `evals-${randomUUID().slice(0, 8)}`;
   const overrideFile = join(process.cwd(), ".runtime", "compose", `${projectName}.yaml`);
   const apiKey = `sk_eval_bootstrap_${randomUUID().replace(/-/g, "")}`;
   await writeOverride(overrideFile, port, profile);

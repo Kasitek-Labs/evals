@@ -3,7 +3,7 @@ import type {
   CanonicalMessage,
   TrajectoryStep,
   ToolCallRecord,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 
 export function trajectoryFrom(
   transcript: readonly CanonicalMessage[],

@@ -1,10 +1,10 @@
 {
-  "name": "@kasitek/evals-cli",
+  "name": "evals-cli",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "kasitek-evals": "./dist/cli.js"
+    "evals": "./dist/cli.js"
   },
   "exports": {
     ".": {
@@ -16,10 +16,10 @@
     "dist"
   ],
   "dependencies": {
-    "@kasitek/evals-contracts": "workspace:*",
-    "@kasitek/evals-core": "workspace:*",
-    "@kasitek/evals-environments": "workspace:*",
-    "@kasitek/evals-targets": "workspace:*"
+    "evals-contracts": "workspace:*",
+    "evals-core": "workspace:*",
+    "evals-environments": "workspace:*",
+    "evals-targets": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

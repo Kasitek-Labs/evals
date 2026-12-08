@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { RunSummary, TaskSpec, TrialResult } from "@kasitek/evals-contracts";
+import type { RunSummary, TaskSpec, TrialResult } from "evals-contracts";
 import {
   EvalRunner,
   RunBundleReader,
@@ -22,12 +22,12 @@ import {
   startOAuthConnection,
   stopManagedRuntime,
   type RunProgressEvent,
-} from "@kasitek/evals-core";
-import { createEnvironmentRegistry } from "@kasitek/evals-environments";
+} from "evals-core";
+import { createEnvironmentRegistry } from "evals-environments";
 import {
   createTargetRegistry,
   loadTargetConfig,
-} from "@kasitek/evals-targets";
+} from "evals-targets";
 
 type Flags = Map<string, string[]>;
 interface Parsed {
@@ -45,28 +45,28 @@ class CliError extends Error {
 
 function usage(): string {
   return `Usage:
-  kasitek-evals validate <suite> [--json]
-  kasitek-evals run <suite> --target <file> [--trials N] [--concurrency N]
+  evals validate <suite> [--json]
+  evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression] [--json]
-  kasitek-evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
-  kasitek-evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
-  kasitek-evals connect <url> --api-key <key> [--label NAME] [--json]
-  kasitek-evals connect <url> --browser [--label NAME] [--json]
-  kasitek-evals connections [--json]
-  kasitek-evals agents [--connection ID] [--json]
-  kasitek-evals profile list [--json]
-  kasitek-evals profile apply <file> --connection <id> [--json]
-  kasitek-evals runtime start [--profile lite|full] [--keep] [--json]
-  kasitek-evals runtime list [--json]
-  kasitek-evals runtime stop <id> [--keep-volumes] [--json]
-  kasitek-evals runtime logs <id> [--json]
-  kasitek-evals run <suite> --connection <id> --agent <id> [--trials N] [--concurrency N]
+  evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
+  evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
+  evals connect <url> --api-key <key> [--label NAME] [--json]
+  evals connect <url> --browser [--label NAME] [--json]
+  evals connections [--json]
+  evals agents [--connection ID] [--json]
+  evals profile list [--json]
+  evals profile apply <file> --connection <id> [--json]
+  evals runtime start [--profile lite|full] [--keep] [--json]
+  evals runtime list [--json]
+  evals runtime stop <id> [--keep-volumes] [--json]
+  evals runtime logs <id> [--json]
+  evals run <suite> --connection <id> --agent <id> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--json]
-  kasitek-evals run <suite> --target <file> [--trials N] [--concurrency N]
+  evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--json]
-  kasitek-evals health --target <file> [--json]
-  kasitek-evals ui [--port 4320]
-  kasitek-evals prune [--days 30] [--dry-run]
+  evals health --target <file> [--json]
+  evals ui [--port 4320]
+  evals prune [--days 30] [--dry-run]
 
 Environment: EVALS_* and target-specific variables.`;
 }
@@ -222,7 +222,7 @@ async function profileCommand(parsed: Parsed): Promise<number> {
     const profiles = [];
     for (const entry of entries) {
       const raw = JSON.parse(await readFile(join(directory, entry), "utf8"));
-      const profile = (await import("@kasitek/evals-core")).validateAgentProfile(raw);
+      const profile = (await import("evals-core")).validateAgentProfile(raw);
       profiles.push({ file: join("profiles", entry), id: profile.id, title: profile.title, agent: profile.agent.name, model: profile.agent.model.model });
     }
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { profiles } }));

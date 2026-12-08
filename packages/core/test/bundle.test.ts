@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { RunManifest, RunSummary, SuiteSpec, TrialResult } from "@kasitek/evals-contracts";
+import type { RunManifest, RunSummary, SuiteSpec, TrialResult } from "evals-contracts";
 import { RunBundleReader, RunBundleWriter } from "../src/bundle.js";
 
 const suite: SuiteSpec = {

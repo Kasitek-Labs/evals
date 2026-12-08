@@ -12,7 +12,7 @@ import type {
   TrajectoryStep,
   TrialContext,
   TrialExecution,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import { asString, getPath, jsonObject } from "./template.js";
 
 const capabilities: TargetCapabilities = {
@@ -29,7 +29,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export class KasitekServerTargetAdapter implements TargetAdapter {
+export class AgentServerTargetAdapter implements TargetAdapter {
   readonly id: string;
   readonly capabilities = capabilities;
 

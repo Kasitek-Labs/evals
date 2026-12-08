@@ -6,8 +6,6 @@ The harness runs versioned suites against agent servers, HTTP agents, CLIs, and 
 
 Attached mode needs no Postgres, Docker, or monorepo checkout: connect to an already-running agent server and select an agent. The optional managed runtime can start a local Docker/Podman agent-server stack. Run Bundles and the local cockpit use the filesystem.
 
-> Repository: [`iamenochchirima/evals`](https://github.com/iamenochchirima/evals). The workspace package remains `kasitek-evals-harness` and the CLI remains `kasitek-evals` until release; only the repository and checkout directory use the unprefixed name.
-
 ## Related repositories
 
 - [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — embeddable agent loop and contracts.
@@ -35,29 +33,29 @@ Or use the CLI:
 pnpm validate:smoke
 
 # Connect to a running agent server
-pnpm exec kasitek-evals connect http://127.0.0.1:3100 \
+pnpm exec evals connect http://127.0.0.1:3100 \
   --api-key dev-key \
   --label "Local agent server"
 
 # List the authenticated tenant's agents
-pnpm exec kasitek-evals agents
+pnpm exec evals agents
 
 # Apply an agent profile and deploy an eval agent
-pnpm exec kasitek-evals profile apply profiles/faq-agent.json \
+pnpm exec evals profile apply profiles/faq-agent.json \
   --connection <connection-id>
 
 # Run a suite against the selected agent
-pnpm exec kasitek-evals run suites/templates/templates.yaml \
+pnpm exec evals run suites/templates/templates.yaml \
   --connection <connection-id> \
   --agent <agent-id> \
   --task direct-answer \
   --trials 1
 
 # Inspect the newest bundle
-pnpm exec kasitek-evals inspect results/<bundle> --failed
+pnpm exec evals inspect results/<bundle> --failed
 
 # Compare two bundles
-pnpm exec kasitek-evals compare results/<bundle-a> results/<bundle-b>
+pnpm exec evals compare results/<bundle-a> results/<bundle-b>
 ```
 
 ## Suites
@@ -138,10 +136,10 @@ The example is `profiles/faq-agent.json`, with policies in `profiles/fixtures/fa
 The **Agents** page can start a local agent-server stack from the sibling `agent-server` checkout. The lite profile runs Postgres, API, worker, and knowledge worker; the full profile adds the execution engine. Docker or Podman must be installed and its daemon must be running.
 
 ```sh
-pnpm exec kasitek-evals runtime start --profile lite
-pnpm exec kasitek-evals runtime list
-pnpm exec kasitek-evals runtime logs <runtime-id>
-pnpm exec kasitek-evals runtime stop <runtime-id>
+pnpm exec evals runtime start --profile lite
+pnpm exec evals runtime list
+pnpm exec evals runtime logs <runtime-id>
+pnpm exec evals runtime stop <runtime-id>
 ```
 
 The managed stack gets a random eval API key and tenant at startup, and its connection is stored like any attached connection. Run Bundles record the runtime mode, server version, agent version, deployment, and profile hash.
@@ -167,7 +165,7 @@ Supported adapters:
 
 - `fixture` — replays `referenceSolution`; used by `validate` and offline tests.
 - `http-json` — universal external HTTP agent adapter.
-- `kasitek-server` — KasiTek Agent Server `/v1` API, including approvals and cancellation.
+- `agent-server` — KasiTek Agent Server `/v1` API, including approvals and cancellation.
 - `cli-process` — local CLI agents with plain-text or JSONL output.
 - `model-direct` — direct OpenAI-compatible or Anthropic chat baseline.
 
@@ -176,27 +174,27 @@ See `targets/*.example.yaml` for samples.
 ## CLI
 
 ```text
-kasitek-evals validate <suite> [--json]
-kasitek-evals connect <url> --api-key <key> [--label NAME] [--json]
-kasitek-evals connect <url> --browser [--label NAME] [--json]
-kasitek-evals connections [--json]
-kasitek-evals agents [--connection ID] [--json]
-kasitek-evals profile list [--json]
-kasitek-evals profile apply <file> --connection <id> [--json]
-kasitek-evals run <suite> --connection <id> --agent <id> [--trials N] [--concurrency N]
+evals validate <suite> [--json]
+evals connect <url> --api-key <key> [--label NAME] [--json]
+evals connect <url> --browser [--label NAME] [--json]
+evals connections [--json]
+evals agents [--connection ID] [--json]
+evals profile list [--json]
+evals profile apply <file> --connection <id> [--json]
+evals run <suite> --connection <id> --agent <id> [--trials N] [--concurrency N]
   [--tag TAG] [--task ID] [--out DIR] [--json]
-kasitek-evals run <suite> --target <file> [--trials N] [--concurrency N]
+evals run <suite> --target <file> [--trials N] [--concurrency N]
   [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE]
   [--fail-on-regression] [--json]
-kasitek-evals runtime start [--profile lite|full] [--keep] [--json]
-kasitek-evals runtime list [--json]
-kasitek-evals runtime stop <id> [--keep-volumes] [--json]
-kasitek-evals runtime logs <id> [--json]
-kasitek-evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
-kasitek-evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
-kasitek-evals health --target <file> [--json]
-kasitek-evals ui [--port 4320]
-kasitek-evals prune [--days 30] [--dry-run]
+evals runtime start [--profile lite|full] [--keep] [--json]
+evals runtime list [--json]
+evals runtime stop <id> [--keep-volumes] [--json]
+evals runtime logs <id> [--json]
+evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
+evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
+evals health --target <file> [--json]
+evals ui [--port 4320]
+evals prune [--days 30] [--dry-run]
 ```
 
 Exit codes:
