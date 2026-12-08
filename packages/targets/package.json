@@ -1,7 +1,6 @@
 {
   "name": "@kasitek/evals-targets",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "exports": {
     ".": {
