@@ -264,11 +264,26 @@ async function loadBase(options = {}) {
   renderConnectStatus();
 }
 
-function translateServerError(message) {
+function providerNameForModel(model) {
+  const value = String(model || "").toLowerCase();
+  if (value.includes("openrouter")) return "OpenRouter";
+  if (value.includes("anthropic") || value.includes("claude")) return "Anthropic";
+  if (value.includes("gemini") || value.includes("google")) return "Google Gemini";
+  if (value.includes("deepseek")) return "DeepSeek";
+  if (value.includes("opencode")) return "OpenCode";
+  if (value.includes("openai") || value.startsWith("gpt")) return "OpenAI";
+  return "The model provider";
+}
+
+function translateServerError(message, model) {
   const text = String(message || "").trim();
   if (!text) return "";
   if (/non-empty apiKey|api key.*required|requires a non-empty apiKey/i.test(text)) {
-    return "The server has no model-provider key. Add OPENAI_API_KEY and restart the server.";
+    const provider = providerNameForModel(model);
+    if (provider === "OpenRouter") {
+      return "OpenRouter has no credential on this server. Save an OpenRouter provider key in the agent server, or set OPENROUTER_API_KEY and restart.";
+    }
+    return `${provider} has no credential on this server. Configure a model provider in the agent server, then run again.`;
   }
   if (/401|403|unauthorized|forbidden|rejected the api key/i.test(text)) {
     return "The server rejected the API key. Reconnect it with a valid key.";
@@ -608,7 +623,7 @@ function renderReadiness(detail) {
   const selected = selectedConnection(detail);
   const selectedOnline = selected?.health?.status === "online";
   const latest = detail.runs?.[0] ?? null;
-  const latestError = detail.latestError ? translateServerError(detail.latestError) : "";
+  const latestError = detail.latestError ? translateServerError(detail.latestError, detail.profile.agent.model.model) : "";
   const ready = suiteOk && online.length > 0;
 
   host.className = `readiness ${latestError ? "attention" : ready ? "ready" : "not-ready"}`;
@@ -1076,7 +1091,7 @@ async function startProfileRun(event) {
     renderActiveRun();
     void pollActiveRun();
   } catch (error) {
-    toast(translateServerError(error.message));
+    toast(translateServerError(error.message, detail.profile.agent.model.model));
     button.disabled = false;
     button.textContent = "Start run";
   }
@@ -1123,7 +1138,10 @@ async function pollActiveRun() {
         try {
           const detail = await api(`/api/results/${encodeURIComponent(bundle)}`);
           const failed = (detail.trials || []).find((trial) => trial.execution?.error || trial.error);
-          failureMessage = translateServerError(failed?.execution?.error || failed?.error || "");
+          failureMessage = translateServerError(
+            failed?.execution?.error || failed?.error || "",
+            state.profile?.profile?.agent?.model?.model,
+          );
         } catch {
           // Keep the generic status message.
         }
@@ -1559,7 +1577,7 @@ function bind() {
       renderAgent();
     } catch (error) {
       status.classList.add("warn");
-      status.textContent = translateServerError(error.message);
+      status.textContent = translateServerError(error.message, state.profile?.profile?.agent?.model?.model);
     } finally {
       button.disabled = false;
     }

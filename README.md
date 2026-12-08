@@ -148,6 +148,14 @@ The cockpit is profile-first:
 
 An agent profile is a declarative eval agent: instructions, model, knowledge bases, fixtures, and deployment. `evals profile apply` is idempotent; changed profiles create a new agent version. Profile defaults are stored in `.runtime/profiles.json`, not in the profile file.
 
+The agent server is multi-provider. A profile names the model; the credential lives on the server, either in its provider settings or in the server environment:
+
+- OpenRouter — `OPENROUTER_API_KEY`, or `OPENAI_BASE_URL=https://openrouter.ai/api/v1` with `OPENAI_API_KEY`.
+- OpenAI-compatible providers (OpenAI, DeepSeek, OpenCode, custom) — `OPENAI_API_KEY` and, where needed, `OPENAI_BASE_URL`.
+- Anthropic, Google Gemini, and OpenCode presets — configure the provider credential on the agent server.
+
+The managed lite/full stack starts with a fresh tenant and no model-provider credential, so its first model-backed run needs one configured on that server. The readiness message names the provider the profile's model needs.
+
 ## Local managed server
 
 The **Connect a server** sheet can start a local `agent-server` stack from the sibling checkout. The `lite` profile runs Postgres, API, worker, and knowledge worker; `full` adds the execution engine. Docker or Podman must be running.
