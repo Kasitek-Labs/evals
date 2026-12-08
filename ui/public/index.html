@@ -277,7 +277,17 @@
         <section class="panel">
           <div class="panel-head"><h2>Bundle files</h2></div>
           <div class="table-wrap">
-            <table class="data-table"><thead><tr><th>Path</th><th>Size</th><th></th></tr></thead><tbody id="artifact-list"></tbody></table>
+            <table class="data-table"><thead><tr><th>Path</th><th>Size</th><th class="actions-col">Actions</th></tr></thead><tbody id="artifact-list"></tbody></table>
+          </div>
+          <div id="artifact-preview" class="artifact-preview" hidden>
+            <div class="artifact-preview-head">
+              <strong id="artifact-preview-path"></strong>
+              <div class="actions">
+                <button type="button" id="artifact-preview-copy" class="button secondary">Copy</button>
+                <button type="button" id="artifact-preview-close" class="button secondary">Close</button>
+              </div>
+            </div>
+            <div id="artifact-preview-body" class="artifact-preview-body"></div>
           </div>
         </section>
       </section>

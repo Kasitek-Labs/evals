@@ -177,6 +177,12 @@ h1, h2, h3, p { margin-top: 0; }
 .task-link:hover { color: var(--accent); border-bottom-color: var(--accent); }
 .task-link-arrow { margin-left: 6px; color: var(--muted); font-size: 10px; }
 .task-definition { border: 1px solid var(--line); background: var(--surface); padding: 8px 10px; margin: 10px 0; }
+.artifact-preview { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.artifact-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.artifact-preview-head strong { font-family: var(--mono); font-size: 11px; font-weight: 500; overflow-wrap: anywhere; }
+.artifact-preview-body { min-height: 40px; }
+.artifact-preview-body .code { max-height: 620px; }
+.artifact-preview-body .json-tree { max-height: 620px; overflow: auto; }
 .task-definition summary { cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
 .task-definition .json-tree { margin-top: 6px; }
 .inspector-grid { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 22px; }

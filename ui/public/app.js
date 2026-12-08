@@ -15,6 +15,7 @@ const state = {
   activeTrial: null,
   trajectoryView: "steps",
   runTab: "summary",
+  artifactPreviewText: "",
   activeRun: null,
   activeRunTimer: null,
   toastTimer: null,
@@ -2025,6 +2026,54 @@ function renderTrialDetail(trial) {
   }
 }
 
+function artifactViewable(path) {
+  return /\.(json|jsonl|txt|md|sha256|ya?ml|log|csv)$/i.test(path);
+}
+
+async function viewArtifact(bundle, file) {
+  const panel = $("artifact-preview");
+  const body = $("artifact-preview-body");
+  const path = $("artifact-preview-path");
+  panel.hidden = false;
+  path.textContent = file.path;
+  body.replaceChildren(el("p", "empty", "Loading…"));
+  state.artifactPreviewText = "";
+  try {
+    const response = await fetch(`/api/results/${encodeURIComponent(bundle)}/file?path=${encodeURIComponent(file.path)}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const text = await response.text();
+    if (text.includes("\u0000")) {
+      body.replaceChildren(el("p", "empty", "Binary file. Use Download to open it."));
+      return;
+    }
+    state.artifactPreviewText = text;
+    const lower = file.path.toLowerCase();
+    if (lower.endsWith(".json")) {
+      try {
+        body.replaceChildren(renderJsonTree(JSON.parse(text), { expandDepth: 2 }));
+        return;
+      } catch {
+        // Fall back to plain text.
+      }
+    }
+    if (lower.endsWith(".jsonl")) {
+      try {
+        const rows = text.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+        body.replaceChildren(renderJsonTree(rows, { expandDepth: 1 }));
+        return;
+      } catch {
+        // Fall back to plain text.
+      }
+    }
+    const max = 512 * 1024;
+    const visible = text.length > max ? `${text.slice(0, max)}\n\n… truncated at ${max} bytes` : text;
+    body.replaceChildren(el("pre", "code", visible));
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (error) {
+    body.replaceChildren(el("p", "empty", error.message));
+  }
+}
+
 async function openRunDetail(bundle, explicitProfileId) {
   state.detailBundle = bundle;
   state.runTab = "summary";
@@ -2068,15 +2117,27 @@ async function openRunDetail(bundle, explicitProfileId) {
     $("run-suite").textContent = JSON.stringify(detail.suite, null, 2);
     const artifacts = $("artifact-list");
     artifacts.replaceChildren();
+    $("artifact-preview").hidden = true;
+    $("artifact-preview-body").replaceChildren();
+    $("artifact-preview-path").textContent = "";
+    state.artifactPreviewText = "";
     for (const file of detail.files || []) {
       const row = document.createElement("tr");
       row.appendChild(el("td", "row-sub", file.path));
       row.appendChild(el("td", "", `${Math.ceil(file.size / 1024)} KB`));
-      const linkCell = document.createElement("td");
+      const actions = el("td");
+      const group = el("div", "row-actions");
+      const view = el("button", "button secondary", "View");
+      view.type = "button";
+      view.disabled = !artifactViewable(file.path);
+      view.title = view.disabled ? "This file type can only be downloaded" : "View this file";
+      view.addEventListener("click", () => void viewArtifact(bundle, file));
+      group.appendChild(view);
       const link = el("a", "button secondary", "Download");
       link.href = `/api/results/${encodeURIComponent(bundle)}/file?path=${encodeURIComponent(file.path)}`;
-      linkCell.appendChild(link);
-      row.appendChild(linkCell);
+      group.appendChild(link);
+      actions.appendChild(group);
+      row.appendChild(actions);
       artifacts.appendChild(row);
     }
     setRunTab("summary");
@@ -2162,6 +2223,18 @@ function bind() {
   $("trial-task-filter-clear").addEventListener("click", () => {
     state.taskFilter = null;
     renderTrialList();
+  });
+  $("artifact-preview-copy").addEventListener("click", async () => {
+    if (!state.artifactPreviewText) return;
+    try {
+      await navigator.clipboard.writeText(state.artifactPreviewText);
+      toast("Artifact copied.");
+    } catch {
+      toast("Could not copy the artifact.");
+    }
+  });
+  $("artifact-preview-close").addEventListener("click", () => {
+    $("artifact-preview").hidden = true;
   });
   for (const button of document.querySelectorAll("[data-agent-tab]")) {
     button.addEventListener("click", () => setAgentTab(button.dataset.agentTab));
