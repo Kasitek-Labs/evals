@@ -1,26 +1,20 @@
 const state = {
-  suites: [],
-  targets: [],
-  tasks: [],
-  agents: [],
-  connections: [],
   profiles: [],
+  suites: [],
+  connections: [],
   runtimes: [],
-  selectedTasks: new Map(),
-  taskSearch: "",
   results: [],
-  selected: new Set(),
-  activeRun: null,
-  activeRunTimer: null,
-  launchMode: "suite",
-  taskEditorTab: "form",
-  taskJsonDirty: false,
+  profile: null,
+  profileTab: "scenarios",
+  selectedReleases: new Set(),
   detail: null,
   detailBundle: null,
   trials: [],
   trialFilter: "all",
   activeTrial: null,
   runTab: "summary",
+  activeRun: null,
+  activeRunTimer: null,
   toastTimer: null,
 };
 
@@ -63,6 +57,14 @@ async function api(path, options = {}) {
   return payload;
 }
 
+async function optionalApi(path, fallback) {
+  try {
+    return await api(path);
+  } catch {
+    return fallback;
+  }
+}
+
 function toast(message) {
   const element = $("toast");
   element.textContent = message;
@@ -86,6 +88,10 @@ function formatTime(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+function shortBundle(bundle) {
+  return String(bundle || "").replace(/^.*-([a-z0-9]{8})$/i, "$1").slice(-12);
+}
+
 function pill(status, text = status) {
   const element = document.createElement("span");
   element.className = `pill ${status || ""}`;
@@ -107,17 +113,32 @@ function option(select, value, label) {
   select.appendChild(item);
 }
 
+function dialog(id) {
+  const element = $(id);
+  return element && typeof element.showModal === "function" ? element : null;
+}
+
+function openDialog(id) {
+  const element = dialog(id);
+  if (element && !element.open) element.showModal();
+}
+
+function closeDialog(id) {
+  const element = $(id);
+  if (element?.open) element.close();
+}
+
 function showView(name) {
   for (const view of document.querySelectorAll(".view")) view.hidden = true;
   const target = $(`view-${name}`) || $("view-not-found");
   target.hidden = false;
   for (const link of document.querySelectorAll("[data-nav]")) {
-    link.classList.toggle("active", link.dataset.nav === name);
+    link.classList.toggle("active", link.dataset.nav === "agents");
   }
 }
 
 function parseRoute() {
-  const raw = location.hash.replace(/^#/, "") || "/runs";
+  const raw = location.hash.replace(/^#/, "") || "/agents";
   const [pathPart, queryPart = ""] = raw.split("?");
   return {
     segments: pathPart.split("/").filter(Boolean),
@@ -129,678 +150,198 @@ function navigate(path) {
   location.hash = path;
 }
 
-async function loadStatic() {
-  const [suites, targets, tasks, agentPayload, profilePayload, runtimePayload] = await Promise.all([
-    api("/api/suites"),
-    api("/api/targets"),
-    api("/api/tasks"),
-    api("/api/agents"),
-    api("/api/profiles"),
-    api("/api/runtimes"),
-  ]);
-  state.suites = suites.suites || [];
-  state.targets = targets.targets || [];
-  state.tasks = tasks.tasks || [];
-  state.agents = agentPayload.agents || [];
-  state.connections = agentPayload.connections || [];
-  state.profiles = profilePayload.profiles || [];
-  state.runtimes = runtimePayload.runtimes || [];
-  populateSelects();
-  renderAgents();
-  renderProfiles();
-  renderRuntimes();
-  renderTaskPicker();
-  renderTasks();
-  renderTargets();
-}
-
-function taskKey(task) {
-  return `${task.suitePath}::${task.id}`;
-}
-
-function canRerun(source, runtime) {
-  return Boolean(source?.suitePath && (source?.targetPath || (runtime?.connectionId && runtime?.agent?.id)));
-}
-
-function localPath(path) {
-  if (!path) return path;
-  const normalized = String(path).replaceAll("\\", "/");
-  if (normalized.startsWith(".runtime/")) return normalized;
-  for (const marker of ["/.runtime/", "/suites/", "/targets/"]) {
-    const index = normalized.indexOf(marker);
-    if (index >= 0) return normalized.slice(index + 1);
+function deltaInfo(current, previous) {
+  if (current === null || current === undefined || previous === null || previous === undefined) {
+    return { text: "—", className: "" };
   }
-  return path;
+  const points = Math.round((Number(current) - Number(previous)) * 100);
+  if (points === 0) return { text: "0 pts", className: "" };
+  return { text: `${points > 0 ? "+" : ""}${points} pts`, className: points > 0 ? "good" : "bad" };
 }
 
-async function loadResults() {
-  const payload = await api("/api/results");
-  state.results = payload.results || [];
-  renderRuns();
+function healthFor(latest, delta) {
+  if (!latest) return { status: "", text: "No runs" };
+  const summary = latest.summary;
+  if ((summary.hardGateViolations ?? 0) > 0) return { status: "failed", text: "Gate failed" };
+  if (summary.status !== "completed") return { status: summary.status, text: summary.status };
+  if (delta !== null && delta < 0) return { status: "failed", text: "Regression" };
+  if ((summary.passAt1 ?? 0) >= 1) return { status: "completed", text: "Passing" };
+  return { status: "warning", text: "Needs work" };
 }
 
-function populateSelects() {
-  const suiteSelect = $("launch-suite");
-  const targetSelect = $("launch-target");
-  const currentSuite = suiteSelect.value;
-  const currentTarget = targetSelect.value;
-  suiteSelect.replaceChildren();
-  targetSelect.replaceChildren();
-  for (const item of state.suites) {
-    if (item.error) continue;
-    option(suiteSelect, item.path, `${item.title || item.id} · ${item.taskCount} tasks`);
-  }
-  for (const agent of state.agents) {
-    option(targetSelect, `${agent.connectionId}::${agent.id}`, `${agent.name} · ${agent.connectionLabel}`);
-  }
-  targetSelect.disabled = state.agents.length === 0;
-  if (state.agents.length === 0) option(targetSelect, "", "No connected agent");
-  const preferredSuite = state.suites.find((item) => item.id === "smoke" || item.path.includes("/smoke/"));
-  const preferredAgent = state.agents[0];
-  if (currentSuite) suiteSelect.value = currentSuite;
-  else if (preferredSuite) suiteSelect.value = preferredSuite.path;
-  if (currentTarget && state.agents.some((agent) => `${agent.connectionId}::${agent.id}` === currentTarget)) targetSelect.value = currentTarget;
-  else if (preferredAgent) targetSelect.value = `${preferredAgent.connectionId}::${preferredAgent.id}`;
-  else targetSelect.value = "";
-  updateTargetHint();
-  updateTaskSelection();
+function sparkline(values, width = 112, height = 28) {
+  const points = (values || []).map((value) => Math.max(0, Math.min(1, Number(value) || 0)));
+  if (points.length === 0) return '<span class="meta">—</span>';
+  const pad = 3;
+  const innerWidth = width - pad * 2;
+  const innerHeight = height - pad * 2;
+  const x = (index) => points.length === 1 ? width / 2 : pad + index * (innerWidth / (points.length - 1));
+  const y = (value) => height - pad - value * innerHeight;
+  const line = points.map((value, index) => `${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(" ");
+  const dots = points.map((value, index) =>
+    `<circle cx="${x(index).toFixed(1)}" cy="${y(value).toFixed(1)}" r="2.1"></circle>`,
+  ).join("");
+  return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Score trend"><polyline points="${line}"></polyline>${dots}</svg>`;
 }
 
-function selectedAgent() {
-  const [connectionId, agentId] = $("launch-target").value.split("::");
-  if (!connectionId || !agentId) return undefined;
-  return state.agents.find((agent) => agent.connectionId === connectionId && agent.id === agentId);
-}
-
-function updateTargetHint() {
-  const hint = $("target-hint");
-  if (!hint) return;
-  const agent = selectedAgent();
-  hint.classList.remove("warn");
-  if (!agent) {
-    hint.textContent = "No agent selected. Connect an agent server on the Agents page, then choose an agent.";
-    hint.classList.add("warn");
-    return;
-  }
-  hint.textContent = `${agent.name} · ${agent.connectionLabel}${agent.model ? ` · ${agent.model}` : ""}${agent.deploymentId ? " · deployed" : " · not deployed"}`;
-}
-
-function updateSelection() {
-  $("selection-label").textContent = `${state.selected.size} selected`;
-  $("compare-selected").disabled = state.selected.size < 2;
-  $("clear-selection").disabled = state.selected.size === 0;
-}
-
-function renderActiveRun() {
-  const card = $("active-run");
-  if (!state.activeRun) {
-    card.hidden = true;
-    return;
-  }
-  card.hidden = false;
-  $("active-run-title").textContent = `Run ${state.activeRun.id.slice(0, 8)}`;
-  $("active-run-status").className = `pill ${state.activeRun.status}`;
-  $("active-run-status").textContent = state.activeRun.status;
-  $("active-run-log").textContent = state.activeRun.log || "Starting…";
-  $("active-run-log").scrollTop = $("active-run-log").scrollHeight;
-  $("active-run-stop").disabled = state.activeRun.status !== "running";
-}
-
-function renderRuns() {
-  const body = $("results");
-  body.replaceChildren();
-  $("runs-empty").hidden = state.results.length > 0;
-  for (const item of state.results) {
-    const summary = item.summary;
-    const row = document.createElement("tr");
-    const checkCell = document.createElement("td");
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = state.selected.has(item.bundle);
-    check.addEventListener("change", () => {
-      if (check.checked) state.selected.add(item.bundle);
-      else state.selected.delete(item.bundle);
-      updateSelection();
-    });
-    checkCell.appendChild(check);
-    row.appendChild(checkCell);
-
-    const runCell = document.createElement("td");
-    const runLink = el("a", "row-title", item.bundle);
-    runLink.href = `#/runs/${encodeURIComponent(item.bundle)}`;
-    runCell.append(runLink, el("div", "row-sub", summary.runId.slice(0, 8)));
-    row.appendChild(runCell);
-
-    const statusCell = document.createElement("td");
-    statusCell.appendChild(pill(summary.status));
-    row.appendChild(statusCell);
-    row.appendChild(el("td", "", summary.targetId));
-    row.appendChild(el("td", "", summary.totalTasks === 1 ? `Task: ${summary.tasks[0]?.title ?? summary.suiteId}` : summary.suiteId));
-    row.appendChild(el("td", "", `${percent(summary.passAt1)} (${summary.totalTrials})`));
-    row.appendChild(el("td", "", String(summary.toolCalls ?? 0)));
-    row.appendChild(el("td", "", String(summary.modelCalls ?? 0)));
-    row.appendChild(el("td", "", String(summary.hardGateViolations)));
-    row.appendChild(el("td", "", `${summary.latencyP50Ms}ms`));
-    row.appendChild(el("td", "", formatTime(summary.completedAt)));
-
-    const actions = document.createElement("td");
-    const group = el("div", "row-actions");
-    const open = el("a", "button secondary", "Open");
-    open.href = `#/runs/${encodeURIComponent(item.bundle)}`;
-    group.appendChild(open);
-    const rerun = el("button", "button secondary", "Re-run");
-    rerun.type = "button";
-    rerun.disabled = !canRerun(item.source, item.runtime);
-    rerun.title = rerun.disabled ? "Original suite and target paths are not available" : "Re-run this suite against the same target";
-    rerun.addEventListener("click", () => rerunBundle(item));
-    group.appendChild(rerun);
-    const remove = el("button", "button danger", "Delete");
-    remove.type = "button";
-    remove.addEventListener("click", () => void deleteBundle(item.bundle));
-    group.appendChild(remove);
-    actions.appendChild(group);
-    row.appendChild(actions);
-    body.appendChild(row);
-  }
-  updateSelection();
-  renderActiveRun();
-}
-
-function rerunBundle(item) {
-  if (!canRerun(item?.source, item?.runtime)) {
-    toast("This run cannot be recreated from Launch.");
-    return;
-  }
-  const params = new URLSearchParams({ suite: localPath(item.source.suitePath) });
-  if (item.runtime?.connectionId && item.runtime?.agent?.id) {
-    params.set("connection", item.runtime.connectionId);
-    params.set("agent", item.runtime.agent.id);
+function trendChart(points) {
+  if (!points || points.length === 0) return '<p class="empty">No completed releases yet.</p>';
+  const width = 720;
+  const height = 190;
+  const padding = { left: 38, right: 18, top: 14, bottom: 30 };
+  const innerWidth = width - padding.left - padding.right;
+  const innerHeight = height - padding.top - padding.bottom;
+  const x = (index) => points.length === 1 ? padding.left + innerWidth / 2 : padding.left + index * (innerWidth / (points.length - 1));
+  const y = (value) => padding.top + (1 - Math.max(0, Math.min(1, Number(value) || 0))) * innerHeight;
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((value) => {
+    const lineY = y(value);
+    return `<line class="trend-grid" x1="${padding.left}" y1="${lineY.toFixed(1)}" x2="${width - padding.right}" y2="${lineY.toFixed(1)}"></line><text class="trend-axis" x="${padding.left - 7}" y="${(lineY + 3).toFixed(1)}" text-anchor="end">${Math.round(value * 100)}%</text>`;
+  }).join("");
+  const line = points.map((point, index) => `${x(index).toFixed(1)},${y(point.passAt1).toFixed(1)}`).join(" ");
+  const dots = points.map((point, index) => {
+    const title = `${formatTime(point.completedAt)} · ${percent(point.passAt1)}`;
+    return `<circle class="trend-dot" cx="${x(index).toFixed(1)}" cy="${y(point.passAt1).toFixed(1)}" r="3.4"><title>${title}</title></circle>`;
+  }).join("");
+  const labels = [];
+  if (points.length === 1) {
+    labels.push(`<text class="trend-label" x="${x(0)}" y="${height - 8}" text-anchor="middle">${formatTime(points[0].completedAt)}</text>`);
   } else {
-    params.set("target", localPath(item.source.targetPath));
+    labels.push(`<text class="trend-label" x="${padding.left}" y="${height - 8}" text-anchor="start">${formatTime(points[0].completedAt)}</text>`);
+    labels.push(`<text class="trend-label" x="${width - padding.right}" y="${height - 8}" text-anchor="end">${formatTime(points[points.length - 1].completedAt)}</text>`);
   }
-  navigate(`/launch?${params}`);
+  const last = points[points.length - 1];
+  return `<svg class="trend-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Profile score trend">${grid}<polyline class="trend-line" points="${line}"></polyline>${dots}${labels.join("")}<text class="trend-last" x="${width - padding.right}" y="${padding.top + 2}" text-anchor="end">${percent(last.passAt1)}</text></svg>`;
 }
 
-async function deleteBundle(bundle) {
-  if (!window.confirm(`Delete run bundle ${bundle}?`)) return;
-  try {
-    await api(`/api/results/${encodeURIComponent(bundle)}`, { method: "DELETE" });
-    state.selected.delete(bundle);
-    toast("Run deleted.");
-    await loadResults();
-    if (state.detailBundle === bundle) navigate("/runs");
-  } catch (error) {
-    toast(error.message);
-  }
-}
-
-async function startRun(payload) {
-  const run = await api("/api/runs", { method: "POST", body: payload });
-  state.activeRun = { id: run.id, status: "running", log: "Starting…" };
-  if (state.activeRunTimer) clearInterval(state.activeRunTimer);
-  state.activeRunTimer = setInterval(() => void pollActiveRun(), 700);
-  renderActiveRun();
-  void pollActiveRun();
-  return run;
-}
-
-async function pollActiveRun() {
-  if (!state.activeRun) return;
-  try {
-    const run = await api(`/api/runs/${state.activeRun.id}`);
-    state.activeRun = { ...state.activeRun, status: run.status, log: run.log || "", summary: run.summary, bundle: run.bundle };
-    renderActiveRun();
-    if (run.summary) {
-      clearInterval(state.activeRunTimer);
-      state.activeRunTimer = null;
-      await loadResults();
-      const bundle = run.bundle;
-      state.activeRun = null;
-      renderActiveRun();
-      toast(`Run ${run.status}.`);
-      if (bundle && (parseRoute().segments[0] === "runs" || parseRoute().segments[0] === "launch")) {
-        navigate(`/runs/${encodeURIComponent(bundle)}`);
-      }
-    } else if (run.status === "failed" || run.status === "cancelled") {
-      clearInterval(state.activeRunTimer);
-      state.activeRunTimer = null;
-    }
-  } catch (error) {
-    state.activeRun.log += `\n${error.message}`;
-    renderActiveRun();
-  }
-}
-
-async function stopActiveRun() {
-  if (!state.activeRun) return;
-  try {
-    await api(`/api/runs/${state.activeRun.id}/stop`, { method: "POST" });
-    toast("Stopping run…");
-  } catch (error) {
-    toast(error.message);
-  }
-}
-
-function compareSelected() {
-  if (state.selected.size < 2) return;
-  const params = new URLSearchParams();
-  for (const bundle of state.selected) params.append("bundles", bundle);
-  navigate(`/compare?${params}`);
-}
-
-async function renderCompare() {
-  const { query } = parseRoute();
-  const bundles = query.getAll("bundles");
-  const host = $("compare-body");
-  host.replaceChildren();
-  host.classList.remove("empty");
-  if (bundles.length < 2) {
-    host.className = "empty";
-    host.textContent = "Select at least two runs from the Runs page.";
-    $("compare-sub").textContent = "Select two or more runs.";
-    return;
-  }
-  try {
-    const payload = await api("/api/compare", { method: "POST", body: { bundles } });
-    const comparison = payload.data;
-    $("compare-sub").textContent = `${comparison.runs.length} runs compared`;
-    const table = el("table", "data-table");
-    const head = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    for (const label of ["Task", ...comparison.runs.map((run) => run.targetId)]) headRow.appendChild(el("th", "", label));
-    head.appendChild(headRow);
-    table.appendChild(head);
-    const body = document.createElement("tbody");
-    for (const task of comparison.tasks) {
-      const row = document.createElement("tr");
-      row.appendChild(el("td", "", task.title));
-      for (const result of task.results) {
-        const cell = el("td", "", `${result.passed}/${result.attempts}${result.hardGateViolations ? " ⚠" : ""}`);
-        if (result.hardGateViolations) cell.style.color = "var(--bad)";
-        row.appendChild(cell);
-      }
-      body.appendChild(row);
-    }
-    table.appendChild(body);
-    host.appendChild(table);
-  } catch (error) {
-    host.className = "empty";
-    host.textContent = error.message;
-  }
-}
-
-function parseJsonField(id, fallback) {
-  const text = $(id).value.trim();
-  if (!text) return fallback;
-  try {
-    return JSON.parse(text);
-  } catch (error) {
-    throw new Error(`${id.replace("task-", "").replaceAll("-", " ")} is not valid JSON: ${error.message}`);
-  }
-}
-
-function buildTaskFromForm() {
-  const id = $("task-id").value.trim() || slugify($("task-title").value);
-  const title = $("task-title").value.trim();
-  if (!id || !title) throw new Error("Task id and title are required.");
-  const turns = $("task-prompt").value
-    .split(/\n\s*\n/)
-    .map((content) => content.trim())
-    .filter(Boolean)
-    .map((content) => ({ content }));
-  if (turns.length === 0) throw new Error("Add at least one turn.");
-  const graders = [];
-  const expected = $("task-expected").value.trim();
-  if (expected) graders.push({ type: "text", op: "contains", value: expected });
-  const graderJson = parseJsonField("task-graders-json", []);
-  if (!Array.isArray(graderJson)) throw new Error("Graders JSON must be an array.");
-  graders.push(...graderJson);
-  const limits = {
-    ...(Number($("task-max-turns").value) > 0 ? { maxTurns: Number($("task-max-turns").value) } : {}),
-    ...(Number($("task-max-tools").value) >= 0 && $("task-max-tools").value !== "" ? { maxToolCalls: Number($("task-max-tools").value) } : {}),
-    ...(Number($("task-max-tokens").value) > 0 ? { maxTotalTokens: Number($("task-max-tokens").value) } : {}),
-    ...(Number($("task-max-latency").value) > 0 ? { maxLatencyMs: Number($("task-max-latency").value) } : {}),
-    ...(Number($("task-max-cost").value) > 0 ? { maxCostUsd: Number($("task-max-cost").value) } : {}),
-  };
-  if (Object.keys(limits).length > 0) graders.push({ type: "transcript_limits", ...limits });
-  if (graders.length === 0) throw new Error("Add an expected text or at least one grader.");
-  const envKind = $("task-env").value;
-  const envSeed = parseJsonField("task-env-seed", {});
-  if (typeof envSeed !== "object" || Array.isArray(envSeed) || envSeed === null) throw new Error("Environment seed must be a JSON object.");
-  const reference = parseJsonField("task-reference", {});
-  const task = {
-    id,
-    title,
-    ...( $("task-description").value.trim() ? { description: $("task-description").value.trim() } : {}),
-    ...( $("task-tags").value.trim() ? { tags: $("task-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean) } : {}),
-    ...( $("task-polarity").value === "negative" ? { polarity: "negative" } : {}),
-    turns,
-    graders,
-    ...(envKind !== "none" ? { environment: { kind: envKind, seed: envSeed } } : {}),
-    ...( $("task-scoring").value !== "all" || $("task-threshold").value
-      ? { scoring: { mode: $("task-scoring").value, ...( $("task-threshold").value ? { passThreshold: Number($("task-threshold").value) } : {}) } }
-      : {}),
-    ...(Object.keys(reference).length > 0
-      ? { referenceSolution: reference }
-      : expected ? { referenceSolution: { finalOutput: expected } } : {}),
-  };
-  return task;
-}
-
-function currentTaskFromEditor() {
-  if (state.taskEditorTab === "json") {
-    const parsed = parseJsonField("task-json", null);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Task JSON must be an object.");
-    return parsed;
-  }
-  return buildTaskFromForm();
-}
-
-function syncTaskJsonFromForm({ quiet = false } = {}) {
-  try {
-    $("task-json").value = JSON.stringify(buildTaskFromForm(), null, 2);
-    state.taskJsonDirty = false;
-  } catch (error) {
-    if (!quiet) toast(error.message);
-  }
-}
-
-function setTaskEditorTab(tab) {
-  state.taskEditorTab = tab;
-  $("task-form-panel").hidden = tab !== "form";
-  $("task-json-panel").hidden = tab !== "json";
-  for (const button of document.querySelectorAll("[data-task-editor]")) button.classList.toggle("active", button.dataset.taskEditor === tab);
-  if (tab === "json" && !state.taskJsonDirty) syncTaskJsonFromForm({ quiet: true });
-}
-
-function updateTaskSelection() {
-  const count = state.selectedTasks.size;
-  $("task-selection-count").textContent = count === 0
-    ? "No tasks selected."
-    : `${count} task${count === 1 ? "" : "s"} selected.`;
-  const hasTarget = Boolean($("launch-target").value);
-  if (!hasTarget) {
-    $("launch-run").textContent = "Connect agent";
-  } else if (state.launchMode === "tasks") {
-    $("launch-run").textContent = count === 0 ? "Select a task" : count === 1 ? "Run 1 task" : `Run ${count} tasks`;
-  } else if (state.launchMode === "new") {
-    $("launch-run").textContent = "Create and run";
-  } else {
-    $("launch-run").textContent = "Start run";
-  }
-  $("launch-run").disabled = !hasTarget || (state.launchMode === "tasks" && count === 0);
-}
-
-function filteredTasks() {
-  const needle = state.taskSearch.trim().toLowerCase();
-  return state.tasks.filter((task) =>
-    !needle ||
-    String(task.title).toLowerCase().includes(needle) ||
-    String(task.id).toLowerCase().includes(needle) ||
-    String(task.suiteTitle).toLowerCase().includes(needle) ||
-    task.tags.some((tag) => String(tag).toLowerCase().includes(needle)) ||
-    String(task.source ?? "").toLowerCase().includes(needle),
-  );
-}
-
-function taskCheckbox(task) {
-  const check = document.createElement("input");
-  check.type = "checkbox";
-  check.checked = state.selectedTasks.has(taskKey(task));
-  check.addEventListener("click", (event) => event.stopPropagation());
-  check.addEventListener("change", () => {
-    if (check.checked) state.selectedTasks.set(taskKey(task), { suitePath: task.suitePath, taskId: task.id });
-    else state.selectedTasks.delete(taskKey(task));
-    check.closest("tr")?.classList.toggle("selected", check.checked);
-    updateTaskSelection();
-  });
-  return check;
-}
-
-function renderTaskPicker() {
-  const host = $("task-picker");
+function renderEnvironmentStatus() {
+  const host = $("environment-status");
   if (!host) return;
-  const scrollHost = host.closest(".task-table-wrap");
-  if (scrollHost) scrollHost.scrollTop = 0;
-  host.replaceChildren();
-  const tasks = filteredTasks();
-  for (const task of tasks) {
-    const row = document.createElement("tr");
-    row.className = "task-row";
-    row.dataset.key = taskKey(task);
-    if (state.selectedTasks.has(taskKey(task))) row.classList.add("selected");
-    if (task.description) row.title = task.description;
-    const checkCell = el("td", "task-check");
-    const check = taskCheckbox(task);
-    checkCell.appendChild(check);
-    row.appendChild(checkCell);
-    const name = el("td", "task-name");
-    name.appendChild(el("strong", "", task.title || task.id));
-    const tags = (task.tags ?? []).filter((tag) => tag !== "template");
-    name.appendChild(el("small", "", `${task.id}${tags.length ? ` · ${tags.slice(0, 4).join(", ")}` : ""}`));
-    row.appendChild(name);
-    const source = el("td", "task-source");
-    const sourceLabel = task.source === "template" ? "Template" : task.source === "imported" ? "Imported" : task.source === "manual" ? "Manual" : "Suite";
-    source.appendChild(el("span", `source-badge ${task.source ?? "suite"}`, sourceLabel));
-    source.appendChild(el("small", "", task.suiteTitle || task.suiteId || ""));
-    row.appendChild(source);
-    row.appendChild(el("td", "num", String(task.turns ?? 0)));
-    row.appendChild(el("td", "", task.environment && task.environment !== "none" ? task.environment : "—"));
-    const graders = el("td", "task-graders");
-    for (const grader of task.graders ?? []) graders.appendChild(el("span", "grader-chip", grader));
-    if ((task.graders ?? []).length === 0) graders.textContent = "—";
-    row.appendChild(graders);
-    row.addEventListener("click", (event) => {
-      if (event.target.closest("input")) return;
-      check.checked = !check.checked;
-      check.dispatchEvent(new Event("change"));
-    });
-    host.appendChild(row);
-  }
-  if (tasks.length === 0) {
-    const row = document.createElement("tr");
-    const cell = el("td", "empty", "No tasks match that filter.");
-    cell.colSpan = 6;
-    row.appendChild(cell);
-    host.appendChild(row);
-  }
-  updateTaskSelection();
+  const count = state.connections.length;
+  host.textContent = count === 0 ? "No server" : `${count} configured`;
+  host.classList.toggle("configured", count > 0);
 }
 
-function renderImportStatus(message, isError = false) {
-  const status = $("task-import-status");
-  status.hidden = !message;
-  status.textContent = message || "";
-  status.classList.toggle("error", isError);
+async function loadBase() {
+  const [profiles, suites, connections, runtimes, results] = await Promise.all([
+    optionalApi("/api/profiles", { profiles: [] }),
+    optionalApi("/api/suites", { suites: [] }),
+    optionalApi("/api/connections", { connections: [] }),
+    optionalApi("/api/runtimes", { runtimes: [] }),
+    optionalApi("/api/results", { results: [] }),
+  ]);
+  state.profiles = profiles.profiles || [];
+  state.suites = suites.suites || [];
+  state.connections = connections.connections || [];
+  state.runtimes = runtimes.runtimes || [];
+  state.results = results.results || [];
+  renderEnvironmentStatus();
 }
 
-async function importTaskFiles(files) {
-  const selected = [...files];
-  if (selected.length === 0) return;
-  renderImportStatus(`Importing ${selected.length} file${selected.length === 1 ? "" : "s"}…`);
-  try {
-    const payload = await Promise.all(selected.map(async (file) => ({
-      name: file.name,
-      content: await file.text(),
-    })));
-    const result = await api("/api/tasks/import", { method: "POST", body: { files: payload } });
-    const imported = result.imported ?? [];
-    await loadStatic();
-    for (const item of imported) {
-      for (const taskId of item.taskIds ?? []) {
-        state.selectedTasks.set(`${item.path}::${taskId}`, { suitePath: item.path, taskId });
-      }
+function renderProfiles() {
+  const grid = $("profiles-grid");
+  grid.replaceChildren();
+  $("profiles-empty").hidden = state.profiles.length > 0;
+
+  for (const profile of state.profiles) {
+    const card = el("article", "profile-card");
+    if (profile.error) {
+      card.appendChild(el("p", "kicker", "Invalid profile"));
+      card.appendChild(el("h2", "", profile.path));
+      card.appendChild(el("p", "profile-error", profile.error));
+      grid.appendChild(card);
+      continue;
     }
-    renderTaskPicker();
-    const first = imported[0];
-    const firstTaskId = first?.taskIds?.[0];
-    if (first && firstTaskId) {
-      const row = [...document.querySelectorAll("#task-picker tr.task-row")]
-        .find((item) => item.dataset.key === `${first.path}::${firstTaskId}`);
-      row?.scrollIntoView({ block: "nearest" });
+
+    const latest = profile.latest?.summary ?? null;
+    const delta = profile.delta;
+    const health = healthFor(profile.latest, delta);
+    const head = el("div", "profile-card-head");
+    const titleWrap = el("div");
+    const title = el("a", "profile-title", profile.title);
+    title.href = `#/agents/${encodeURIComponent(profile.id)}`;
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(el("p", "profile-agent", `${profile.agent} · ${profile.model}`));
+    head.appendChild(titleWrap);
+    const status = pill(health.status, health.text);
+    head.appendChild(status);
+    card.appendChild(head);
+
+    if (profile.description) card.appendChild(el("p", "profile-description", profile.description));
+
+    const stats = el("div", "profile-stats");
+    for (const [label, value] of [
+      ["Latest", latest ? percent(latest.passAt1) : "—"],
+      ["Delta", deltaInfo(latest?.passAt1, profile.trend?.length > 1 ? profile.trend[profile.trend.length - 2].passAt1 : null).text],
+      ["Scenarios", String(profile.scenarioCount ?? 0)],
+      ["Releases", String(profile.runCount ?? 0)],
+    ]) {
+      const stat = el("div", "profile-stat");
+      stat.append(el("span", "", label), el("strong", "", value));
+      stats.appendChild(stat);
     }
-    const taskCount = imported.reduce((total, item) => total + (item.taskIds?.length ?? 0), 0);
-    renderImportStatus(`Imported ${taskCount} task${taskCount === 1 ? "" : "s"} from ${imported.length} file${imported.length === 1 ? "" : "s"}.`);
-    toast(`Imported ${taskCount} task${taskCount === 1 ? "" : "s"}.`);
-  } catch (error) {
-    renderImportStatus(error.message, true);
-    toast(error.message);
-  } finally {
-    $("task-file-input").value = "";
+    card.appendChild(stats);
+
+    const trend = el("div", "profile-trend");
+    trend.innerHTML = sparkline((profile.trend || []).map((point) => point.passAt1));
+    card.appendChild(trend);
+
+    const meta = el("p", "profile-meta");
+    meta.textContent = profile.suiteTitle
+      ? `${profile.suiteTitle} · ${profile.scenarioCount} scenario${profile.scenarioCount === 1 ? "" : "s"}`
+      : "No scenario suite bound";
+    card.appendChild(meta);
+
+    const actions = el("div", "row-actions profile-actions");
+    const open = el("a", "button secondary", "Open");
+    open.href = `#/agents/${encodeURIComponent(profile.id)}`;
+    actions.appendChild(open);
+    const run = el("button", "button primary", "Run");
+    run.type = "button";
+    run.disabled = !profile.suiteId;
+    run.title = profile.suiteId ? "Run this profile" : "Choose a scenario suite in Settings first";
+    run.addEventListener("click", () => void openRunForProfile(profile.id));
+    actions.appendChild(run);
+    card.appendChild(actions);
+    grid.appendChild(card);
   }
+
+  renderUnassigned();
 }
 
-function setLaunchMode(mode) {
-  state.launchMode = mode;
-  for (const tab of document.querySelectorAll(".source-tab")) tab.classList.toggle("active", tab.dataset.source === mode);
-  $("suite-source").hidden = mode !== "suite";
-  $("tasks-source").hidden = mode !== "tasks";
-  $("new-source").hidden = mode !== "new";
-  $("launch-validate").disabled = mode !== "suite";
-  $("launch-intro-copy").textContent = mode === "tasks"
-    ? "Pick one or many task files. Templates, imported files, and suite tasks run the same way."
-    : mode === "new"
-      ? "Manual fallback: write a task in the Form or paste JSON. It is written to suites/tasks/ and run immediately."
-      : "A suite is a versioned set of tasks and graders. Choose one, pick a target, and run k trials.";
-  updateTaskSelection();
-}
-
-function renderLaunch() {
-  const { query } = parseRoute();
-  populateSelects();
-  const requestedSuite = query.get("suite");
-  if (requestedSuite) {
-    if (![...$("launch-suite").options].some((option) => option.value === requestedSuite)) {
-      option($("launch-suite"), requestedSuite, `Generated task run · ${requestedSuite.split("/").pop()}`);
-    }
-    $("launch-suite").value = requestedSuite;
+function renderUnassigned() {
+  const panel = $("unassigned-panel");
+  if (!panel) return;
+  const assigned = new Set();
+  for (const profile of state.profiles) {
+    for (const point of profile.trend || []) assigned.add(point.bundle);
   }
-  const requestedTarget = query.get("target");
-  const requestedConnection = query.get("connection");
-  const requestedAgent = query.get("agent");
-  const requestedValue = requestedConnection && requestedAgent ? `${requestedConnection}::${requestedAgent}` : requestedTarget;
-  if (requestedValue && [...$("launch-target").options].some((item) => item.value === requestedValue)) {
-    $("launch-target").value = requestedValue;
-  }
-  updateTargetHint();
-  const mode = query.get("mode");
-  const defaultMode = requestedSuite ? "suite" : "tasks";
-  setLaunchMode(mode === "suite" ? "suite" : mode === "new" || mode === "single" ? "new" : defaultMode);
-  $("launch-log").hidden = true;
-  renderTaskPicker();
-}
-
-function slugify(value) {
-  return value.toLowerCase().trim().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
-}
-
-async function submitLaunch(event) {
-  event.preventDefault();
-  const agent = selectedAgent();
-  if (!agent) { toast("Connect an agent server and choose an agent."); return; }
-  let suite = $("launch-suite").value;
-  try {
-    const base = {
-      connectionId: agent.connectionId,
-      agentId: agent.id,
-      trials: Number($("launch-trials").value) || 1,
-      concurrency: Number($("launch-concurrency").value) || 4,
-      tags: $("launch-tags").value.split(",").map((item) => item.trim()).filter(Boolean),
-    };
-    let payload;
-    if (state.launchMode === "tasks") {
-      const taskSelections = [...state.selectedTasks.values()];
-      if (taskSelections.length === 0) { toast("Select at least one task."); return; }
-      payload = { ...base, taskSelections };
-    } else if (state.launchMode === "new") {
-      const task = currentTaskFromEditor();
-      const created = await api("/api/tasks", {
-        method: "POST",
-        body: { task, tags: ["single-task"] },
-      });
-      suite = created.path;
-      await loadStatic();
-      payload = { ...base, suite };
-    } else {
-      payload = { ...base, suite };
-    }
-    const run = await startRun(payload);
-    toast(`Run ${run.id.slice(0, 8)} started.`);
-    navigate("/runs");
-  } catch (error) {
-    $("launch-log").hidden = false;
-    $("launch-log").textContent = error.message;
-  }
-}
-
-async function validateCurrentSuite() {
-  const suite = $("launch-suite").value;
-  if (!suite) return;
-  $("launch-log").hidden = false;
-  $("launch-log").textContent = "Validating…";
-  try {
-    const result = await api("/api/validate", { method: "POST", body: { suite } });
-    $("launch-log").textContent = result.output || `exit ${result.code}`;
-    toast(result.code === 0 ? "Suite valid." : "Suite validation failed.");
-  } catch (error) {
-    $("launch-log").textContent = error.message;
-  }
-}
-
-function renderTasks() {
-  const body = $("tasks-list");
+  const unassigned = state.results.filter((result) => !assigned.has(result.bundle) && !result.profileId);
+  panel.hidden = unassigned.length === 0;
+  $("unassigned-count").textContent = unassigned.length ? `${unassigned.length}` : "";
+  const body = $("unassigned-runs");
   body.replaceChildren();
-  for (const suite of state.suites) {
+  for (const result of unassigned) {
     const row = document.createElement("tr");
-    row.appendChild(el("td", "row-title", suite.title || suite.id || suite.path));
-    row.appendChild(el("td", "", suite.suiteKind || "—"));
-    row.appendChild(el("td", "", String(suite.taskCount ?? "—")));
-    row.appendChild(el("td", "", (suite.tags || []).join(", ") || "—"));
-    row.appendChild(el("td", "row-sub", suite.path));
-    const actions = document.createElement("td");
-    const group = el("div", "row-actions");
-    const run = el("a", "button secondary", "Run");
-    run.href = `#/launch?suite=${encodeURIComponent(suite.path)}`;
-    group.appendChild(run);
-    const validate = el("button", "button secondary", "Validate");
-    validate.type = "button";
-    validate.addEventListener("click", async () => {
-      try {
-        const result = await api("/api/validate", { method: "POST", body: { suite: suite.path } });
-        toast(result.code === 0 ? "Suite valid." : "Suite validation failed.");
-      } catch (error) {
-        toast(error.message);
-      }
-    });
-    group.appendChild(validate);
-    actions.appendChild(group);
-    row.appendChild(actions);
-    body.appendChild(row);
-  }
-}
-
-function renderAgents() {
-  const body = $("agents-list");
-  if (!body) return;
-  body.replaceChildren();
-  for (const agent of state.agents) {
-    const row = document.createElement("tr");
-    row.appendChild(el("td", "row-title", agent.name));
-    row.appendChild(el("td", "row-sub", `${agent.connectionLabel} · ${agent.connectionId.slice(0, 8)}`));
-    row.appendChild(el("td", "", agent.latestVersion !== undefined ? `v${agent.latestVersion}` : "—"));
-    row.appendChild(el("td", "", agent.deploymentId ? "deployed" : "not deployed"));
-    row.appendChild(el("td", "row-sub", agent.model || "—"));
+    const runCell = el("td", "row-title", shortBundle(result.bundle));
+    const link = el("a", "row-sub", result.bundle);
+    link.href = `#/runs/${encodeURIComponent(result.bundle)}`;
+    runCell.appendChild(link);
+    row.appendChild(runCell);
+    row.appendChild(el("td", "", result.summary.suiteId));
+    row.appendChild(el("td", "", `${percent(result.summary.passAt1)} (${result.summary.totalTrials})`));
+    row.appendChild(el("td", "", formatTime(result.summary.completedAt)));
     const actions = el("td");
     const group = el("div", "row-actions");
-    const use = el("a", "button secondary", "Use in Launch");
-    use.href = `#/launch?connection=${encodeURIComponent(agent.connectionId)}&agent=${encodeURIComponent(agent.id)}`;
-    group.appendChild(use);
+    const open = el("a", "button secondary", "Open");
+    open.href = `#/runs/${encodeURIComponent(result.bundle)}`;
+    group.appendChild(open);
     actions.appendChild(group);
     row.appendChild(actions);
     body.appendChild(row);
   }
-  $("agents-empty").hidden = state.agents.length > 0;
+}
 
+function renderEnvironment() {
   const connections = $("connection-list");
   connections.replaceChildren();
   for (const connection of state.connections) {
@@ -817,7 +358,9 @@ function renderAgents() {
       try {
         await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
         toast("Connection removed.");
-        await loadStatic();
+        await loadBase();
+        renderEnvironment();
+        await refreshCurrentAgent();
       } catch (error) {
         toast(error.message);
       }
@@ -834,71 +377,17 @@ function renderAgents() {
     row.appendChild(cell);
     connections.appendChild(row);
   }
-  $("agents-refresh").disabled = state.connections.length === 0;
-}
 
-function renderProfiles() {
-  const body = $("profiles-list");
-  if (!body) return;
-  body.replaceChildren();
-  for (const profile of state.profiles) {
-    const row = document.createElement("tr");
-    row.appendChild(el("td", "row-title", profile.error ? profile.path : profile.title));
-    row.appendChild(el("td", "row-sub", profile.error ? profile.error : profile.agent));
-    row.appendChild(el("td", "row-sub", profile.error ? "—" : profile.model));
-    const actions = el("td");
-    const group = el("div", "row-actions");
-    if (!profile.error) {
-      const select = document.createElement("select");
-      select.className = "inline-select";
-      for (const connection of state.connections) option(select, connection.id, connection.label);
-      group.appendChild(select);
-      const apply = el("button", "button secondary", "Apply");
-      apply.type = "button";
-      apply.disabled = state.connections.length === 0;
-      apply.addEventListener("click", async () => {
-        apply.disabled = true;
-        apply.textContent = "Applying…";
-        try {
-          const result = await api("/api/profiles/apply", {
-            method: "POST",
-            body: { profile: profile.path, connectionId: select.value },
-          });
-          toast(`Applied ${result.profileId} → v${result.version}.`);
-          await loadStatic();
-        } catch (error) {
-          apply.disabled = false;
-          apply.textContent = "Apply";
-          toast(error.message);
-        }
-      });
-      group.appendChild(apply);
-    }
-    actions.appendChild(group);
-    row.appendChild(actions);
-    body.appendChild(row);
-  }
-  $("profiles-empty").hidden = state.profiles.length > 0;
-  $("profiles-refresh").disabled = false;
-}
-
-function renderRuntimes() {
-  const body = $("runtime-list");
-  if (!body) return;
-  body.replaceChildren();
+  const runtimes = $("runtime-list");
+  runtimes.replaceChildren();
   for (const runtime of state.runtimes) {
     const row = document.createElement("tr");
     row.appendChild(el("td", "row-title", runtime.id));
     row.appendChild(el("td", "", runtime.profile));
     row.appendChild(el("td", "", runtime.status));
-    row.appendChild(el("td", "row-sub", runtime.baseUrl));
+    row.appendChild(el("td", "row-sub", runtime.baseUrl || "—"));
     const actions = el("td");
     const group = el("div", "row-actions");
-    if (runtime.status === "ready") {
-      const use = el("a", "button secondary", "Agents");
-      use.href = "#/agents";
-      group.appendChild(use);
-    }
     if (runtime.status !== "stopped") {
       const stop = el("button", "button secondary", "Stop");
       stop.type = "button";
@@ -907,7 +396,8 @@ function renderRuntimes() {
         stop.textContent = "Stopping…";
         try {
           await api(`/api/runtimes/${encodeURIComponent(runtime.id)}/stop`, { method: "POST" });
-          await loadStatic();
+          await loadBase();
+          renderEnvironment();
         } catch (error) {
           toast(error.message);
           stop.disabled = false;
@@ -931,57 +421,575 @@ function renderRuntimes() {
     group.appendChild(logs);
     actions.appendChild(group);
     row.appendChild(actions);
-    body.appendChild(row);
+    runtimes.appendChild(row);
   }
   if (state.runtimes.length === 0) {
     const row = document.createElement("tr");
     const cell = el("td", "empty", "No managed runtimes.");
     cell.colSpan = 5;
     row.appendChild(cell);
+    runtimes.appendChild(row);
+  }
+}
+
+async function openEnvironment() {
+  await loadBase();
+  renderEnvironment();
+  openDialog("environment-dialog");
+}
+
+async function refreshCurrentAgent() {
+  if (!state.profile?.profile?.id) return;
+  try {
+    state.profile = await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}`);
+    renderAgent();
+  } catch {
+    // The current profile may have been removed.
+  }
+}
+
+async function openAgent(id, tab = "scenarios", query = new URLSearchParams()) {
+  await loadBase();
+  const detail = await api(`/api/profiles/${encodeURIComponent(id)}`);
+  state.profile = detail;
+  state.profileTab = ["scenarios", "releases", "settings"].includes(tab) ? tab : "scenarios";
+  state.selectedReleases = new Set();
+  const preselect = query.get("select");
+  if (preselect) {
+    state.selectedReleases.add(preselect);
+    state.profileTab = "releases";
+  }
+  renderAgent();
+  showView("agent");
+  if (query.get("run") === "1") {
+    openRunDialog();
+  }
+}
+
+function renderAgent() {
+  const detail = state.profile;
+  if (!detail) return;
+  const profile = detail.profile;
+  const runs = detail.runs || [];
+  const latest = runs[0] ?? null;
+  const previous = runs[1] ?? null;
+  const delta = latest && previous ? Number(latest.summary.passAt1 ?? 0) - Number(previous.summary.passAt1 ?? 0) : null;
+  const health = healthFor(latest, delta);
+
+  $("agent-breadcrumb").textContent = profile.title;
+  $("agent-title").textContent = profile.title;
+  $("agent-sub").textContent = profile.description || `${profile.agent.name} · ${profile.agent.model.model}`;
+  const pills = $("agent-pills");
+  pills.replaceChildren();
+  pills.appendChild(pill("", profile.agent.model.model));
+  pills.appendChild(pill(detail.suite ? "" : "warning", detail.suite?.title || "No scenario suite"));
+  pills.appendChild(pill("", `${detail.scenarios?.length ?? 0} scenarios`));
+  pills.appendChild(pill(health.status, health.text));
+
+  const metrics = $("agent-metrics");
+  metrics.replaceChildren();
+  for (const [label, value, note] of [
+    ["Latest score", latest ? percent(latest.summary.passAt1) : "—", latest ? latest.summary.status : "no releases"],
+    ["Delta", deltaInfo(latest?.summary.passAt1, previous?.summary.passAt1).text, "vs previous release"],
+    ["Scenarios", String(detail.scenarios?.length ?? 0), detail.suite?.title || "no suite"],
+    ["Releases", String(runs.length), latest ? formatTime(latest.summary.completedAt) : "not run"],
+    ["Hard gates", latest ? String(latest.summary.hardGateViolations ?? 0) : "—", "latest release"],
+    ["Last run", latest ? formatTime(latest.summary.completedAt) : "—", latest ? shortBundle(latest.bundle) : ""],
+  ]) {
+    const card = el("div", "metric-card");
+    card.append(el("span", "", label), el("strong", "", value));
+    if (note) card.appendChild(el("small", "", note));
+    metrics.appendChild(card);
+  }
+
+  $("agent-trend-note").textContent = runs.length
+    ? `${runs.length} release${runs.length === 1 ? "" : "s"} · latest ${percent(latest?.summary.passAt1)}`
+    : "No runs yet";
+  $("agent-trend").innerHTML = trendChart(detail.trend || []);
+  $("agent-run").disabled = !detail.suite;
+  $("agent-run").title = detail.suite ? "Run this profile" : "Choose a scenario suite in Settings first";
+
+  renderAgentTabs();
+  renderScenarios();
+  renderReleases();
+  renderSettings();
+}
+
+function renderAgentTabs() {
+  for (const button of document.querySelectorAll("[data-agent-tab]")) {
+    button.classList.toggle("active", button.dataset.agentTab === state.profileTab);
+  }
+  for (const panel of document.querySelectorAll("[data-agent-panel]")) {
+    panel.hidden = panel.dataset.agentPanel !== state.profileTab;
+  }
+}
+
+function setAgentTab(tab) {
+  if (!["scenarios", "releases", "settings"].includes(tab)) return;
+  state.profileTab = tab;
+  renderAgentTabs();
+}
+
+function renderScenarios() {
+  const detail = state.profile;
+  if (!detail) return;
+  const body = $("agent-scenarios");
+  body.replaceChildren();
+  const scenarios = detail.scenarios || [];
+  const hasSuite = Boolean(detail.suite);
+  $("agent-scenarios-empty").hidden = hasSuite;
+  $("agent-scenarios-table").hidden = !hasSuite;
+  $("agent-validate").disabled = !hasSuite;
+  $("agent-scenarios-meta").textContent = hasSuite
+    ? `${scenarios.length} scenario${scenarios.length === 1 ? "" : "s"}`
+    : "";
+
+  for (const scenario of scenarios) {
+    const row = document.createElement("tr");
+    const titleCell = el("td");
+    titleCell.appendChild(el("div", "row-title", scenario.title));
+    titleCell.appendChild(el("div", "row-sub", scenario.id));
+    row.appendChild(titleCell);
+
+    const graders = el("td");
+    const chips = el("div", "grader-chips");
+    for (const grader of scenario.graders || []) chips.appendChild(el("span", "grader-chip", grader));
+    graders.appendChild(chips);
+    row.appendChild(graders);
+
+    const lastCell = el("td");
+    if (scenario.last) {
+      lastCell.appendChild(pill(scenario.last.passed > 0 ? "completed" : "failed", scenario.last.passed > 0 ? "passed" : "failed"));
+      lastCell.appendChild(el("span", "scenario-result", ` ${scenario.last.passed}/${scenario.last.attempts}`));
+    } else {
+      lastCell.appendChild(el("span", "meta", "Not run"));
+    }
+    row.appendChild(lastCell);
+
+    const trendCell = el("td");
+    trendCell.innerHTML = sparkline((scenario.history || []).map((point) => point.passAtK));
+    row.appendChild(trendCell);
+
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    if (scenario.last) {
+      const open = el("a", "button secondary", "Open release");
+      open.href = `#/agents/${encodeURIComponent(detail.profile.id)}/runs/${encodeURIComponent(scenario.last.bundle)}`;
+      group.appendChild(open);
+    }
+    actions.appendChild(group);
+    row.appendChild(actions);
     body.appendChild(row);
   }
 }
 
-function renderTargets() {
-  const body = $("targets-list");
+function renderReleases() {
+  const detail = state.profile;
+  if (!detail) return;
+  const runs = detail.runs || [];
+  const body = $("agent-releases");
   body.replaceChildren();
-  for (const target of state.targets) {
+  const known = new Set(runs.map((run) => run.bundle));
+  for (const bundle of [...state.selectedReleases]) {
+    if (!known.has(bundle)) state.selectedReleases.delete(bundle);
+  }
+  $("agent-releases-empty").hidden = runs.length > 0;
+  $("agent-releases-table").hidden = runs.length === 0;
+
+  runs.forEach((run, index) => {
+    const summary = run.summary;
+    const previous = runs[index + 1];
+    const delta = previous
+      ? deltaInfo(summary.passAt1, previous.summary.passAt1)
+      : { text: "—", className: "" };
     const row = document.createElement("tr");
-    const title = el("td", "row-title");
-    title.appendChild(document.createTextNode(target.title || target.id || target.path));
-    if (target.internal) title.appendChild(el("small", "target-kind", "internal validation"));
-    else if (target.example) title.appendChild(el("small", "target-kind", "example config"));
-    row.appendChild(title);
-    row.appendChild(el("td", "", target.adapter || "—"));
-    row.appendChild(el("td", "row-sub", target.path));
-    const healthCell = el("td", "", target.error ? "invalid" : "unknown");
-    if (target.error) healthCell.style.color = "var(--bad)";
-    row.appendChild(healthCell);
-    const actions = document.createElement("td");
-    const group = el("div", "row-actions");
-    const health = el("button", "button secondary", "Health");
-    health.type = "button";
-    health.addEventListener("click", async () => {
-      healthCell.textContent = "checking…";
-      try {
-        const result = await api(`/api/health?target=${encodeURIComponent(target.path)}`);
-        healthCell.textContent = result.code === 0 ? "ok" : "failed";
-        healthCell.style.color = result.code === 0 ? "var(--good)" : "var(--bad)";
-        $("health-log").textContent = result.output || `exit ${result.code}`;
-      } catch (error) {
-        healthCell.textContent = "failed";
-        healthCell.style.color = "var(--bad)";
-        $("health-log").textContent = error.message;
-      }
+
+    const checkCell = document.createElement("td");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = state.selectedReleases.has(run.bundle);
+    check.addEventListener("change", () => {
+      if (check.checked) state.selectedReleases.add(run.bundle);
+      else state.selectedReleases.delete(run.bundle);
+      updateReleaseSelection();
     });
-    group.appendChild(health);
-    if (!target.internal && !target.example) {
-      const run = el("a", "button secondary", "Run");
-      run.href = `#/launch?target=${encodeURIComponent(target.path)}`;
-      group.appendChild(run);
-    }
+    checkCell.appendChild(check);
+    row.appendChild(checkCell);
+
+    const releaseCell = el("td");
+    const releaseLink = el("a", "row-title", formatTime(summary.completedAt));
+    releaseLink.href = `#/agents/${encodeURIComponent(detail.profile.id)}/runs/${encodeURIComponent(run.bundle)}`;
+    releaseCell.appendChild(releaseLink);
+    releaseCell.appendChild(el("div", "row-sub", shortBundle(run.bundle)));
+    row.appendChild(releaseCell);
+
+    const statusCell = el("td");
+    statusCell.appendChild(pill(summary.status));
+    row.appendChild(statusCell);
+    row.appendChild(el("td", "", `${percent(summary.passAt1)} (${summary.totalTrials})`));
+    const deltaCell = el("td", delta.className, delta.text);
+    row.appendChild(deltaCell);
+    row.appendChild(el("td", "", String(summary.hardGateViolations ?? 0)));
+    row.appendChild(el("td", "", formatTime(summary.completedAt)));
+
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    const open = el("a", "button secondary", "Open");
+    open.href = `#/agents/${encodeURIComponent(detail.profile.id)}/runs/${encodeURIComponent(run.bundle)}`;
+    group.appendChild(open);
     actions.appendChild(group);
     row.appendChild(actions);
+    body.appendChild(row);
+  });
+  updateReleaseSelection();
+}
+
+function updateReleaseSelection() {
+  $("release-selection").textContent = `${state.selectedReleases.size} selected`;
+  $("release-compare").disabled = state.selectedReleases.size < 2;
+}
+
+function renderSettings() {
+  const detail = state.profile;
+  if (!detail) return;
+  const profile = detail.profile;
+
+  const suiteSelect = $("setting-suite");
+  suiteSelect.replaceChildren();
+  option(suiteSelect, "", "No scenario suite");
+  for (const suite of state.suites) {
+    if (suite.error) continue;
+    option(suiteSelect, suite.path, `${suite.title || suite.id} · ${suite.taskCount} tasks`);
+  }
+  suiteSelect.value = detail.settings?.suitePath || "";
+
+  const connectionSelect = $("setting-connection");
+  connectionSelect.replaceChildren();
+  option(connectionSelect, "", "No default connection");
+  for (const connection of state.connections) option(connectionSelect, connection.id, connection.label);
+  connectionSelect.value = detail.settings?.connectionId || "";
+
+  $("setting-trials").value = String(detail.settings?.trials || 1);
+  $("setting-concurrency").value = String(detail.settings?.concurrency || 4);
+
+  const config = $("agent-config");
+  config.replaceChildren();
+  const add = (label, value) => {
+    config.appendChild(el("dt", "", label));
+    const dd = el("dd");
+    if (value instanceof Node) dd.appendChild(value);
+    else dd.textContent = value || "—";
+    config.appendChild(dd);
+  };
+  add("Profile id", profile.id);
+  add("Agent", profile.agent.name);
+  add("Model", profile.agent.model.model);
+  add("Scenario suite", detail.suite?.title || "Not bound");
+  add("Tools", String(profile.agent.tools?.length ?? profile.agent.builtinTools?.length ?? 0));
+  add("Knowledge bases", (profile.agent.knowledgeBases || []).map((kb) => kb.name).join(", ") || "None");
+  const instructions = document.createElement("details");
+  instructions.appendChild(el("summary", "", "Instructions"));
+  instructions.appendChild(el("pre", "code", profile.agent.instructions));
+  add("Instructions", instructions);
+  const metadata = document.createElement("details");
+  metadata.appendChild(el("summary", "", "Metadata"));
+  metadata.appendChild(el("pre", "code", JSON.stringify(profile.agent.metadata || {}, null, 2)));
+  add("Metadata", metadata);
+  $("agent-path").textContent = profile.path || "";
+
+  const deploySelect = $("deploy-connection");
+  deploySelect.replaceChildren();
+  for (const connection of state.connections) option(deploySelect, connection.id, connection.label);
+  if (state.connections.length === 0) option(deploySelect, "", "No server connected");
+  deploySelect.value = detail.settings?.connectionId || state.connections[0]?.id || "";
+  $("agent-deploy").disabled = state.connections.length === 0;
+}
+
+async function openRunForProfile(id) {
+  if (!state.profile || state.profile.profile.id !== id) {
+    state.profile = await api(`/api/profiles/${encodeURIComponent(id)}`);
+  }
+  if (!state.profile.suite) {
+    navigate(`/agents/${encodeURIComponent(id)}/settings`);
+    toast("Choose a scenario suite before running this profile.");
+    return;
+  }
+  openRunDialog();
+}
+
+function openRunDialog() {
+  const detail = state.profile;
+  if (!detail) return;
+  if (!detail.suite) {
+    toast("Choose a scenario suite in Settings first.");
+    return;
+  }
+  $("run-profile-name").textContent = detail.profile.title;
+  $("run-suite-label").textContent = `${detail.suite.title || detail.suite.id} · ${detail.scenarios.length} scenario${detail.scenarios.length === 1 ? "" : "s"}`;
+
+  const picker = $("run-scenarios");
+  picker.replaceChildren();
+  if (detail.scenarios.length === 0) {
+    picker.appendChild(el("p", "empty", "This suite has no scenarios."));
+  } else {
+    const toolbar = el("div", "scenario-toolbar");
+    toolbar.appendChild(el("span", "meta", "Scenarios"));
+    const all = el("button", "button secondary", "All");
+    all.type = "button";
+    all.addEventListener("click", () => {
+      for (const input of picker.querySelectorAll("input[type=checkbox]")) input.checked = true;
+    });
+    const none = el("button", "button secondary", "None");
+    none.type = "button";
+    none.addEventListener("click", () => {
+      for (const input of picker.querySelectorAll("input[type=checkbox]")) input.checked = false;
+    });
+    toolbar.appendChild(all);
+    toolbar.appendChild(none);
+    picker.appendChild(toolbar);
+    for (const scenario of detail.scenarios) {
+      const label = el("label", "scenario-option");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = scenario.id;
+      input.checked = true;
+      label.appendChild(input);
+      const text = el("span");
+      text.appendChild(el("strong", "", scenario.title));
+      text.appendChild(el("small", "", scenario.id));
+      label.appendChild(text);
+      picker.appendChild(label);
+    }
+  }
+
+  const connectionSelect = $("run-connection");
+  connectionSelect.replaceChildren();
+  for (const connection of state.connections) option(connectionSelect, connection.id, connection.label);
+  if (state.connections.length === 0) option(connectionSelect, "", "No server connected");
+  connectionSelect.value = detail.settings?.connectionId || state.connections[0]?.id || "";
+  $("run-trials").value = String(detail.settings?.trials || 1);
+  $("run-concurrency").value = String(detail.settings?.concurrency || 4);
+
+  const canRun = state.connections.length > 0 && detail.scenarios.length > 0;
+  $("run-start").disabled = !canRun;
+  $("run-start").textContent = "Start run";
+  $("run-open-environment").hidden = state.connections.length > 0;
+  $("run-connection-hint").textContent = state.connections.length > 0
+    ? "The profile will be deployed or updated on this server before the run."
+    : "Connect an agent server before running a profile.";
+  openDialog("run-dialog");
+}
+
+async function startProfileRun(event) {
+  event.preventDefault();
+  const detail = state.profile;
+  if (!detail) return;
+  const connectionId = $("run-connection").value;
+  if (!connectionId) {
+    toast("Connect an agent server first.");
+    return;
+  }
+  const selected = [...document.querySelectorAll("#run-scenarios input[type=checkbox]:checked")].map((input) => input.value);
+  if (selected.length === 0) {
+    toast("Select at least one scenario.");
+    return;
+  }
+  const all = selected.length === detail.scenarios.length;
+  const button = $("run-start");
+  button.disabled = true;
+  button.textContent = "Deploying and starting…";
+  try {
+    const run = await api(`/api/profiles/${encodeURIComponent(detail.profile.id)}/run`, {
+      method: "POST",
+      body: {
+        connectionId,
+        taskIds: all ? [] : selected,
+        trials: Number($("run-trials").value) || 1,
+        concurrency: Number($("run-concurrency").value) || 4,
+      },
+    });
+    state.activeRun = {
+      id: run.id,
+      status: "running",
+      log: "Deploying profile and starting…",
+      profileId: detail.profile.id,
+      profileTitle: detail.profile.title,
+    };
+    closeDialog("run-dialog");
+    if (state.activeRunTimer) clearInterval(state.activeRunTimer);
+    state.activeRunTimer = setInterval(() => void pollActiveRun(), 700);
+    renderActiveRun();
+    void pollActiveRun();
+  } catch (error) {
+    toast(error.message);
+    button.disabled = false;
+    button.textContent = "Start run";
+  }
+}
+
+function renderActiveRun() {
+  const card = $("active-run");
+  if (!state.activeRun) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const title = state.activeRun.profileTitle
+    ? `${state.activeRun.profileTitle} · ${state.activeRun.id.slice(0, 8)}`
+    : `Run ${state.activeRun.id.slice(0, 8)}`;
+  $("active-run-title").textContent = title;
+  $("active-run-status").className = `pill ${state.activeRun.status}`;
+  $("active-run-status").textContent = state.activeRun.status;
+  $("active-run-log").textContent = state.activeRun.log || "Starting…";
+  $("active-run-log").scrollTop = $("active-run-log").scrollHeight;
+  $("active-run-stop").disabled = state.activeRun.status !== "running";
+}
+
+async function pollActiveRun() {
+  if (!state.activeRun) return;
+  try {
+    const run = await api(`/api/runs/${state.activeRun.id}`);
+    state.activeRun = {
+      ...state.activeRun,
+      status: run.status,
+      log: run.log || "",
+      summary: run.summary,
+      bundle: run.bundle,
+      profileId: run.profileId || state.activeRun.profileId,
+    };
+    renderActiveRun();
+    if (run.summary) {
+      clearInterval(state.activeRunTimer);
+      state.activeRunTimer = null;
+      const bundle = run.bundle;
+      const profileId = state.activeRun.profileId;
+      await loadBase();
+      state.activeRun = null;
+      renderActiveRun();
+      toast(`Run ${run.status}.`);
+      if (profileId && bundle) navigate(`/agents/${encodeURIComponent(profileId)}/runs/${encodeURIComponent(bundle)}`);
+      else if (bundle) navigate(`/runs/${encodeURIComponent(bundle)}`);
+    } else if (run.status === "failed" || run.status === "cancelled") {
+      clearInterval(state.activeRunTimer);
+      state.activeRunTimer = null;
+    }
+  } catch (error) {
+    state.activeRun.log += `\n${error.message}`;
+    renderActiveRun();
+  }
+}
+
+async function stopActiveRun() {
+  if (!state.activeRun) return;
+  try {
+    await api(`/api/runs/${state.activeRun.id}/stop`, { method: "POST" });
+    toast("Stopping run…");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function updateReleaseCompare() {
+  if (state.selectedReleases.size < 2 || !state.profile) return;
+  const params = new URLSearchParams();
+  for (const bundle of state.selectedReleases) params.append("bundles", bundle);
+  navigate(`/agents/${encodeURIComponent(state.profile.profile.id)}/compare?${params}`);
+}
+
+async function renderCompare(profileId, query) {
+  const bundles = query.getAll("bundles");
+  const back = profileId ? `#/agents/${encodeURIComponent(profileId)}/releases` : "#/agents";
+  $("compare-back").href = back;
+  $("compare-back-button").href = back;
+  const host = $("compare-body");
+  host.replaceChildren();
+  host.classList.remove("empty");
+  if (bundles.length < 2) {
+    host.className = "empty";
+    host.textContent = "Select at least two releases from a profile.";
+    $("compare-sub").textContent = "Select two or more releases.";
+    return;
+  }
+  try {
+    const payload = await api("/api/compare", { method: "POST", body: { bundles } });
+    const comparison = payload.data;
+    $("compare-sub").textContent = `${comparison.runs.length} releases compared`;
+    const table = el("table", "data-table");
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["Task", ...bundles.map((bundle) => shortBundle(bundle))]) headRow.appendChild(el("th", "", label));
+    head.appendChild(headRow);
+    table.appendChild(head);
+    const body = document.createElement("tbody");
+    for (const task of comparison.tasks) {
+      const row = document.createElement("tr");
+      row.appendChild(el("td", "", task.title));
+      for (const result of task.results) {
+        const cell = el("td", "", `${result.passed}/${result.attempts}${result.hardGateViolations ? " ⚠" : ""}`);
+        if (result.hardGateViolations) cell.style.color = "var(--bad)";
+        row.appendChild(cell);
+      }
+      body.appendChild(row);
+    }
+    table.appendChild(body);
+    host.appendChild(table);
+  } catch (error) {
+    host.className = "empty";
+    host.textContent = error.message;
+  }
+}
+
+async function deleteBundle(bundle, profileId) {
+  if (!window.confirm(`Delete run bundle ${bundle}?`)) return;
+  try {
+    await api(`/api/results/${encodeURIComponent(bundle)}`, { method: "DELETE" });
+    state.selectedReleases.delete(bundle);
+    toast("Release deleted.");
+    await loadBase();
+    navigate(profileId ? `/agents/${encodeURIComponent(profileId)}` : "/agents");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function setRunTab(tab) {
+  state.runTab = tab;
+  for (const button of document.querySelectorAll("[data-run-tab]")) button.classList.toggle("active", button.dataset.runTab === tab);
+  for (const panel of document.querySelectorAll("[data-run-panel]")) panel.hidden = panel.dataset.runPanel !== tab;
+}
+
+function renderRunSummary() {
+  const detail = state.detail;
+  const summary = detail.summary;
+  const cards = $("summary-cards");
+  cards.replaceChildren();
+  for (const [label, value] of [
+    ["pass@1", percent(summary.passAt1)],
+    ["Time p50", `${summary.latencyP50Ms}ms`],
+    ["Model calls", String(summary.modelCalls ?? 0)],
+    ["Tool calls", String(summary.toolCalls ?? 0)],
+    ["Tokens", String(summary.totalTokens ?? 0)],
+    ["Cost", money(summary.costUsd)],
+  ]) {
+    const card = el("div", "metric-card");
+    card.append(el("span", "", label), el("strong", "", value));
+    cards.appendChild(card);
+  }
+  const body = $("task-summary");
+  body.replaceChildren();
+  for (const task of summary.tasks || []) {
+    const row = document.createElement("tr");
+    for (const value of [
+      task.title,
+      `${task.passed}/${task.attempts}`,
+      percent(task.passAtK),
+      percent(task.passPowerK),
+      String(task.hardGateViolations),
+      `${task.latencyP50Ms}ms`,
+      String(task.toolCalls ?? 0),
+      String(task.modelCalls ?? 0),
+      money(task.costUsd),
+    ]) row.appendChild(el("td", "", value));
     body.appendChild(row);
   }
 }
@@ -1026,9 +1034,7 @@ function renderTrialDetail(trial) {
   }
   host.appendChild(chips);
 
-  if (execution.error) {
-    host.appendChild(el("p", "trial-error", execution.error));
-  }
+  if (execution.error) host.appendChild(el("p", "trial-error", execution.error));
 
   const trajectory = execution.trajectory?.length
     ? execution.trajectory
@@ -1049,12 +1055,8 @@ function renderTrialDetail(trial) {
     if (step.status) head.appendChild(el("span", "trajectory-status", step.status));
     row.appendChild(head);
     if (step.content) row.appendChild(el("div", "trajectory-content", step.content));
-    if (step.arguments && Object.keys(step.arguments).length) {
-      row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.arguments, null, 2)));
-    }
-    if (step.result !== undefined) {
-      row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.result, null, 2)));
-    }
+    if (step.arguments && Object.keys(step.arguments).length) row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.arguments, null, 2)));
+    if (step.result !== undefined) row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.result, null, 2)));
     steps.appendChild(row);
   }
   host.appendChild(steps);
@@ -1090,71 +1092,41 @@ function renderTrialDetail(trial) {
   }
 }
 
-function renderRunSummary() {
-  const detail = state.detail;
-  const summary = detail.summary;
-  const cards = $("summary-cards");
-  cards.replaceChildren();
-  const metrics = [
-    ["pass@1", percent(summary.passAt1)],
-    ["Time p50", `${summary.latencyP50Ms}ms`],
-    ["Model calls", String(summary.modelCalls ?? 0)],
-    ["Tool calls", String(summary.toolCalls ?? 0)],
-    ["Tokens", String(summary.totalTokens ?? 0)],
-    ["Cost", money(summary.costUsd)],
-  ];
-  for (const [label, value] of metrics) {
-    const card = el("div", "metric-card");
-    card.append(el("span", "", label), el("strong", "", value));
-    cards.appendChild(card);
-  }
-  const body = $("task-summary");
-  body.replaceChildren();
-  for (const task of summary.tasks) {
-    const row = document.createElement("tr");
-    for (const value of [
-      task.title,
-      `${task.passed}/${task.attempts}`,
-      percent(task.passAtK),
-      percent(task.passPowerK),
-      String(task.hardGateViolations),
-      `${task.latencyP50Ms}ms`,
-      String(task.toolCalls ?? 0),
-      String(task.modelCalls ?? 0),
-      money(task.costUsd),
-    ]) row.appendChild(el("td", "", value));
-    body.appendChild(row);
-  }
-}
-
-function setRunTab(tab) {
-  state.runTab = tab;
-  for (const button of document.querySelectorAll("[data-run-tab]")) button.classList.toggle("active", button.dataset.runTab === tab);
-  for (const panel of document.querySelectorAll("[data-run-panel]")) panel.hidden = panel.dataset.runPanel !== tab;
-}
-
-async function openRunDetail(bundle) {
+async function openRunDetail(bundle, explicitProfileId) {
   state.detailBundle = bundle;
   state.runTab = "summary";
   $("run-breadcrumb").textContent = bundle;
   $("run-title").textContent = "Loading…";
+  $("run-sub").textContent = "";
   try {
     const detail = await api(`/api/results/${encodeURIComponent(bundle)}`);
     state.detail = detail;
     state.trials = detail.trials || [];
     state.activeTrial = null;
     state.trialFilter = "all";
-    $("run-kicker").textContent = `Run · ${detail.summary.status}`;
+    const profileId = explicitProfileId
+      || detail.profileId
+      || state.results.find((result) => result.bundle === bundle)?.profileId
+      || state.profiles.find((profile) => (profile.trend || []).some((point) => point.bundle === bundle))?.id;
+    const profile = state.profiles.find((item) => item.id === profileId);
+    $("run-back").href = profileId ? `#/agents/${encodeURIComponent(profileId)}` : "#/agents";
+    $("run-back").textContent = profile?.title || "Agents";
+    $("run-breadcrumb").textContent = shortBundle(bundle);
+    $("run-kicker").textContent = `Release · ${detail.summary.status}`;
     $("run-title").textContent = detail.manifest.suite.title || detail.summary.suiteId;
     $("run-sub").textContent = `${detail.summary.targetId} · ${detail.summary.runId} · ${formatTime(detail.summary.completedAt)}`;
-    $("run-rerun").disabled = !canRerun(detail.manifest.source, detail.manifest.runtime);
-    $("run-rerun").onclick = () => rerunBundle({ source: detail.manifest.source, runtime: detail.manifest.runtime });
-    $("run-compare").onclick = () => {
-      state.selected = new Set([bundle]);
-      navigate("/runs");
-      toast("Select another run and choose Compare.");
+
+    $("run-rerun").disabled = !profileId;
+    $("run-rerun").title = profileId ? "Open the profile to run a new release" : "This run is not linked to a profile";
+    $("run-rerun").onclick = () => {
+      if (profileId) navigate(`/agents/${encodeURIComponent(profileId)}?run=1`);
     };
-    $("run-delete").onclick = () => void deleteBundle(bundle);
+    $("run-compare").disabled = !profileId;
+    $("run-compare").onclick = () => {
+      if (profileId) navigate(`/agents/${encodeURIComponent(profileId)}/releases?select=${encodeURIComponent(bundle)}`);
+    };
+    $("run-delete").onclick = () => void deleteBundle(bundle, profileId);
+
     renderRunSummary();
     renderTrialList();
     $("trial-detail").replaceChildren(el("p", "empty", "Select a trial."));
@@ -1197,45 +1169,37 @@ async function openRunDetail(bundle) {
 
 async function route() {
   const { segments, query } = parseRoute();
-  const root = segments[0] || "runs";
+  const root = segments[0] || "agents";
+  if (root === "agents" && !segments[1]) {
+    await loadBase();
+    renderProfiles();
+    showView("agents");
+    return;
+  }
+  if (root === "agents" && segments[1] && segments[2] === "runs" && segments[3]) {
+    await loadBase();
+    showView("run");
+    await openRunDetail(decodeURIComponent(segments[3]), decodeURIComponent(segments[1]));
+    return;
+  }
+  if (root === "agents" && segments[1] && segments[2] === "compare") {
+    await loadBase();
+    showView("compare");
+    await renderCompare(decodeURIComponent(segments[1]), query);
+    return;
+  }
+  if (root === "agents" && segments[1]) {
+    await openAgent(decodeURIComponent(segments[1]), segments[2] || "scenarios", query);
+    return;
+  }
   if (root === "runs" && segments[1]) {
+    await loadBase();
     showView("run");
     await openRunDetail(decodeURIComponent(segments[1]));
     return;
   }
-  if (root === "runs") {
-    showView("runs");
-    await loadResults();
-    return;
-  }
-  if (root === "launch") {
-    showView("launch");
-    await loadStatic();
-    renderLaunch();
-    return;
-  }
-  if (root === "agents") {
-    showView("agents");
-    await loadStatic();
-    renderAgents();
-    return;
-  }
-  if (root === "tasks") {
-    showView("tasks");
-    await loadStatic();
-    renderTasks();
-    return;
-  }
-  if (root === "targets") {
-    showView("targets");
-    await loadStatic();
-    renderTargets();
-    return;
-  }
-  if (root === "compare") {
-    showView("compare");
-    await loadStatic();
-    await renderCompare();
+  if (["runs", "launch", "tasks", "targets", "compare"].includes(root)) {
+    navigate("/agents");
     return;
   }
   showView("not-found");
@@ -1244,18 +1208,112 @@ async function route() {
 function bind() {
   applyTheme(savedTheme() === "dark" ? "dark" : "light");
   $("theme-toggle").addEventListener("click", toggleTheme);
-  $("refresh-runs").addEventListener("click", () => void loadResults());
-  $("compare-selected").addEventListener("click", compareSelected);
-  $("clear-selection").addEventListener("click", () => {
-    state.selected.clear();
-    renderRuns();
+  $("environment-open").addEventListener("click", () => void openEnvironment());
+  $("agent-environment").addEventListener("click", () => void openEnvironment());
+  $("profiles-empty-environment").addEventListener("click", () => void openEnvironment());
+  $("profiles-refresh").addEventListener("click", async () => {
+    try {
+      await loadBase();
+      renderProfiles();
+      toast("Profiles refreshed.");
+    } catch (error) {
+      toast(error.message);
+    }
   });
+  $("agent-run").addEventListener("click", () => openRunDialog());
+  $("agent-releases-run").addEventListener("click", () => openRunDialog());
   $("active-run-stop").addEventListener("click", stopActiveRun);
-  $("launch-form").addEventListener("submit", submitLaunch);
-  $("launch-validate").addEventListener("click", validateCurrentSuite);
-  $("launch-target").addEventListener("change", () => {
-    updateTargetHint();
-    updateTaskSelection();
+  $("release-compare").addEventListener("click", updateReleaseCompare);
+  for (const button of document.querySelectorAll("[data-agent-tab]")) {
+    button.addEventListener("click", () => setAgentTab(button.dataset.agentTab));
+  }
+  for (const button of document.querySelectorAll("[data-agent-tab-link]")) {
+    button.addEventListener("click", () => setAgentTab(button.dataset.agentTabLink));
+  }
+  for (const button of document.querySelectorAll("[data-close-dialog]")) {
+    button.addEventListener("click", () => closeDialog(button.dataset.closeDialog));
+  }
+  for (const sheet of document.querySelectorAll("dialog.sheet")) {
+    sheet.addEventListener("click", (event) => {
+      if (event.target === sheet) sheet.close();
+    });
+  }
+  $("run-open-environment").addEventListener("click", () => {
+    closeDialog("run-dialog");
+    void openEnvironment();
+  });
+  $("run-form").addEventListener("submit", startProfileRun);
+  $("agent-settings-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.profile) return;
+    const status = $("settings-status");
+    status.classList.remove("warn");
+    status.textContent = "Saving…";
+    try {
+      await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}/settings`, {
+        method: "PUT",
+        body: {
+          suitePath: $("setting-suite").value,
+          connectionId: $("setting-connection").value,
+          trials: Number($("setting-trials").value) || 1,
+          concurrency: Number($("setting-concurrency").value) || 4,
+        },
+      });
+      await loadBase();
+      state.profile = await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}`);
+      renderAgent();
+      $("settings-status").textContent = "Saved.";
+      toast("Profile defaults saved.");
+    } catch (error) {
+      status.classList.add("warn");
+      status.textContent = error.message;
+    }
+  });
+  $("agent-deploy").addEventListener("click", async () => {
+    if (!state.profile) return;
+    const connectionId = $("deploy-connection").value;
+    if (!connectionId) {
+      toast("Connect an agent server first.");
+      return;
+    }
+    const button = $("agent-deploy");
+    const status = $("deploy-status");
+    button.disabled = true;
+    status.classList.remove("warn");
+    status.textContent = "Deploying…";
+    try {
+      const result = await api("/api/profiles/apply", {
+        method: "POST",
+        body: { profile: state.profile.profile.path, connectionId },
+      });
+      status.textContent = `Applied · v${result.version}`;
+      toast(`Deployed ${result.profileId} · v${result.version}.`);
+      await loadBase();
+      state.profile = await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}`);
+      renderAgent();
+    } catch (error) {
+      status.classList.add("warn");
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("agent-validate").addEventListener("click", async () => {
+    if (!state.profile?.suite) return;
+    const output = $("agent-validate-output");
+    output.hidden = false;
+    output.textContent = "Validating…";
+    try {
+      const result = await api("/api/validate", {
+        method: "POST",
+        body: { suite: state.profile.suite.path },
+      });
+      output.textContent = result.output || `exit ${result.code}`;
+      toast(result.code === 0 ? "Suite is valid." : "Suite validation failed.");
+    } catch (error) {
+      output.textContent = error.message;
+      toast(error.message);
+    }
   });
   $("connection-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1273,7 +1331,9 @@ function bind() {
         },
       });
       $("connection-key").value = "";
-      await loadStatic();
+      await loadBase();
+      renderEnvironment();
+      await refreshCurrentAgent();
       status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
       toast(`Connected to ${result.connection.label}.`);
     } catch (error) {
@@ -1294,7 +1354,9 @@ function bind() {
           label: $("connection-label").value.trim(),
         },
       });
-      await loadStatic();
+      await loadBase();
+      renderEnvironment();
+      await refreshCurrentAgent();
       status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
       toast(`Connected to ${result.connection.label}.`);
     } catch (error) {
@@ -1329,7 +1391,9 @@ function bind() {
           if (result.status === "ready") {
             clearInterval(timer);
             status.textContent = "Connected.";
-            await loadStatic();
+            await loadBase();
+            renderEnvironment();
+            await refreshCurrentAgent();
             toast(`Connected to ${result.connection.label}.`);
           } else if (result.status === "error") {
             clearInterval(timer);
@@ -1347,10 +1411,11 @@ function bind() {
       status.classList.add("warn");
     }
   });
-  $("agents-refresh").addEventListener("click", async () => {
+  $("connections-refresh").addEventListener("click", async () => {
     try {
-      await loadStatic();
-      toast("Agents refreshed.");
+      await loadBase();
+      renderEnvironment();
+      toast("Connections refreshed.");
     } catch (error) {
       toast(error.message);
     }
@@ -1365,7 +1430,9 @@ function bind() {
         body: { profile: $("runtime-profile").value },
       });
       toast(`Runtime ${result.runtime.id} ready.`);
-      await loadStatic();
+      await loadBase();
+      renderEnvironment();
+      await refreshCurrentAgent();
     } catch (error) {
       toast(error.message);
     } finally {
@@ -1375,46 +1442,12 @@ function bind() {
   });
   $("runtime-refresh").addEventListener("click", async () => {
     try {
-      await loadStatic();
+      await loadBase();
+      renderEnvironment();
       toast("Runtimes refreshed.");
     } catch (error) {
       toast(error.message);
     }
-  });
-  $("profiles-refresh").addEventListener("click", async () => {
-    try {
-      await loadStatic();
-      toast("Agent profiles refreshed.");
-    } catch (error) {
-      toast(error.message);
-    }
-  });
-  for (const tab of document.querySelectorAll(".source-tab")) {
-    tab.addEventListener("click", () => setLaunchMode(tab.dataset.source));
-  }
-  for (const tab of document.querySelectorAll("[data-task-editor]")) {
-    tab.addEventListener("click", () => setTaskEditorTab(tab.dataset.taskEditor));
-  }
-  $("task-json").addEventListener("input", () => { state.taskJsonDirty = true; });
-  $("task-json-sync").addEventListener("click", () => syncTaskJsonFromForm());
-  $("task-search").addEventListener("input", (event) => {
-    state.taskSearch = event.target.value;
-    renderTaskPicker();
-  });
-  $("task-select-all").addEventListener("click", () => {
-    for (const task of filteredTasks()) {
-      state.selectedTasks.set(taskKey(task), { suitePath: task.suitePath, taskId: task.id });
-    }
-    renderTaskPicker();
-  });
-  $("task-clear").addEventListener("click", () => {
-    state.selectedTasks.clear();
-    renderTaskPicker();
-  });
-  $("task-import").addEventListener("click", () => $("task-file-input").click());
-  $("task-file-input").addEventListener("change", (event) => void importTaskFiles(event.target.files ?? []));
-  $("task-title").addEventListener("input", () => {
-    if (!$("task-id").value.trim()) $("task-id").placeholder = slugify($("task-title").value) || "task-id";
   });
   window.addEventListener("hashchange", () => { void route(); });
 }

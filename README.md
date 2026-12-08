@@ -220,23 +220,27 @@ checksums.sha256
 
 ## Local UI
 
-`pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320` with top-level navigation:
+`pnpm ui` starts a zero-bundler cockpit on `127.0.0.1:4320`. The cockpit is profile-first:
 
-- **Runs** — every bundle, with explicit Open, Re-run, Delete, Compare, and Clear actions
-- **Launch** — select one or many task files from a table, choose an agent, run a suite, or write a new task manually
-- **Agents** — connect an agent server, inspect agents, apply profiles, and manage a local runtime
-- **Tasks** — suites and single tasks, with Run and Validate actions
-- **Targets** — advanced target configs for CI and automation
-- **Run detail** — Summary, Trials, Config, and Artifacts tabs
-- **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files
+- **Agents** — the home page: every agent profile, its bound scenario suite, latest score, trend, and release count. Open a profile or run it directly.
+- **Profile** — latest score, delta, score trend, and three tabs:
+  - **Scenarios** — the scenarios in the profile's suite, their graders, last result, and per-scenario trend. Validate the suite from here.
+  - **Releases** — every linked run bundle, its score, delta versus the previous release, hard-gate count, and Compare/Open actions.
+  - **Settings** — bind a scenario suite, choose a default connection, set trials/concurrency, inspect the profile configuration, and deploy it.
+- **Environment** — a sheet for agent-server connections, API-key/local/OAuth setup, and the optional managed runtime. New profiles still need a model-provider key on the server.
+- **Run** — select all or some scenarios, choose a connection, and start a release. The profile is applied or updated automatically before the run.
+- **Run detail** — Summary, Trials, Config, and Artifacts tabs.
+- **Trial detail** — time, model calls, tool calls, tokens, cost, trajectory, graders, and environment output files.
+
+Run bundles that are not linked to a profile remain available under **Other runs** on the Agents page.
 
 The topbar theme toggle switches between the white light theme and a dark theme; the choice is stored in `localStorage`.
 
-Single manual tasks are written to `suites/tasks/<id>.yaml` and remain available for later runs. Task selections run as one bundle and can contain one task or many.
+The CLI still owns task/suite authoring and advanced targets:
 
-Tasks are presented as files in a Harbor-style table with source, turn count, environment, and grader columns. The nine pre-made templates live in `suites/templates/templates.yaml`: direct answer, JSON contract, multi-turn continuity, tool discipline, ground-truth state, file output, approval safety, mock MCP CRUD, and budget limits. Imported `.yaml`, `.yml`, and `.json` task or suite files are written to `suites/imported/` and appear in the same table. Selecting rows and running them does not copy the task.
-
-The **Manual task** editor is the fallback. It has two modes. **Form** covers the common definition: id, title, description, tags, multi-turn prompts, environment kind and seed, expected text, grader JSON, scoring mode and threshold, transcript limits, polarity, and a reference solution. **JSON** exposes the complete TaskSpec, including per-turn cancel actions and approval directives, every grader variant, and full reference-solution fields. Submitted tasks are validated against the built suite schema before they are written.
+- `suites/templates/templates.yaml` contains the nine pre-made templates: direct answer, JSON contract, multi-turn continuity, tool discipline, ground-truth state, file output, approval safety, mock MCP CRUD, and budget limits.
+- `suites/tasks/` holds manually authored tasks and `suites/imported/` holds imported task or suite files.
+- Target configs under `targets/` remain available to `evals run --target` and CI; they are intentionally not part of the everyday UI.
 
 ## Development
 

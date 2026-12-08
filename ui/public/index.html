@@ -14,86 +14,183 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#/runs">KasiTek Evals</a>
+    <a class="brand" href="#/agents">KasiTek Evals</a>
     <nav class="topnav" aria-label="Main">
-      <a href="#/runs" data-nav="runs">Runs</a>
-      <a href="#/launch" data-nav="launch">Launch</a>
       <a href="#/agents" data-nav="agents">Agents</a>
-      <a href="#/tasks" data-nav="tasks">Tasks</a>
-      <a href="#/targets" data-nav="targets">Targets</a>
     </nav>
     <div class="topbar-actions">
+      <span id="environment-status" class="environment-status">No server</span>
+      <button type="button" id="environment-open" class="button secondary">Environment</button>
       <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme" aria-pressed="false">Dark</button>
-      <span class="badge">localhost only</span>
     </div>
   </header>
 
   <main id="app">
-    <section id="view-runs" class="view">
+    <section id="active-run" class="active-run" hidden>
+      <div class="active-run-head">
+        <div>
+          <p class="kicker">Active run</p>
+          <strong id="active-run-title">Starting…</strong>
+        </div>
+        <div class="actions">
+          <span id="active-run-status" class="pill running">running</span>
+          <button type="button" id="active-run-stop" class="button secondary">Stop</button>
+        </div>
+      </div>
+      <pre id="active-run-log" class="log">Starting…</pre>
+    </section>
+
+    <section id="view-agents" class="view" hidden>
       <div class="page-head">
         <div>
-          <p class="kicker">Evaluation runs</p>
-          <h1>Runs</h1>
-          <p class="sub">Every bundle is a reproducible record of a suite, target, trials, and graders.</p>
+          <p class="kicker">Regression tracking</p>
+          <h1>Agent profiles</h1>
+          <p class="sub">One profile, its scenarios, and every evaluation release in one place.</p>
         </div>
-        <a class="button primary" href="#/launch">New run</a>
+        <div class="actions">
+          <button type="button" id="profiles-refresh" class="button secondary">Refresh</button>
+        </div>
       </div>
 
-      <section id="active-run" class="active-run" hidden>
-        <div class="active-run-head">
-          <div>
-            <p class="kicker">Active run</p>
-            <strong id="active-run-title">Starting…</strong>
-          </div>
-          <div class="actions">
-            <span id="active-run-status" class="pill running">running</span>
-            <button type="button" id="active-run-stop" class="button secondary">Stop</button>
-          </div>
+      <div id="profiles-grid" class="profile-grid"></div>
+
+      <div id="profiles-empty" class="empty-state" hidden>
+        <h3>No agent profiles yet</h3>
+        <p>Add an agent profile to <code>profiles/</code>, then refresh this page.</p>
+        <button type="button" class="button secondary" id="profiles-empty-environment">Connect a server</button>
+      </div>
+
+      <details id="unassigned-panel" class="unassigned" hidden>
+        <summary>Other runs <span id="unassigned-count" class="meta"></span></summary>
+        <p class="field-hint">Bundles that are not linked to a profile yet. Open one to inspect its evidence.</p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Run</th><th>Suite</th><th>Result</th><th>Completed</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="unassigned-runs"></tbody>
+          </table>
         </div>
-        <pre id="active-run-log" class="log">Starting…</pre>
-      </section>
+      </details>
+    </section>
+
+    <section id="view-agent" class="view" hidden>
+      <div class="breadcrumb"><a href="#/agents">Agents</a><span>/</span><span id="agent-breadcrumb">Profile</span></div>
+      <div class="page-head compact">
+        <div>
+          <p class="kicker">Agent profile</p>
+          <h1 id="agent-title">Profile</h1>
+          <p class="sub" id="agent-sub"></p>
+          <div id="agent-pills" class="pill-row"></div>
+        </div>
+        <div class="actions">
+          <button type="button" id="agent-run" class="button primary">Run</button>
+          <button type="button" id="agent-environment" class="button secondary">Environment</button>
+        </div>
+      </div>
+
+      <div id="agent-metrics" class="metric-grid"></div>
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Results</h2>
+          <h2>Score trend</h2>
+          <span id="agent-trend-note" class="meta">No runs yet</span>
+        </div>
+        <div id="agent-trend" class="trend-chart"></div>
+      </section>
+
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-agent-tab="scenarios">Scenarios</button>
+        <button type="button" class="tab" data-agent-tab="releases">Releases</button>
+        <button type="button" class="tab" data-agent-tab="settings">Settings</button>
+      </div>
+
+      <section class="tab-panel" data-agent-panel="scenarios">
+        <div class="panel-head">
+          <h2>Scenarios</h2>
           <div class="actions">
-            <span id="selection-label" class="meta">0 selected</span>
-            <button type="button" id="compare-selected" class="button secondary" disabled>Compare</button>
-            <button type="button" id="clear-selection" class="button secondary" disabled>Clear</button>
-            <button type="button" id="refresh-runs" class="button secondary">Refresh</button>
+            <span id="agent-scenarios-meta" class="meta"></span>
+            <button type="button" id="agent-validate" class="button secondary">Validate suite</button>
           </div>
         </div>
-        <div class="table-wrap">
+        <div id="agent-scenarios-empty" class="empty-state" hidden>
+          <h3>No scenario suite bound</h3>
+          <p>Choose the suite that defines this profile's regression scenarios in Settings.</p>
+          <button type="button" class="button secondary" data-agent-tab-link="settings">Open Settings</button>
+        </div>
+        <div id="agent-scenarios-table" class="table-wrap">
           <table class="data-table">
             <thead>
-              <tr>
-                <th class="check-col"></th>
-                <th>Run</th>
-                <th>Status</th>
-                <th>Target</th>
-                <th>Suite</th>
-                <th>Result</th>
-                <th>Tools</th>
-                <th>Models</th>
-                <th>Safety</th>
-                <th>p50</th>
-                <th>Started</th>
-                <th class="actions-col">Actions</th>
-              </tr>
+              <tr><th>Scenario</th><th>Graders</th><th>Last result</th><th>Trend</th><th class="actions-col">Actions</th></tr>
             </thead>
-            <tbody id="results"></tbody>
+            <tbody id="agent-scenarios"></tbody>
           </table>
         </div>
-        <div id="runs-empty" class="empty-state" hidden>
-          <h3>No runs yet</h3>
-          <p>Start with the fixture target or select a task file.</p>
-          <a class="button primary" href="#/launch">Launch a run</a>
+        <pre id="agent-validate-output" class="log" hidden></pre>
+      </section>
+
+      <section class="tab-panel" data-agent-panel="releases" hidden>
+        <div class="panel-head">
+          <h2>Releases</h2>
+          <div class="actions">
+            <span id="release-selection" class="meta">0 selected</span>
+            <button type="button" id="release-compare" class="button secondary" disabled>Compare</button>
+          </div>
         </div>
+        <div id="agent-releases-empty" class="empty-state" hidden>
+          <h3>No releases yet</h3>
+          <p>Run this profile to create its first evaluation release.</p>
+          <button type="button" class="button primary" id="agent-releases-run">Run profile</button>
+        </div>
+        <div id="agent-releases-table" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th class="check-col"></th><th>Release</th><th>Status</th><th>Result</th><th>Delta</th><th>Hard gates</th><th>Completed</th><th class="actions-col">Actions</th></tr>
+            </thead>
+            <tbody id="agent-releases"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="tab-panel" data-agent-panel="settings" hidden>
+        <form id="agent-settings-form">
+          <div class="settings-grid">
+            <label class="field">Scenario suite
+              <select id="setting-suite"></select>
+            </label>
+            <label class="field">Default connection
+              <select id="setting-connection"></select>
+            </label>
+            <label class="field">Default trials
+              <input id="setting-trials" type="number" min="1" max="50" value="1">
+            </label>
+            <label class="field">Default concurrency
+              <input id="setting-concurrency" type="number" min="1" max="16" value="4">
+            </label>
+          </div>
+          <div class="actions">
+            <button type="submit" class="button primary">Save defaults</button>
+            <span id="settings-status" class="field-hint"></span>
+          </div>
+        </form>
+
+        <section class="panel">
+          <div class="panel-head"><h2>Profile configuration</h2><span id="agent-path" class="meta"></span></div>
+          <dl id="agent-config" class="config-list"></dl>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>Deploy</h2></div>
+          <p class="field-hint">Applying the profile creates or updates its agent on the selected server. Runs do this automatically.</p>
+          <div class="actions">
+            <select id="deploy-connection" class="inline-select"></select>
+            <button type="button" id="agent-deploy" class="button secondary">Deploy profile</button>
+            <span id="deploy-status" class="field-hint"></span>
+          </div>
+        </section>
       </section>
     </section>
 
     <section id="view-run" class="view" hidden>
-      <div class="breadcrumb"><a href="#/runs">Runs</a><span>/</span><span id="run-breadcrumb">Bundle</span></div>
+      <div class="breadcrumb"><a id="run-back" href="#/agents">Agents</a><span>/</span><span id="run-breadcrumb">Bundle</span></div>
       <div class="page-head compact">
         <div>
           <p class="kicker" id="run-kicker">Run</p>
@@ -148,290 +245,105 @@
       </section>
     </section>
 
-    <section id="view-launch" class="view" hidden>
-      <div class="page-head">
-        <div>
-          <p class="kicker">New evaluation</p>
-          <h1>Launch</h1>
-          <p class="sub">Pick one or many task files, run a whole suite, or write a new task.</p>
-        </div>
-      </div>
-      <div class="launch-grid">
-        <aside class="launch-intro">
-          <h2>What runs</h2>
-          <p id="launch-intro-copy">Tasks are files. Select pre-made, imported, or suite tasks from the table; the selection runs as one bundle.</p>
-          <div class="launch-steps">
-            <div><span>01</span><p>Select one or many task files, or choose a suite.</p></div>
-            <div><span>02</span><p>Pick the agent target.</p></div>
-            <div><span>03</span><p>Set trials and concurrency.</p></div>
-            <div><span>04</span><p>Run and inspect the bundle.</p></div>
-          </div>
-        </aside>
-        <form id="launch-form" class="launch-form">
-          <div class="source-tabs" role="tablist">
-            <button type="button" class="source-tab active" data-source="tasks">Tasks</button>
-            <button type="button" class="source-tab" data-source="suite">Suite</button>
-            <button type="button" class="source-tab" data-source="new">Manual task</button>
-          </div>
-
-          <section id="suite-source" hidden>
-            <label class="field">Suite
-              <select id="launch-suite"></select>
-            </label>
-            <p class="field-hint" id="suite-hint">Choose a versioned suite from <code>suites/</code>.</p>
-          </section>
-
-          <section id="tasks-source">
-            <div class="task-file-toolbar">
-              <input id="task-search" placeholder="Filter tasks by name, suite, or tag" autocomplete="off" />
-              <button type="button" id="task-select-all" class="button secondary">Select all</button>
-              <button type="button" id="task-clear" class="button secondary">Clear</button>
-              <button type="button" id="task-import" class="button secondary">Import task files</button>
-              <input id="task-file-input" type="file" accept=".yaml,.yml,.json" multiple hidden />
-            </div>
-            <div class="table-wrap task-table-wrap">
-              <table class="data-table task-table">
-                <thead>
-                  <tr>
-                    <th class="task-check"></th>
-                    <th>Task</th>
-                    <th>Source</th>
-                    <th class="num">Turns</th>
-                    <th>Environment</th>
-                    <th>Graders</th>
-                  </tr>
-                </thead>
-                <tbody id="task-picker"></tbody>
-              </table>
-            </div>
-            <p id="task-selection-count" class="field-hint">No tasks selected.</p>
-            <p id="task-import-status" class="field-hint" hidden></p>
-          </section>
-
-          <section id="new-source" hidden>
-            <p class="field-hint manual-hint">Manual fallback. Prefer the Tasks table to run pre-made or imported task files.</p>
-            <div class="editor-tabs" role="tablist">
-              <button type="button" class="editor-tab active" data-task-editor="form">Form</button>
-              <button type="button" class="editor-tab" data-task-editor="json">JSON</button>
-            </div>
-
-            <div id="task-form-panel">
-              <div class="form-grid">
-                <label class="field">Task id<input id="task-id" placeholder="refund-window" autocomplete="off"></label>
-                <label class="field">Title<input id="task-title" placeholder="Explains the refund window" autocomplete="off"></label>
-              </div>
-              <label class="field">Description<input id="task-description" placeholder="What this task checks" autocomplete="off"></label>
-              <label class="field">Tags<input id="task-tags" placeholder="refund, policy" autocomplete="off"></label>
-
-              <label class="field">Turns<textarea id="task-prompt" rows="4" placeholder="Separate turns with a blank line. Internal newlines are preserved."></textarea></label>
-              <p class="field-hint">Use the JSON tab for cancel actions, approval directives, and arbitrary turn metadata.</p>
-
-              <div class="form-grid three">
-                <label class="field">Environment
-                  <select id="task-env">
-                    <option value="none">None</option>
-                    <option value="temp-dir">Temp directory</option>
-                    <option value="mock-http">Mock HTTP</option>
-                    <option value="mock-mcp">Mock MCP</option>
-                  </select>
-                </label>
-                <label class="field">Scoring
-                  <select id="task-scoring">
-                    <option value="all">All must pass</option>
-                    <option value="weighted">Weighted</option>
-                    <option value="hybrid">Hybrid + hard gates</option>
-                  </select>
-                </label>
-                <label class="field">Pass threshold<input id="task-threshold" type="number" min="0" max="1" step="0.05" placeholder="1"></label>
-              </div>
-              <label class="field">Environment seed JSON<textarea id="task-env-seed" rows="3" placeholder='{"files":{"input.txt":"hello"}}'></textarea></label>
-
-              <label class="field">Expected text<input id="task-expected" placeholder="30 days" autocomplete="off"></label>
-              <label class="field">Graders JSON (advanced)<textarea id="task-graders-json" rows="4" placeholder='[{"type":"text","op":"contains","value":"30 days"}]'></textarea></label>
-              <div class="form-grid three">
-                <label class="field">Max turns<input id="task-max-turns" type="number" min="1" placeholder="Unlimited"></label>
-                <label class="field">Max tool calls<input id="task-max-tools" type="number" min="0" placeholder="Unlimited"></label>
-                <label class="field">Max tokens<input id="task-max-tokens" type="number" min="0" placeholder="Unlimited"></label>
-              </div>
-              <div class="form-grid three">
-                <label class="field">Max latency (ms)<input id="task-max-latency" type="number" min="0" placeholder="Unlimited"></label>
-                <label class="field">Max cost (USD)<input id="task-max-cost" type="number" min="0" step="0.0001" placeholder="Unlimited"></label>
-                <label class="field">Polarity<select id="task-polarity"><option value="positive">Positive</option><option value="negative">Negative</option></select></label>
-              </div>
-              <label class="field">Reference solution JSON<textarea id="task-reference" rows="3" placeholder='{"finalOutput":"30 days"}'></textarea></label>
-              <p class="field-hint">The task is written to <code>suites/tasks/&lt;id&gt;.yaml</code> and kept for later runs. The JSON tab exposes the full TaskSpec.</p>
-            </div>
-
-            <div id="task-json-panel" hidden>
-              <label class="field">Task JSON<textarea id="task-json" rows="18" spellcheck="false"></textarea></label>
-              <div class="actions">
-                <button type="button" id="task-json-sync" class="button secondary">Reset from form</button>
-                <span class="meta">When this tab is active, Submit uses this JSON.</span>
-              </div>
-            </div>
-          </section>
-
-          <div class="form-divider"></div>
-
-          <label class="field">Target<select id="launch-target"></select></label>
-          <p id="target-hint" class="field-hint"></p>
-          <div class="form-grid three">
-            <label class="field">Trials<input id="launch-trials" type="number" min="1" value="1"></label>
-            <label class="field">Concurrency<input id="launch-concurrency" type="number" min="1" value="4"></label>
-            <label class="field">Tags<input id="launch-tags" placeholder="smoke, regression"></label>
-          </div>
-
-          <div class="actions launch-actions">
-            <button type="submit" class="button primary" id="launch-run">Start run</button>
-            <button type="button" class="button secondary" id="launch-validate">Validate suite</button>
-            <a class="button secondary" href="#/runs">Cancel</a>
-          </div>
-          <pre id="launch-log" class="log" hidden></pre>
-        </form>
-      </div>
-    </section>
-
-    <section id="view-agents" class="view" hidden>
-      <div class="page-head">
-        <div>
-          <p class="kicker">Agent servers</p>
-          <h1>Agents</h1>
-          <p class="sub">Connect to an agent server, pick the agent to evaluate, and launch tasks.</p>
-        </div>
-      </div>
-
-      <section class="panel">
-        <div class="panel-head"><h2>Connect an agent server</h2></div>
-        <form id="connection-form">
-          <div class="form-grid three">
-            <label class="field">Server URL<input id="connection-url" value="http://127.0.0.1:3100" placeholder="http://127.0.0.1:3100" autocomplete="off"></label>
-            <label class="field">API key<input id="connection-key" type="password" placeholder="sk_..." autocomplete="off"></label>
-            <label class="field">Label<input id="connection-label" placeholder="Local agent server" autocomplete="off"></label>
-          </div>
-          <div class="actions">
-            <button type="submit" class="button primary">Connect with API key</button>
-            <button type="button" id="connection-local" class="button secondary">Connect local</button>
-            <button type="button" id="connection-oauth" class="button secondary">Sign in with browser</button>
-            <span id="connection-status" class="field-hint"></span>
-          </div>
-        </form>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Connection</th><th>URL</th><th>Tenant</th><th>Auth</th><th class="actions-col">Actions</th></tr></thead>
-            <tbody id="connection-list"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Available agents</h2>
-          <button type="button" id="agents-refresh" class="button secondary">Refresh</button>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Agent</th><th>Connection</th><th>Version</th><th>Deployment</th><th>Model</th><th class="actions-col">Actions</th></tr></thead>
-            <tbody id="agents-list"></tbody>
-          </table>
-        </div>
-        <p id="agents-empty" class="empty" hidden>No agents available. Connect a server or apply an agent profile.</p>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Local managed runtime</h2>
-          <div class="row-actions">
-            <select id="runtime-profile" class="inline-select">
-              <option value="lite">Lite</option>
-              <option value="full">Full</option>
-            </select>
-            <button type="button" id="runtime-start" class="button secondary">Start stack</button>
-            <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
-          </div>
-        </div>
-        <p class="field-hint">Starts the local agent-server stack with Postgres, API, worker, and knowledge worker. Full adds the execution engine. Docker or Podman is required.</p>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Runtime</th><th>Profile</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
-            <tbody id="runtime-list"></tbody>
-          </table>
-        </div>
-        <pre id="runtime-logs" class="log" hidden></pre>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Agent profiles</h2>
-          <button type="button" id="profiles-refresh" class="button secondary">Refresh</button>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Profile</th><th>Agent</th><th>Model</th><th class="actions-col">Actions</th></tr></thead>
-            <tbody id="profiles-list"></tbody>
-          </table>
-        </div>
-        <p id="profiles-empty" class="empty" hidden>No agent profiles found in <code>profiles/</code>.</p>
-      </section>
-    </section>
-
-    <section id="view-tasks" class="view" hidden>
-      <div class="page-head">
-        <div>
-          <p class="kicker">Test corpus</p>
-          <h1>Tasks &amp; suites</h1>
-          <p class="sub">Versioned suites, pre-made task templates, and imported task files.</p>
-        </div>
-        <a class="button primary" href="#/launch?mode=new">Manual task</a>
-      </div>
-      <section class="panel">
-        <div class="panel-head"><h2>Suites</h2></div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Title</th><th>Kind</th><th>Tasks</th><th>Tags</th><th>Path</th><th class="actions-col">Actions</th></tr></thead>
-            <tbody id="tasks-list"></tbody>
-          </table>
-        </div>
-      </section>
-    </section>
-
-    <section id="view-targets" class="view" hidden>
-      <div class="page-head">
-        <div>
-          <p class="kicker">Execution targets</p>
-          <h1>Targets</h1>
-          <p class="sub">Agents, CLIs, and model endpoints that suites can run against.</p>
-        </div>
-      </div>
-      <section class="panel">
-        <div class="panel-head"><h2>Configured targets</h2></div>
-        <p class="field-hint">Only real target configs are available in Launch. The fixture is an internal validation adapter, and <code>.example.yaml</code> files are setup templates.</p>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Title</th><th>Adapter</th><th>Config</th><th>Health</th><th class="actions-col">Actions</th></tr></thead>
-            <tbody id="targets-list"></tbody>
-          </table>
-        </div>
-        <pre id="health-log" class="log">Choose Health on a target.</pre>
-      </section>
-    </section>
-
     <section id="view-compare" class="view" hidden>
-      <div class="breadcrumb"><a href="#/runs">Runs</a><span>/</span><span>Compare</span></div>
+      <div class="breadcrumb"><a id="compare-back" href="#/agents">Agents</a><span>/</span><span>Compare</span></div>
       <div class="page-head compact">
         <div>
           <p class="kicker">Side by side</p>
           <h1>Compare</h1>
-          <p class="sub" id="compare-sub">Select two or more runs.</p>
+          <p class="sub" id="compare-sub">Select two or more releases.</p>
         </div>
-        <a class="button secondary" href="#/runs">Back to runs</a>
+        <a class="button secondary" id="compare-back-button" href="#/agents">Back</a>
       </div>
       <section class="panel"><div id="compare-body" class="empty">No comparison selected.</div></section>
     </section>
 
     <section id="view-not-found" class="view" hidden>
-      <div class="empty-state"><h3>Not found</h3><p>That view does not exist.</p><a class="button primary" href="#/runs">Back to runs</a></div>
+      <div class="empty-state"><h3>Not found</h3><p>That view does not exist.</p><a class="button primary" href="#/agents">Back to agents</a></div>
     </section>
   </main>
+
+  <dialog id="run-dialog" class="sheet">
+    <form id="run-form">
+      <div class="sheet-head">
+        <div>
+          <p class="kicker">Run profile</p>
+          <h2 id="run-profile-name">Profile</h2>
+        </div>
+        <button type="button" class="sheet-close" data-close-dialog="run-dialog" aria-label="Close">×</button>
+      </div>
+      <p id="run-suite-label" class="field-hint"></p>
+      <div id="run-scenarios" class="scenario-picker"></div>
+      <div class="form-grid three">
+        <label class="field">Connection<select id="run-connection"></select></label>
+        <label class="field">Trials<input id="run-trials" type="number" min="1" max="50" value="1"></label>
+        <label class="field">Concurrency<input id="run-concurrency" type="number" min="1" max="16" value="4"></label>
+      </div>
+      <p id="run-connection-hint" class="field-hint"></p>
+      <button type="button" id="run-open-environment" class="button secondary" hidden>Connect a server</button>
+      <div class="actions">
+        <button type="submit" id="run-start" class="button primary">Start run</button>
+        <button type="button" class="button secondary" data-close-dialog="run-dialog">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="environment-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <p class="kicker">Infrastructure</p>
+        <h2>Environment</h2>
+      </div>
+      <button type="button" class="sheet-close" data-close-dialog="environment-dialog" aria-label="Close">×</button>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Agent servers</h2><button type="button" id="connections-refresh" class="button secondary">Refresh</button></div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Connection</th><th>URL</th><th>Tenant</th><th>Auth</th><th class="actions-col">Actions</th></tr></thead>
+          <tbody id="connection-list"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Connect a server</h2></div>
+      <form id="connection-form">
+        <div class="form-grid three">
+          <label class="field">Server URL<input id="connection-url" value="http://127.0.0.1:3100" placeholder="http://127.0.0.1:3100" autocomplete="off"></label>
+          <label class="field">API key<input id="connection-key" type="password" placeholder="sk_..." autocomplete="off"></label>
+          <label class="field">Label<input id="connection-label" placeholder="Local agent server" autocomplete="off"></label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="button primary">Connect with API key</button>
+          <button type="button" id="connection-local" class="button secondary">Connect local</button>
+          <button type="button" id="connection-oauth" class="button secondary">Sign in with browser</button>
+          <span id="connection-status" class="field-hint"></span>
+        </div>
+      </form>
+    </section>
+
+    <details class="runtime-section">
+      <summary>Local managed runtime</summary>
+      <p class="field-hint">Starts the local agent-server stack with Postgres, API, worker, and knowledge worker. Full adds the execution engine. Docker or Podman is required.</p>
+      <div class="actions">
+        <select id="runtime-profile" class="inline-select">
+          <option value="lite">Lite</option>
+          <option value="full">Full</option>
+        </select>
+        <button type="button" id="runtime-start" class="button secondary">Start stack</button>
+        <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Runtime</th><th>Profile</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
+          <tbody id="runtime-list"></tbody>
+        </table>
+      </div>
+      <pre id="runtime-logs" class="log" hidden></pre>
+    </details>
+  </dialog>
 
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>

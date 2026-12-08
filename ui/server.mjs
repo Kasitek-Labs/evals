@@ -2,7 +2,7 @@ import http from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
@@ -112,6 +112,236 @@ async function runCliJson(root, args) {
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
+async function readOptionalJson(path, fallback) {
+  try {
+    return await jsonFile(path);
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJsonFile(path, value) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+}
+
+function profileSettingsFile(root) {
+  return join(root, ".runtime", "profiles.json");
+}
+
+function profileRunsFile(root) {
+  return join(root, ".runtime", "profile-runs.json");
+}
+
+async function loadProfileSettings(root) {
+  const data = await readOptionalJson(profileSettingsFile(root), { profiles: {} });
+  return data && typeof data.profiles === "object" && !Array.isArray(data.profiles) ? data.profiles : {};
+}
+
+async function saveProfileSettings(root, profileId, patch) {
+  const file = profileSettingsFile(root);
+  const data = await readOptionalJson(file, { version: 1, profiles: {} });
+  const profiles = data && typeof data.profiles === "object" && !Array.isArray(data.profiles) ? data.profiles : {};
+  const previous = profiles[profileId] && typeof profiles[profileId] === "object" ? profiles[profileId] : {};
+  const next = { ...previous, ...patch, updatedAt: new Date().toISOString() };
+  for (const key of Object.keys(next)) {
+    if (next[key] === undefined || next[key] === "") delete next[key];
+  }
+  profiles[profileId] = next;
+  await writeJsonFile(file, { version: 1, profiles });
+  return next;
+}
+
+async function loadRunLinks(root) {
+  const data = await readOptionalJson(profileRunsFile(root), { runs: {} });
+  return data && typeof data.runs === "object" && !Array.isArray(data.runs) ? data.runs : {};
+}
+
+async function linkRunToProfile(root, bundle, profileId, runId) {
+  if (!bundle || !profileId) return;
+  const file = profileRunsFile(root);
+  const data = await readOptionalJson(file, { version: 1, runs: {} });
+  const runs = data && typeof data.runs === "object" && !Array.isArray(data.runs) ? data.runs : {};
+  runs[bundle] = { profileId, runId, linkedAt: new Date().toISOString() };
+  await writeJsonFile(file, { version: 1, runs });
+}
+
+async function loadProfileFiles(root, core) {
+  const profiles = [];
+  for (const path of await walk(join(root, "profiles"))) {
+    if (extname(path) !== ".json") continue;
+    try {
+      const raw = JSON.parse(await readFile(path, "utf8"));
+      profiles.push({ path: relative(root, path), profile: core.validateAgentProfile(raw) });
+    } catch (error) {
+      profiles.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return profiles.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+async function resolveProfileSuite(root, profile, settings, suites) {
+  const available = suites ?? await listSuitesFor(root);
+  if (Object.prototype.hasOwnProperty.call(settings, "suitePath")) {
+    if (!settings.suitePath) return undefined;
+    const found = available.find((suite) => suite.path === settings.suitePath && !suite.error);
+    return found?.path;
+  }
+  const evalSuite = profile.agent.metadata?.evalSuite;
+  if (typeof evalSuite !== "string" || !evalSuite) return undefined;
+  return available.find((suite) => suite.id === evalSuite && !suite.error)?.path;
+}
+
+function profileRunMatches(profile, settings, suiteId, result, links) {
+  if (links[result.bundle]?.profileId === profile.id) return true;
+  if (!suiteId || result.summary.suiteId !== suiteId) return false;
+  const agent = result.runtime?.agent;
+  if (settings.agentId && (result.summary.targetId === settings.agentId || agent?.id === settings.agentId)) return true;
+  if (agent?.name && agent.name === profile.agent.name) return true;
+  return !agent?.name && !settings.agentId;
+}
+
+function profileRunsFor(profile, settings, suiteId, results, links) {
+  return results.filter((result) => profileRunMatches(profile, settings, suiteId, result, links));
+}
+
+function profileSummary(entry, settings, suitePath, suite, runs) {
+  const latest = runs[0] ?? null;
+  const previous = runs[1] ?? null;
+  return {
+    path: entry.path,
+    id: entry.profile.id,
+    title: entry.profile.title,
+    description: entry.profile.description ?? "",
+    agent: entry.profile.agent.name,
+    model: entry.profile.agent.model.model,
+    suitePath: suitePath ?? null,
+    suiteId: suite?.id ?? null,
+    suiteTitle: suite?.title ?? null,
+    scenarioCount: suite?.taskCount ?? 0,
+    runCount: runs.length,
+    settings: { ...settings, suitePath: suitePath ?? null },
+    latest: latest ? { bundle: latest.bundle, summary: latest.summary } : null,
+    delta: latest && previous ? Number(latest.summary.passAt1 ?? 0) - Number(previous.summary.passAt1 ?? 0) : null,
+    trend: runs
+      .slice()
+      .reverse()
+      .map((run) => ({
+        bundle: run.bundle,
+        completedAt: run.summary.completedAt,
+        status: run.summary.status,
+        passAt1: run.summary.passAt1 ?? 0,
+        meanScore: run.summary.meanScore ?? 0,
+        hardGateViolations: run.summary.hardGateViolations ?? 0,
+      })),
+  };
+}
+
+async function profileDetailFor(root, profileId) {
+  const core = await coreModule();
+  const entries = await loadProfileFiles(root, core);
+  const entry = entries.find((item) => item.profile?.id === profileId);
+  if (!entry) throw Object.assign(new Error("profile not found"), { statusCode: 404 });
+  const [settingsMap, suites, tasks, results, links] = await Promise.all([
+    loadProfileSettings(root),
+    listSuitesFor(root),
+    listTasksFor(root),
+    listResultsFor(root),
+    loadRunLinks(root),
+  ]);
+  const settings = settingsMap[profileId] && typeof settingsMap[profileId] === "object" ? settingsMap[profileId] : {};
+  const suitePath = await resolveProfileSuite(root, entry.profile, settings, suites);
+  const suite = suites.find((item) => item.path === suitePath && !item.error) ?? null;
+  const suiteId = suite?.id ?? null;
+  const runs = profileRunsFor(entry.profile, settings, suiteId, results, links);
+  const scenarios = tasks
+    .filter((task) => task.suitePath === suitePath)
+    .map((task) => {
+      const history = runs
+        .slice()
+        .reverse()
+        .map((run) => {
+          const result = Array.isArray(run.summary.tasks)
+            ? run.summary.tasks.find((item) => item.taskId === task.id)
+            : undefined;
+          if (!result) return undefined;
+          return {
+            bundle: run.bundle,
+            completedAt: run.summary.completedAt,
+            status: run.summary.status,
+            passed: result.passed ?? 0,
+            attempts: result.attempts ?? 0,
+            passAtK: result.passAtK ?? 0,
+            meanScore: result.meanScore ?? 0,
+            hardGateViolations: result.hardGateViolations ?? 0,
+          };
+        })
+        .filter(Boolean);
+      return {
+        ...task,
+        last: history[history.length - 1] ?? null,
+        history,
+      };
+    });
+  return {
+    profile: { ...entry.profile, path: entry.path },
+    settings: { ...settings, suitePath: suitePath ?? null },
+    suite,
+    scenarios,
+    runs,
+    trend: profileSummary(entry, settings, suitePath, suite, runs).trend,
+  };
+}
+
+function launchRunProcess(options) {
+  const trials = Math.max(1, Math.min(50, Number(options.trials ?? 1) || 1));
+  const concurrency = Math.max(1, Math.min(16, Number(options.concurrency ?? 4) || 4));
+  const id = randomUUID();
+  const out = join(options.resultsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${id.slice(0, 8)}`);
+  const args = ["run", relative(options.root, options.suitePath)];
+  if (options.connectionId && options.agentId) {
+    args.push("--connection", options.connectionId, "--agent", options.agentId);
+  } else if (options.targetPath) {
+    args.push("--target", relative(options.root, options.targetPath));
+  } else {
+    throw Object.assign(new Error("agent connection or target is required"), { statusCode: 400 });
+  }
+  args.push("--trials", String(trials), "--concurrency", String(concurrency), "--out", out, "--json");
+  for (const tag of Array.isArray(options.tags) ? options.tags : []) args.push("--tag", String(tag));
+  for (const task of Array.isArray(options.tasks) ? options.tasks : []) args.push("--task", String(task));
+  const child = spawnCli(options.root, args);
+  const run = {
+    id,
+    status: "running",
+    log: "",
+    summary: null,
+    bundle: basename(out),
+    child,
+    profileId: options.profileId,
+    connectionId: options.connectionId,
+  };
+  options.runs.set(id, run);
+  const append = (chunk) => {
+    run.log += chunk.toString();
+    if (run.log.length > 200_000) run.log = run.log.slice(-200_000);
+  };
+  child.stdout.on("data", append);
+  child.stderr.on("data", append);
+  child.on("close", async (code) => {
+    run.status = code === 0 ? "completed" : "failed";
+    try {
+      run.summary = await jsonFile(join(out, "summary.json"));
+      run.status = run.summary.status === "cancelled" ? "cancelled" : run.summary.status;
+    } catch {
+      // Keep process status.
+    }
+    if (options.profileId && run.summary) {
+      await linkRunToProfile(options.root, run.bundle, options.profileId, run.id).catch(() => {});
+    }
+  });
+  return { id, run };
+}
+
 async function serveStatic(request, response) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   const path = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -174,24 +404,26 @@ export function createUiServer(options = {}) {
       }
       if (url.pathname === "/api/profiles" && request.method === "GET") {
         const core = await coreModule();
+        const [entries, settingsMap, suites, results, links] = await Promise.all([
+          loadProfileFiles(root, core),
+          loadProfileSettings(root),
+          listSuitesFor(root),
+          listResultsFor(root),
+          loadRunLinks(root),
+        ]);
         const profiles = [];
-        for (const path of await walk(join(root, "profiles"))) {
-          if (extname(path) !== ".json") continue;
-          try {
-            const profile = core.validateAgentProfile(JSON.parse(await readFile(path, "utf8")));
-            profiles.push({
-              path: relative(root, path),
-              id: profile.id,
-              title: profile.title,
-              agent: profile.agent.name,
-              model: profile.agent.model.model,
-              description: profile.description ?? "",
-            });
-          } catch (error) {
-            profiles.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
+        for (const entry of entries) {
+          if (entry.error) {
+            profiles.push({ path: entry.path, error: entry.error });
+            continue;
           }
+          const settings = settingsMap[entry.profile.id] && typeof settingsMap[entry.profile.id] === "object" ? settingsMap[entry.profile.id] : {};
+          const suitePath = await resolveProfileSuite(root, entry.profile, settings, suites);
+          const suite = suites.find((item) => item.path === suitePath && !item.error);
+          const runs = profileRunsFor(entry.profile, settings, suite?.id, results, links);
+          profiles.push(profileSummary(entry, settings, suitePath, suite, runs));
         }
-        return send(response, 200, { profiles: profiles.sort((a, b) => a.path.localeCompare(b.path)) });
+        return send(response, 200, { profiles });
       }
       if (url.pathname === "/api/profiles/apply" && request.method === "POST") {
         const input = await body(request);
@@ -205,7 +437,109 @@ export function createUiServer(options = {}) {
           profilePath,
           connectionsPath: connectionsPath(root),
         });
+        await saveProfileSettings(root, result.profileId, {
+          connectionId,
+          agentId: result.agentId,
+        });
         return send(response, 201, result);
+      }
+      if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/settings") && request.method === "PUT") {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/settings".length));
+        const core = await coreModule();
+        const entries = await loadProfileFiles(root, core);
+        if (!entries.some((entry) => entry.profile?.id === profileId)) throw Object.assign(new Error("profile not found"), { statusCode: 404 });
+        const input = await body(request);
+        const patch = {};
+        if (input.suitePath !== undefined) {
+          const suitePath = String(input.suitePath ?? "");
+          if (suitePath) {
+            const suiteAbs = resolve(root, suitePath);
+            if (!inside(join(root, "suites"), suiteAbs)) throw Object.assign(new Error("suite is outside the allowed directory"), { statusCode: 400 });
+            await stat(suiteAbs);
+            patch.suitePath = relative(root, suiteAbs);
+          } else {
+            patch.suitePath = null;
+          }
+        }
+        if (input.connectionId !== undefined) {
+          const connectionId = String(input.connectionId ?? "");
+          if (connectionId) {
+            const connection = await core.getConnection(connectionId, connectionsPath(root));
+            if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+          }
+          patch.connectionId = connectionId;
+          patch.agentId = "";
+        }
+        if (input.trials !== undefined) patch.trials = Math.max(1, Math.min(50, Number(input.trials) || 1));
+        if (input.concurrency !== undefined) patch.concurrency = Math.max(1, Math.min(16, Number(input.concurrency) || 4));
+        const settings = await saveProfileSettings(root, profileId, patch);
+        return send(response, 200, { settings });
+      }
+      if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/run") && request.method === "POST") {
+        if ([...runs.values()].some((run) => run.status === "running")) throw Object.assign(new Error("a run is already active"), { statusCode: 409 });
+        const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/run".length));
+        const core = await coreModule();
+        const entries = await loadProfileFiles(root, core);
+        const entry = entries.find((item) => item.profile?.id === profileId);
+        if (!entry) throw Object.assign(new Error("profile not found"), { statusCode: 404 });
+        const input = await body(request);
+        const settingsMap = await loadProfileSettings(root);
+        const settings = settingsMap[profileId] && typeof settingsMap[profileId] === "object" ? settingsMap[profileId] : {};
+        const suitePath = await resolveProfileSuite(root, entry.profile, settings);
+        if (!suitePath) throw Object.assign(new Error("profile has no scenario suite; choose one in Settings"), { statusCode: 400 });
+        const suiteAbs = resolve(root, suitePath);
+        if (!inside(join(root, "suites"), suiteAbs)) throw Object.assign(new Error("suite is outside the allowed directory"), { statusCode: 400 });
+        const suiteData = parseData(await readFile(suiteAbs, "utf8"), extname(suiteAbs));
+        const taskIds = Array.isArray(input.taskIds) ? input.taskIds.map(String) : [];
+        const known = new Set((Array.isArray(suiteData.tasks) ? suiteData.tasks : []).map((task) => String(task.id)));
+        for (const taskId of taskIds) {
+          if (!known.has(taskId)) throw Object.assign(new Error(`task not found in profile suite: ${taskId}`), { statusCode: 400 });
+        }
+        const targetPathInput = String(input.target ?? "");
+        let targetPath;
+        if (targetPathInput) {
+          targetPath = resolve(root, targetPathInput);
+          if (!inside(join(root, "targets"), targetPath)) throw Object.assign(new Error("target is outside the allowed directory"), { statusCode: 400 });
+        }
+        let connectionId = String(input.connectionId ?? settings.connectionId ?? "");
+        let agentId = "";
+        if (!targetPath) {
+          if (!connectionId) throw Object.assign(new Error("connectionId is required"), { statusCode: 400 });
+          const applied = await core.applyAgentProfile({
+            connectionId,
+            profilePath: resolve(root, entry.path),
+            connectionsPath: connectionsPath(root),
+          });
+          connectionId = applied.connectionId;
+          agentId = applied.agentId;
+          await saveProfileSettings(root, profileId, {
+            connectionId,
+            agentId,
+            agentName: entry.profile.agent.name,
+            suitePath: relative(root, suiteAbs),
+            trials: Math.max(1, Math.min(50, Number(input.trials ?? settings.trials ?? 1) || 1)),
+            concurrency: Math.max(1, Math.min(16, Number(input.concurrency ?? settings.concurrency ?? 4) || 4)),
+          });
+        }
+        const launched = launchRunProcess({
+          root,
+          resultsDir,
+          runs,
+          suitePath: suiteAbs,
+          connectionId,
+          agentId,
+          targetPath,
+          trials: input.trials ?? settings.trials ?? 1,
+          concurrency: input.concurrency ?? settings.concurrency ?? 4,
+          tasks: taskIds,
+          tags: Array.isArray(input.tags) ? input.tags : [],
+          profileId,
+        });
+        return send(response, 202, { id: launched.id });
+      }
+      if (url.pathname.startsWith("/api/profiles/") && request.method === "GET") {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length));
+        return send(response, 200, await profileDetailFor(root, profileId));
       }
       if (url.pathname === "/api/connections/oauth/start" && request.method === "POST") {
         const input = await body(request);
@@ -521,45 +855,33 @@ export function createUiServer(options = {}) {
           targetAbs = resolve(root, targetPath);
           if (!inside(join(root, "targets"), targetAbs)) throw Object.assign(new Error("target is outside the allowed directory"), { statusCode: 400 });
         }
-        const id = randomUUID();
-        const out = join(resultsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${id.slice(0, 8)}`);
-        const args = [
-          "run", relative(root, suiteAbs),
-          ...(connectionId && agentId
-            ? ["--connection", connectionId, "--agent", agentId]
-            : ["--target", relative(root, targetAbs)]),
-          "--trials", String(Number(input.trials ?? 1)),
-          "--concurrency", String(Number(input.concurrency ?? 4)),
-          "--out", out,
-          "--json",
-        ];
-        for (const tag of Array.isArray(input.tags) ? input.tags : []) args.push("--tag", String(tag));
-        for (const task of Array.isArray(input.tasks) ? input.tasks : []) args.push("--task", String(task));
-        const child = spawnCli(root, args);
-        const run = { id, status: "running", log: "", summary: null, bundle: basename(out), child };
-        runs.set(id, run);
-        const append = (chunk) => {
-          run.log += chunk.toString();
-          if (run.log.length > 200_000) run.log = run.log.slice(-200_000);
-        };
-        child.stdout.on("data", append);
-        child.stderr.on("data", append);
-        child.on("close", async (code) => {
-          run.status = code === 0 ? "completed" : "failed";
-          try {
-            run.summary = await jsonFile(join(out, "summary.json"));
-            run.status = run.summary.status === "cancelled" ? "cancelled" : run.summary.status;
-          } catch {
-            // Keep process status.
-          }
+        const launched = launchRunProcess({
+          root,
+          resultsDir,
+          runs,
+          suitePath: suiteAbs,
+          connectionId,
+          agentId,
+          targetPath: targetAbs,
+          trials: input.trials ?? 1,
+          concurrency: input.concurrency ?? 4,
+          tasks: Array.isArray(input.tasks) ? input.tasks : [],
+          tags: Array.isArray(input.tags) ? input.tags : [],
         });
-        return send(response, 202, { id });
+        return send(response, 202, { id: launched.id });
       }
       if (url.pathname.startsWith("/api/runs/") && request.method === "GET") {
         const id = url.pathname.slice("/api/runs/".length);
         const run = runs.get(id);
         if (!run) return send(response, 404, { error: "run not found" });
-        return send(response, 200, { id: run.id, status: run.status, log: run.log, summary: run.summary, bundle: run.bundle });
+        return send(response, 200, {
+          id: run.id,
+          status: run.status,
+          log: run.log,
+          summary: run.summary,
+          bundle: run.bundle,
+          profileId: run.profileId,
+        });
       }
       if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/stop") && request.method === "POST") {
         const id = url.pathname.slice("/api/runs/".length, -"/stop".length);
@@ -665,6 +987,7 @@ async function listTargetsFor(root) {
 
 async function listResultsFor(root) {
   const out = [];
+  const links = await loadRunLinks(root);
   for (const entry of await readdir(join(root, "results"), { withFileTypes: true }).catch(() => [])) {
     if (!entry.isDirectory()) continue;
     try {
@@ -678,7 +1001,13 @@ async function listResultsFor(root) {
       } catch {
         // Optional for older bundles.
       }
-      out.push({ bundle: entry.name, summary, ...(source ? { source } : {}), ...(runtime ? { runtime } : {}) });
+      out.push({
+        bundle: entry.name,
+        summary,
+        ...(source ? { source } : {}),
+        ...(runtime ? { runtime } : {}),
+        ...(links[entry.name]?.profileId ? { profileId: links[entry.name].profileId } : {}),
+      });
     } catch {
       // Incomplete bundle.
     }
