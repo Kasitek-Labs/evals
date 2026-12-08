@@ -1,6 +1,8 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 
@@ -77,6 +79,15 @@ describe("evals CLI", () => {
     const payload = JSON.parse(logs.at(-1)!);
     expect(payload.ok).toBe(true);
     expect(payload.data.suite).toBe("cli-smoke");
+  });
+
+  it("runs when invoked through a symlink", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-cli-link-"));
+    const link = join(dir, "evals");
+    await symlink(fileURLToPath(new URL("../dist/cli.js", import.meta.url)), link);
+    const result = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Usage:");
   });
 });
 
