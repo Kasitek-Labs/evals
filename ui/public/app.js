@@ -625,22 +625,31 @@ function renderReadiness(detail) {
   const selectedOnline = selected?.health?.status === "online";
   const latest = detail.runs?.[0] ?? null;
   const latestError = detail.latestError ? translateServerError(detail.latestError, detail.profile.agent.model.model) : "";
-  const ready = suiteOk && online.length > 0;
+  const blocked = !suiteOk || online.length === 0;
+  const attention = Boolean(latestError) || (online.length > 0 && !selectedOnline);
+  if (!blocked && !attention) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
 
-  host.className = `readiness ${latestError ? "attention" : ready ? "ready" : "not-ready"}`;
+  host.hidden = false;
+  host.className = `readiness ${blocked ? "not-ready" : "attention"}`;
   const head = el("div", "readiness-head");
-  head.appendChild(el("span", `status-dot ${latestError ? "warn" : ready ? "online" : ""}`));
+  head.appendChild(el("span", `status-dot ${blocked ? "" : "warn"}`));
   const copy = el("div");
-  copy.appendChild(el("strong", "", latestError ? "Needs attention" : ready ? "Ready to run" : "Not ready to run"));
+  copy.appendChild(el("strong", "", latestError
+    ? "Needs attention"
+    : blocked
+      ? "Not ready to run"
+      : "Choose a server"));
   copy.appendChild(el("p", "", latestError
     ? "The last release failed. Fix the issue below, then run again."
     : !suiteOk
       ? "Bind a scenario suite before this profile can be evaluated."
       : online.length === 0
         ? "Connect a server before this profile can be evaluated."
-        : selectedOnline
-          ? `Runs will deploy ${detail.profile.agent.name} to ${displayServerLabel(selected)}.`
-          : "Choose an online server when you run this profile."));
+        : "Choose an online server when you run this profile."));
   head.appendChild(copy);
   host.appendChild(head);
 
