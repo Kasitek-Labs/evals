@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -58,10 +58,37 @@ async function startRun() {
   return startRunWith({ suite: "suites/smoke/smoke.yaml" });
 }
 
+async function waitForRun(id) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const status = await json(`/api/runs/${id}`);
+    if (status.body.summary) return status.body;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error("run did not complete");
+}
+
+async function backupFile(path) {
+  try {
+    return { exists: true, content: await readFile(path) };
+  } catch {
+    return { exists: false, content: null };
+  }
+}
+
+async function restoreFile(path, backup) {
+  if (backup.exists) await writeFile(path, backup.content);
+  else await rm(path, { force: true });
+}
+
 describe("Evals UI server", () => {
-  it("serves the static cockpit and configuration", async () => {
+  it("serves the profile-first cockpit and configuration", async () => {
     const page = await fetch(`${baseUrl}/`);
-    expect(await page.text()).toContain("KasiTek Evals");
+    const html = await page.text();
+    expect(html).toContain("KasiTek Evals");
+    expect(html).toContain("Agent profiles");
+    expect(html).not.toContain('href="#/launch"');
+    expect(html).not.toContain('data-nav="runs"');
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
@@ -71,6 +98,75 @@ describe("Evals UI server", () => {
     expect(profiles.body.profiles.some((profile) => profile.id === "faq-agent")).toBe(true);
     const runtimes = await json("/api/runtimes");
     expect(Array.isArray(runtimes.body.runtimes)).toBe(true);
+  });
+
+  it("saves profile defaults and records a linked release", async () => {
+    const root = process.cwd();
+    const settingsPath = join(root, ".runtime", "profiles.json");
+    const linksPath = join(root, ".runtime", "profile-runs.json");
+    const settingsBackup = await backupFile(settingsPath);
+    const linksBackup = await backupFile(linksPath);
+    let bundle;
+    try {
+      const profiles = await json("/api/profiles");
+      const faq = profiles.body.profiles.find((profile) => profile.id === "faq-agent");
+      expect(faq).toBeTruthy();
+      expect(faq.suiteId).toBe("faq");
+      expect(faq.scenarioCount).toBeGreaterThan(0);
+      expect(Array.isArray(faq.trend)).toBe(true);
+
+      const saved = await json("/api/profiles/faq-agent/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ suitePath: "suites/faq/faq.yaml", trials: 2, concurrency: 1 }),
+      });
+      expect(saved.response.status).toBe(200);
+      expect(saved.body.settings.suitePath).toBe("suites/faq/faq.yaml");
+      expect(saved.body.settings.trials).toBe(2);
+
+      const unbound = await json("/api/profiles/faq-agent/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ suitePath: "" }),
+      });
+      expect(unbound.response.status).toBe(200);
+      expect(unbound.body.settings.suitePath).toBeNull();
+      expect((await json("/api/profiles/faq-agent")).body.suite).toBeNull();
+      await json("/api/profiles/faq-agent/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ suitePath: "suites/faq/faq.yaml", trials: 2, concurrency: 1 }),
+      });
+
+      const started = await json("/api/profiles/faq-agent/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          target: "targets/fixture.yaml",
+          trials: 1,
+          concurrency: 1,
+          taskIds: ["refund-window"],
+        }),
+      });
+      expect(started.response.status).toBe(202);
+      const run = await waitForRun(started.body.id);
+      bundle = run.bundle;
+      expect(run.status).toBe("completed");
+      expect(run.summary.suiteId).toBe("faq");
+      expect(run.summary.totalTasks).toBe(1);
+
+      const results = await json("/api/results");
+      expect(results.body.results.find((result) => result.bundle === bundle)?.profileId).toBe("faq-agent");
+      const detail = await json("/api/profiles/faq-agent");
+      expect(detail.body.runs.some((item) => item.bundle === bundle)).toBe(true);
+      const scenario = detail.body.scenarios.find((item) => item.id === "refund-window");
+      expect(scenario.last.bundle).toBe(bundle);
+      expect(scenario.history.some((item) => item.bundle === bundle)).toBe(true);
+    } finally {
+      if (bundle) await rm(join(root, "results", bundle), { recursive: true, force: true });
+      await restoreFile(settingsPath, settingsBackup);
+      await restoreFile(linksPath, linksBackup);
+    }
   });
 
   it("lists task templates as selectable task files", async () => {
