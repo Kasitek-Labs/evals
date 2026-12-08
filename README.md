@@ -1,10 +1,18 @@
-# KasiTek Evals Harness
+# evals
 
 Standalone evaluation harness for AI agents.
 
 The harness runs versioned suites against agent servers, HTTP agents, CLIs, and direct-model targets. Each trial is executed in an isolated environment, graded with deterministic checks, written incrementally to a portable Run Bundle, and summarized with `pass@k`, `pass^k`, latency, tokens, and cost.
 
 Attached mode needs no Postgres, Docker, or monorepo checkout: connect to an already-running agent server and select an agent. The optional managed runtime can start a local Docker/Podman agent-server stack. Run Bundles and the local cockpit use the filesystem.
+
+> Repository: [`iamenochchirima/evals`](https://github.com/iamenochchirima/evals). The workspace package remains `kasitek-evals-harness` and the CLI remains `kasitek-evals` until release; only the repository and checkout directory use the unprefixed name.
+
+## Related repositories
+
+- [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — embeddable agent loop and contracts.
+- [`agent-server`](https://github.com/iamenochchirima/agent-server) — server that runs and grades agents.
+- [`execution-engine`](https://github.com/iamenochchirima/execution-engine) — durable execution backend for engine mode.
 
 ## Requirements
 
