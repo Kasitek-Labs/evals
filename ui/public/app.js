@@ -92,6 +92,15 @@ function shortBundle(bundle) {
   return String(bundle || "").replace(/^.*-([a-z0-9]{8})$/i, "$1").slice(-12);
 }
 
+function displayServerLabel(connection) {
+  const label = String(connection?.label || connection?.baseUrl || "Server")
+    .replace(/\bruntime\b/gi, "server")
+    .replace(/\bmanaged\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : "Server";
+}
+
 function pill(status, text = status) {
   const element = document.createElement("span");
   element.className = `pill ${status || ""}`;
@@ -111,6 +120,7 @@ function option(select, value, label) {
   item.value = value;
   item.textContent = label;
   select.appendChild(item);
+  return item;
 }
 
 function dialog(id) {
@@ -213,28 +223,60 @@ function trendChart(points) {
   return `<svg class="trend-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Profile score trend">${grid}<polyline class="trend-line" points="${line}"></polyline>${dots}${labels.join("")}<text class="trend-last" x="${width - padding.right}" y="${padding.top + 2}" text-anchor="end">${percent(last.passAt1)}</text></svg>`;
 }
 
-function renderEnvironmentStatus() {
-  const host = $("environment-status");
-  if (!host) return;
-  const count = state.connections.length;
-  host.textContent = count === 0 ? "No server" : `${count} configured`;
-  host.classList.toggle("configured", count > 0);
+function onlineConnections() {
+  return state.connections.filter((connection) => connection.health?.status === "online");
 }
 
-async function loadBase() {
-  const [profiles, suites, connections, runtimes, results] = await Promise.all([
+function renderConnectStatus() {
+  const online = onlineConnections();
+  const label = online.length > 0
+    ? (online.length === 1 ? "Connected" : `${online.length} connected`)
+    : (state.connections.length > 0 ? "Reconnect" : "Connect");
+  const button = $("connect-open");
+  $("connect-label").textContent = label;
+  $("connect-dot").className = `status-dot ${online.length > 0 ? "online" : ""}`;
+  button.classList.toggle("primary", online.length === 0);
+  button.classList.toggle("secondary", online.length > 0);
+  if (!state.profile?.profile?.id) return;
+  const selected = state.connections.find((connection) => connection.id === state.profile.settings?.connectionId);
+  const selectedOnline = selected?.health?.status === "online";
+  $("agent-connect-label").textContent = selected
+    ? (selectedOnline ? `Connected · ${displayServerLabel(selected)}` : "Reconnect")
+    : (online.length > 0 ? "Connected" : "Connect");
+  $("agent-connect-dot").className = `status-dot ${selectedOnline ? "online" : ""}`;
+}
+
+async function loadBase(options = {}) {
+  const healthPath = options.freshHealth ? "/api/connections/health?fresh=1" : "/api/connections/health";
+  const [profiles, suites, connectionPayload, runtimes, results] = await Promise.all([
     optionalApi("/api/profiles", { profiles: [] }),
     optionalApi("/api/suites", { suites: [] }),
-    optionalApi("/api/connections", { connections: [] }),
+    optionalApi(healthPath, null),
     optionalApi("/api/runtimes", { runtimes: [] }),
     optionalApi("/api/results", { results: [] }),
   ]);
+  const fallbackConnections = connectionPayload?.connections ? null : await optionalApi("/api/connections", { connections: [] });
   state.profiles = profiles.profiles || [];
   state.suites = suites.suites || [];
-  state.connections = connections.connections || [];
+  state.connections = connectionPayload?.connections || fallbackConnections?.connections || [];
   state.runtimes = runtimes.runtimes || [];
   state.results = results.results || [];
-  renderEnvironmentStatus();
+  renderConnectStatus();
+}
+
+function translateServerError(message) {
+  const text = String(message || "").trim();
+  if (!text) return "";
+  if (/non-empty apiKey|api key.*required|requires a non-empty apiKey/i.test(text)) {
+    return "The server has no model-provider key. Add OPENAI_API_KEY and restart the server.";
+  }
+  if (/401|403|unauthorized|forbidden|rejected the api key/i.test(text)) {
+    return "The server rejected the API key. Reconnect it with a valid key.";
+  }
+  if (/ECONNREFUSED|fetch failed|ENOTFOUND|timed out|socket hang up|network/i.test(text)) {
+    return "The server is offline. Start it or reconnect.";
+  }
+  return text;
 }
 
 function renderProfiles() {
@@ -341,39 +383,109 @@ function renderUnassigned() {
   }
 }
 
-function renderEnvironment() {
+function connectionStatus(connection) {
+  const health = connection.health || { status: "unknown" };
+  if (health.status === "online") return { status: "completed", text: "Online", health };
+  if (health.status === "auth") return { status: "warning", text: "Sign in", health };
+  if (health.status === "offline") return { status: "failed", text: "Offline", health };
+  if (health.status === "error") return { status: "failed", text: "Error", health };
+  return { status: "", text: "Unknown", health };
+}
+
+async function useConnection(connection) {
+  if (!state.profile?.profile?.id) {
+    toast("Open a profile to choose its server.");
+    return;
+  }
+  try {
+    await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}/settings`, {
+      method: "PUT",
+      body: { connectionId: connection.id },
+    });
+    await loadBase({ freshHealth: true });
+    state.profile = await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}`);
+    renderAgent();
+    renderConnectSheet();
+    closeDialog("connect-dialog");
+    toast(`Using ${displayServerLabel(connection)}.`);
+  } catch (error) {
+    toast(translateServerError(error.message));
+  }
+}
+
+function renderConnectSheet() {
   const connections = $("connection-list");
   connections.replaceChildren();
   for (const connection of state.connections) {
+    const status = connectionStatus(connection);
     const row = document.createElement("tr");
-    row.appendChild(el("td", "row-title", connection.label));
-    row.appendChild(el("td", "row-sub", connection.baseUrl));
-    row.appendChild(el("td", "", connection.tenantId || "unknown"));
-    row.appendChild(el("td", "", connection.authType === "oauth" ? "OAuth" : "API key"));
+    const serverCell = el("td");
+    serverCell.appendChild(el("div", "row-title", displayServerLabel(connection)));
+    serverCell.appendChild(el("div", "row-sub", connection.baseUrl));
+    if (status.health?.error && status.health.status !== "online") {
+      serverCell.appendChild(el("div", "row-sub row-error", translateServerError(status.health.error)));
+    }
+    row.appendChild(serverCell);
+
+    const statusCell = el("td");
+    const statusPill = pill(status.status, status.text);
+    if (status.health?.error) statusPill.title = status.health.error;
+    statusCell.appendChild(statusPill);
+    row.appendChild(statusCell);
+
+    row.appendChild(el("td", "", status.health?.agentCount !== undefined ? String(status.health.agentCount) : "—"));
+
     const actions = el("td");
     const group = el("div", "row-actions");
-    const disconnect = el("button", "button secondary", "Disconnect");
-    disconnect.type = "button";
-    disconnect.addEventListener("click", async () => {
+    if (status.health?.status === "online" && state.profile?.profile?.id) {
+      const use = el("button", "button secondary", "Use");
+      use.type = "button";
+      use.addEventListener("click", () => void useConnection(connection));
+      group.appendChild(use);
+    }
+    if (status.health?.status !== "online") {
+      const reconnect = el("button", "button secondary", "Reconnect");
+      reconnect.type = "button";
+      reconnect.addEventListener("click", async () => {
+        reconnect.disabled = true;
+        reconnect.textContent = "Checking…";
+        await loadBase({ freshHealth: true });
+        renderConnectSheet();
+        await refreshCurrentAgent();
+        const updated = state.connections.find((item) => item.id === connection.id);
+        if (updated?.health?.status === "online") {
+          toast(`Connected to ${displayServerLabel(updated)}.`);
+        } else {
+          $("connection-url").value = connection.baseUrl;
+          $("connection-label").value = connection.label;
+          $("connection-key").focus();
+          toast(translateServerError(updated?.health?.error) || "The server is still offline.");
+        }
+      });
+      group.appendChild(reconnect);
+    }
+    const remove = el("button", "button secondary", status.health?.status === "online" ? "Disconnect" : "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
       try {
         await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
-        toast("Connection removed.");
-        await loadBase();
-        renderEnvironment();
+        toast("Server removed.");
+        await loadBase({ freshHealth: true });
+        renderConnectSheet();
         await refreshCurrentAgent();
       } catch (error) {
-        toast(error.message);
+        toast(translateServerError(error.message));
       }
     });
-    group.appendChild(disconnect);
+    group.appendChild(remove);
     actions.appendChild(group);
     row.appendChild(actions);
     connections.appendChild(row);
   }
   if (state.connections.length === 0) {
     const row = document.createElement("tr");
-    const cell = el("td", "empty", "No agent server connections.");
-    cell.colSpan = 5;
+    const cell = el("td", "empty", "No servers connected yet.");
+    cell.colSpan = 4;
     row.appendChild(cell);
     connections.appendChild(row);
   }
@@ -382,12 +494,24 @@ function renderEnvironment() {
   runtimes.replaceChildren();
   for (const runtime of state.runtimes) {
     const row = document.createElement("tr");
-    row.appendChild(el("td", "row-title", runtime.id));
-    row.appendChild(el("td", "", runtime.profile));
+    const serverCell = el("td");
+    serverCell.appendChild(el("div", "row-title", `Local ${runtime.profile} server`));
+    serverCell.appendChild(el("div", "row-sub", runtime.id));
+    row.appendChild(serverCell);
+    row.appendChild(el("td", "", runtime.profile === "full" ? "Full" : "Lite"));
     row.appendChild(el("td", "", runtime.status));
     row.appendChild(el("td", "row-sub", runtime.baseUrl || "—"));
     const actions = el("td");
     const group = el("div", "row-actions");
+    if (runtime.status === "ready" && runtime.connectionId && state.profile?.profile?.id) {
+      const use = el("button", "button secondary", "Use");
+      use.type = "button";
+      use.addEventListener("click", () => {
+        const connection = state.connections.find((item) => item.id === runtime.connectionId);
+        if (connection) void useConnection(connection);
+      });
+      group.appendChild(use);
+    }
     if (runtime.status !== "stopped") {
       const stop = el("button", "button secondary", "Stop");
       stop.type = "button";
@@ -396,10 +520,11 @@ function renderEnvironment() {
         stop.textContent = "Stopping…";
         try {
           await api(`/api/runtimes/${encodeURIComponent(runtime.id)}/stop`, { method: "POST" });
-          await loadBase();
-          renderEnvironment();
+          await loadBase({ freshHealth: true });
+          renderConnectSheet();
+          await refreshCurrentAgent();
         } catch (error) {
-          toast(error.message);
+          toast(translateServerError(error.message));
           stop.disabled = false;
           stop.textContent = "Stop";
         }
@@ -425,17 +550,21 @@ function renderEnvironment() {
   }
   if (state.runtimes.length === 0) {
     const row = document.createElement("tr");
-    const cell = el("td", "empty", "No managed runtimes.");
+    const cell = el("td", "empty", "No local servers running.");
     cell.colSpan = 5;
     row.appendChild(cell);
     runtimes.appendChild(row);
   }
 }
 
-async function openEnvironment() {
+async function openConnect() {
   await loadBase();
-  renderEnvironment();
-  openDialog("environment-dialog");
+  renderConnectSheet();
+  openDialog("connect-dialog");
+  void loadBase({ freshHealth: true }).then(async () => {
+    renderConnectSheet();
+    await refreshCurrentAgent();
+  }).catch(() => {});
 }
 
 async function refreshCurrentAgent() {
@@ -464,6 +593,74 @@ async function openAgent(id, tab = "scenarios", query = new URLSearchParams()) {
   if (query.get("run") === "1") {
     openRunDialog();
   }
+}
+
+function selectedConnection(detail) {
+  return state.connections.find((connection) => connection.id === detail?.settings?.connectionId);
+}
+
+function renderReadiness(detail) {
+  const host = $("agent-readiness");
+  host.replaceChildren();
+  host.hidden = false;
+  const suiteOk = Boolean(detail.suite);
+  const online = onlineConnections();
+  const selected = selectedConnection(detail);
+  const selectedOnline = selected?.health?.status === "online";
+  const latest = detail.runs?.[0] ?? null;
+  const latestError = detail.latestError ? translateServerError(detail.latestError) : "";
+  const ready = suiteOk && online.length > 0;
+
+  host.className = `readiness ${latestError ? "attention" : ready ? "ready" : "not-ready"}`;
+  const head = el("div", "readiness-head");
+  head.appendChild(el("span", `status-dot ${latestError ? "warn" : ready ? "online" : ""}`));
+  const copy = el("div");
+  copy.appendChild(el("strong", "", latestError ? "Needs attention" : ready ? "Ready to run" : "Not ready to run"));
+  copy.appendChild(el("p", "", latestError
+    ? "The last release failed. Fix the issue below, then run again."
+    : !suiteOk
+      ? "Bind a scenario suite before this profile can be evaluated."
+      : online.length === 0
+        ? "Connect a server before this profile can be evaluated."
+        : selectedOnline
+          ? `Runs will deploy ${detail.profile.agent.name} to ${displayServerLabel(selected)}.`
+          : "Choose an online server when you run this profile."));
+  head.appendChild(copy);
+  host.appendChild(head);
+
+  const checks = el("ul", "readiness-checks");
+  const addCheck = (status, text) => {
+    const item = el("li", status);
+    item.appendChild(el("span", "check-mark", status === "ok" ? "✓" : status === "warn" ? "!" : "✗"));
+    item.appendChild(document.createTextNode(text));
+    checks.appendChild(item);
+  };
+  addCheck(suiteOk ? "ok" : "fail", suiteOk ? `${detail.suite.title || detail.suite.id} · ${detail.scenarios.length} scenario${detail.scenarios.length === 1 ? "" : "s"}` : "No scenario suite bound");
+  addCheck(selectedOnline ? "ok" : (online.length > 0 ? "warn" : "fail"), selectedOnline
+    ? `Connected · ${displayServerLabel(selected)}`
+    : (online.length > 0 ? "No default server selected" : "No server online"));
+  if (latestError) addCheck("warn", `Last release failed: ${latestError}`);
+  host.appendChild(checks);
+
+  const actions = el("div", "readiness-actions");
+  if (!suiteOk) {
+    const settings = el("button", "button secondary", "Open Settings");
+    settings.type = "button";
+    settings.addEventListener("click", () => setAgentTab("settings"));
+    actions.appendChild(settings);
+  }
+  if (online.length === 0 || !selectedOnline) {
+    const connect = el("button", "button secondary", online.length === 0 ? "Connect a server" : "Choose a server");
+    connect.type = "button";
+    connect.addEventListener("click", () => void openConnect());
+    actions.appendChild(connect);
+  }
+  if (latestError && latest) {
+    const open = el("a", "button secondary", "Open release");
+    open.href = `#/agents/${encodeURIComponent(detail.profile.id)}/runs/${encodeURIComponent(latest.bundle)}`;
+    actions.appendChild(open);
+  }
+  if (actions.childElementCount > 0) host.appendChild(actions);
 }
 
 function renderAgent() {
@@ -506,9 +703,16 @@ function renderAgent() {
     ? `${runs.length} release${runs.length === 1 ? "" : "s"} · latest ${percent(latest?.summary.passAt1)}`
     : "No runs yet";
   $("agent-trend").innerHTML = trendChart(detail.trend || []);
-  $("agent-run").disabled = !detail.suite;
-  $("agent-run").title = detail.suite ? "Run this profile" : "Choose a scenario suite in Settings first";
+  const canRun = Boolean(detail.suite) && onlineConnections().length > 0;
+  $("agent-run").disabled = !canRun;
+  $("agent-run").title = !detail.suite
+    ? "Choose a scenario suite in Settings first"
+    : onlineConnections().length === 0
+      ? "Connect a server first"
+      : "Run this profile";
 
+  renderReadiness(detail);
+  renderConnectStatus();
   renderAgentTabs();
   renderScenarios();
   renderReleases();
@@ -665,8 +869,11 @@ function renderSettings() {
 
   const connectionSelect = $("setting-connection");
   connectionSelect.replaceChildren();
-  option(connectionSelect, "", "No default connection");
-  for (const connection of state.connections) option(connectionSelect, connection.id, connection.label);
+  option(connectionSelect, "", "No default server");
+  for (const connection of state.connections) {
+    const online = connection.health?.status === "online";
+    option(connectionSelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
+  }
   connectionSelect.value = detail.settings?.connectionId || "";
 
   $("setting-trials").value = String(detail.settings?.trials || 1);
@@ -699,10 +906,17 @@ function renderSettings() {
 
   const deploySelect = $("deploy-connection");
   deploySelect.replaceChildren();
-  for (const connection of state.connections) option(deploySelect, connection.id, connection.label);
-  if (state.connections.length === 0) option(deploySelect, "", "No server connected");
-  deploySelect.value = detail.settings?.connectionId || state.connections[0]?.id || "";
-  $("agent-deploy").disabled = state.connections.length === 0;
+  for (const connection of state.connections) {
+    const online = connection.health?.status === "online";
+    const item = option(deploySelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
+    item.disabled = !online;
+  }
+  if (onlineConnections().length === 0) option(deploySelect, "", "No server online");
+  const preferredServer = state.connections.find((connection) =>
+    connection.id === detail.settings?.connectionId && connection.health?.status === "online",
+  );
+  deploySelect.value = preferredServer?.id || onlineConnections()[0]?.id || "";
+  $("agent-deploy").disabled = onlineConnections().length === 0;
 }
 
 async function openRunForProfile(id) {
@@ -729,6 +943,36 @@ function openRunDialog() {
 
   const picker = $("run-scenarios");
   picker.replaceChildren();
+  const updatePreflight = () => {
+    const selected = [...picker.querySelectorAll("input[type=checkbox]:checked")].length;
+    const connection = state.connections.find((item) => item.id === $("run-connection").value);
+    const online = onlineConnections();
+    const preflight = $("run-preflight");
+    const hint = $("run-connection-hint");
+    let canRun = Boolean(connection && connection.health?.status === "online" && selected > 0);
+    $("run-open-connect").hidden = online.length > 0;
+    $("run-start").disabled = !canRun;
+    if (!connection) {
+      preflight.textContent = online.length > 0
+        ? "Choose a server to deploy and run this profile."
+        : "No server is online. Start a local server or reconnect one.";
+      hint.textContent = "";
+      return;
+    }
+    if (connection.health?.status !== "online") {
+      preflight.textContent = "This server is offline.";
+      hint.textContent = translateServerError(connection.health?.error);
+      return;
+    }
+    if (selected === 0) {
+      preflight.textContent = "Select at least one scenario.";
+      hint.textContent = "";
+      return;
+    }
+    preflight.textContent = `Will deploy ${detail.profile.agent.name} to ${displayServerLabel(connection)} and run ${selected} scenario${selected === 1 ? "" : "s"}.`;
+    hint.textContent = "The profile is applied or updated before the run.";
+  };
+
   if (detail.scenarios.length === 0) {
     picker.appendChild(el("p", "empty", "This suite has no scenarios."));
   } else {
@@ -738,11 +982,13 @@ function openRunDialog() {
     all.type = "button";
     all.addEventListener("click", () => {
       for (const input of picker.querySelectorAll("input[type=checkbox]")) input.checked = true;
+      updatePreflight();
     });
     const none = el("button", "button secondary", "None");
     none.type = "button";
     none.addEventListener("click", () => {
       for (const input of picker.querySelectorAll("input[type=checkbox]")) input.checked = false;
+      updatePreflight();
     });
     toolbar.appendChild(all);
     toolbar.appendChild(none);
@@ -753,6 +999,7 @@ function openRunDialog() {
       input.type = "checkbox";
       input.value = scenario.id;
       input.checked = true;
+      input.addEventListener("change", updatePreflight);
       label.appendChild(input);
       const text = el("span");
       text.appendChild(el("strong", "", scenario.title));
@@ -764,19 +1011,22 @@ function openRunDialog() {
 
   const connectionSelect = $("run-connection");
   connectionSelect.replaceChildren();
-  for (const connection of state.connections) option(connectionSelect, connection.id, connection.label);
-  if (state.connections.length === 0) option(connectionSelect, "", "No server connected");
-  connectionSelect.value = detail.settings?.connectionId || state.connections[0]?.id || "";
+  option(connectionSelect, "", "Choose a server");
+  for (const connection of state.connections) {
+    const online = connection.health?.status === "online";
+    const item = option(connectionSelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
+    item.disabled = !online;
+  }
+  const preferred = state.connections.find((connection) =>
+    connection.id === detail.settings?.connectionId && connection.health?.status === "online",
+  );
+  connectionSelect.value = preferred?.id || "";
   $("run-trials").value = String(detail.settings?.trials || 1);
   $("run-concurrency").value = String(detail.settings?.concurrency || 4);
+  connectionSelect.onchange = updatePreflight;
 
-  const canRun = state.connections.length > 0 && detail.scenarios.length > 0;
-  $("run-start").disabled = !canRun;
   $("run-start").textContent = "Start run";
-  $("run-open-environment").hidden = state.connections.length > 0;
-  $("run-connection-hint").textContent = state.connections.length > 0
-    ? "The profile will be deployed or updated on this server before the run."
-    : "Connect an agent server before running a profile.";
+  updatePreflight();
   openDialog("run-dialog");
 }
 
@@ -785,8 +1035,13 @@ async function startProfileRun(event) {
   const detail = state.profile;
   if (!detail) return;
   const connectionId = $("run-connection").value;
-  if (!connectionId) {
-    toast("Connect an agent server first.");
+  const connection = state.connections.find((item) => item.id === connectionId);
+  if (!connection) {
+    toast("Choose a server first.");
+    return;
+  }
+  if (connection.health?.status !== "online") {
+    toast(translateServerError(connection.health?.error) || "This server is offline.");
     return;
   }
   const selected = [...document.querySelectorAll("#run-scenarios input[type=checkbox]:checked")].map((input) => input.value);
@@ -821,7 +1076,7 @@ async function startProfileRun(event) {
     renderActiveRun();
     void pollActiveRun();
   } catch (error) {
-    toast(error.message);
+    toast(translateServerError(error.message));
     button.disabled = false;
     button.textContent = "Start run";
   }
@@ -863,10 +1118,20 @@ async function pollActiveRun() {
       state.activeRunTimer = null;
       const bundle = run.bundle;
       const profileId = state.activeRun.profileId;
+      let failureMessage = "";
+      if (run.summary.status === "failed" && bundle) {
+        try {
+          const detail = await api(`/api/results/${encodeURIComponent(bundle)}`);
+          const failed = (detail.trials || []).find((trial) => trial.execution?.error || trial.error);
+          failureMessage = translateServerError(failed?.execution?.error || failed?.error || "");
+        } catch {
+          // Keep the generic status message.
+        }
+      }
       await loadBase();
       state.activeRun = null;
       renderActiveRun();
-      toast(`Run ${run.status}.`);
+      toast(failureMessage ? `Run failed: ${failureMessage}` : `Run ${run.status}.`);
       if (profileId && bundle) navigate(`/agents/${encodeURIComponent(profileId)}/runs/${encodeURIComponent(bundle)}`);
       else if (bundle) navigate(`/runs/${encodeURIComponent(bundle)}`);
     } else if (run.status === "failed" || run.status === "cancelled") {
@@ -1208,16 +1473,16 @@ async function route() {
 function bind() {
   applyTheme(savedTheme() === "dark" ? "dark" : "light");
   $("theme-toggle").addEventListener("click", toggleTheme);
-  $("environment-open").addEventListener("click", () => void openEnvironment());
-  $("agent-environment").addEventListener("click", () => void openEnvironment());
-  $("profiles-empty-environment").addEventListener("click", () => void openEnvironment());
+  $("connect-open").addEventListener("click", () => void openConnect());
+  $("agent-connect").addEventListener("click", () => void openConnect());
+  $("profiles-empty-connect").addEventListener("click", () => void openConnect());
   $("profiles-refresh").addEventListener("click", async () => {
     try {
-      await loadBase();
+      await loadBase({ freshHealth: true });
       renderProfiles();
       toast("Profiles refreshed.");
     } catch (error) {
-      toast(error.message);
+      toast(translateServerError(error.message));
     }
   });
   $("agent-run").addEventListener("click", () => openRunDialog());
@@ -1238,9 +1503,9 @@ function bind() {
       if (event.target === sheet) sheet.close();
     });
   }
-  $("run-open-environment").addEventListener("click", () => {
+  $("run-open-connect").addEventListener("click", () => {
     closeDialog("run-dialog");
-    void openEnvironment();
+    void openConnect();
   });
   $("run-form").addEventListener("submit", startProfileRun);
   $("agent-settings-form").addEventListener("submit", async (event) => {
@@ -1259,21 +1524,22 @@ function bind() {
           concurrency: Number($("setting-concurrency").value) || 4,
         },
       });
-      await loadBase();
+      await loadBase({ freshHealth: true });
       state.profile = await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}`);
       renderAgent();
       $("settings-status").textContent = "Saved.";
       toast("Profile defaults saved.");
     } catch (error) {
       status.classList.add("warn");
-      status.textContent = error.message;
+      status.textContent = translateServerError(error.message);
     }
   });
   $("agent-deploy").addEventListener("click", async () => {
     if (!state.profile) return;
     const connectionId = $("deploy-connection").value;
-    if (!connectionId) {
-      toast("Connect an agent server first.");
+    const connection = state.connections.find((item) => item.id === connectionId);
+    if (!connection || connection.health?.status !== "online") {
+      toast(translateServerError(connection?.health?.error) || "Choose an online server first.");
       return;
     }
     const button = $("agent-deploy");
@@ -1288,12 +1554,12 @@ function bind() {
       });
       status.textContent = `Applied · v${result.version}`;
       toast(`Deployed ${result.profileId} · v${result.version}.`);
-      await loadBase();
+      await loadBase({ freshHealth: true });
       state.profile = await api(`/api/profiles/${encodeURIComponent(state.profile.profile.id)}`);
       renderAgent();
     } catch (error) {
       status.classList.add("warn");
-      status.textContent = error.message;
+      status.textContent = translateServerError(error.message);
     } finally {
       button.disabled = false;
     }
@@ -1331,13 +1597,13 @@ function bind() {
         },
       });
       $("connection-key").value = "";
-      await loadBase();
-      renderEnvironment();
+      await loadBase({ freshHealth: true });
+      renderConnectSheet();
       await refreshCurrentAgent();
       status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
-      toast(`Connected to ${result.connection.label}.`);
+      toast(`Connected to ${displayServerLabel(result.connection)}.`);
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = translateServerError(error.message);
       status.classList.add("warn");
     }
   });
@@ -1354,13 +1620,13 @@ function bind() {
           label: $("connection-label").value.trim(),
         },
       });
-      await loadBase();
-      renderEnvironment();
+      await loadBase({ freshHealth: true });
+      renderConnectSheet();
       await refreshCurrentAgent();
       status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
-      toast(`Connected to ${result.connection.label}.`);
+      toast(`Connected to ${displayServerLabel(result.connection)}.`);
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = translateServerError(error.message);
       status.classList.add("warn");
     }
   });
@@ -1391,33 +1657,33 @@ function bind() {
           if (result.status === "ready") {
             clearInterval(timer);
             status.textContent = "Connected.";
-            await loadBase();
-            renderEnvironment();
+            await loadBase({ freshHealth: true });
+            renderConnectSheet();
             await refreshCurrentAgent();
-            toast(`Connected to ${result.connection.label}.`);
+            toast(`Connected to ${displayServerLabel(result.connection)}.`);
           } else if (result.status === "error") {
             clearInterval(timer);
-            status.textContent = result.error;
+            status.textContent = translateServerError(result.error);
             status.classList.add("warn");
           }
         } catch (error) {
           clearInterval(timer);
-          status.textContent = error.message;
+          status.textContent = translateServerError(error.message);
           status.classList.add("warn");
         }
       }, 1000);
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = translateServerError(error.message);
       status.classList.add("warn");
     }
   });
   $("connections-refresh").addEventListener("click", async () => {
     try {
-      await loadBase();
-      renderEnvironment();
-      toast("Connections refreshed.");
+      await loadBase({ freshHealth: true });
+      renderConnectSheet();
+      toast("Servers refreshed.");
     } catch (error) {
-      toast(error.message);
+      toast(translateServerError(error.message));
     }
   });
   $("runtime-start").addEventListener("click", async () => {
@@ -1429,24 +1695,24 @@ function bind() {
         method: "POST",
         body: { profile: $("runtime-profile").value },
       });
-      toast(`Runtime ${result.runtime.id} ready.`);
-      await loadBase();
-      renderEnvironment();
+      toast(`Local ${result.runtime.profile} server ${result.runtime.id} is ready.`);
+      await loadBase({ freshHealth: true });
+      renderConnectSheet();
       await refreshCurrentAgent();
     } catch (error) {
-      toast(error.message);
+      toast(translateServerError(error.message));
     } finally {
       button.disabled = false;
-      button.textContent = "Start stack";
+      button.textContent = "Start";
     }
   });
   $("runtime-refresh").addEventListener("click", async () => {
     try {
-      await loadBase();
-      renderEnvironment();
-      toast("Runtimes refreshed.");
+      await loadBase({ freshHealth: true });
+      renderConnectSheet();
+      toast("Local servers refreshed.");
     } catch (error) {
-      toast(error.message);
+      toast(translateServerError(error.message));
     }
   });
   window.addEventListener("hashchange", () => { void route(); });

@@ -87,8 +87,10 @@ describe("Evals UI server", () => {
     const html = await page.text();
     expect(html).toContain("KasiTek Evals");
     expect(html).toContain("Agent profiles");
+    expect(html).toContain("Connect a server");
     expect(html).not.toContain('href="#/launch"');
     expect(html).not.toContain('data-nav="runs"');
+    expect(html).not.toContain("Environment</h2>");
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
@@ -362,6 +364,11 @@ describe("Evals UI server", () => {
       connectionId = created.body.connection.id;
       const agents = await json("/api/agents");
       expect(agents.body.agents.some((agent) => agent.connectionId === connectionId && agent.id === "agent-test")).toBe(true);
+      const health = await json("/api/connections/health?fresh=1");
+      const healthy = health.body.connections.find((connection) => connection.id === connectionId);
+      expect(healthy.health.status).toBe("online");
+      expect(healthy.health.agentCount).toBe(1);
+      expect(healthy.health.tenantId).toBe("tenant-test");
       const listed = await json("/api/connections");
       expect(listed.body.connections.some((connection) => connection.id === connectionId && !("apiKey" in connection))).toBe(true);
     } finally {

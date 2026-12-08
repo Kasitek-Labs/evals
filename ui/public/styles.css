@@ -286,6 +286,32 @@ h1, h2, h3, p { margin-top: 0; }
 .pill.warning { color: var(--warn); border-color: var(--warn-line); }
 .field-hint.warn { color: var(--warn); }
 
+.connect-button { gap: 7px; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); display: inline-block; flex: 0 0 auto; }
+.status-dot.online { background: var(--good); }
+.status-dot.warn { background: var(--warn); }
+.chevron { color: var(--muted); font-size: 9px; line-height: 1; }
+.connect-button.primary .chevron { color: var(--paper); }
+.row-error { color: var(--bad); white-space: normal; }
+option:disabled { color: var(--muted); }
+
+.readiness { border: 1px solid var(--line); padding: 14px 16px; display: grid; gap: 10px; }
+.readiness.ready { border-color: var(--good-line); }
+.readiness.not-ready { border-color: var(--warn-line); }
+.readiness.attention { border-color: var(--warn-line); background: var(--warning-soft, var(--surface-subtle)); }
+.readiness-head { display: flex; align-items: flex-start; gap: 10px; }
+.readiness-head .status-dot { margin-top: 7px; }
+.readiness-head strong { font-size: 15px; font-weight: 500; letter-spacing: -.01em; }
+.readiness-head p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.readiness-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-size: 12px; }
+.readiness-checks li { display: flex; align-items: flex-start; gap: 8px; }
+.check-mark { min-width: 13px; font-family: var(--mono); font-size: 11px; line-height: 1.5; }
+.readiness-checks li.ok .check-mark { color: var(--good); }
+.readiness-checks li.warn .check-mark { color: var(--warn); }
+.readiness-checks li.fail .check-mark { color: var(--bad); }
+.readiness-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.run-preflight { margin: 0 0 10px; border-left: 2px solid var(--accent); background: var(--accent-soft); padding: 8px 10px; font-size: 12px; color: var(--ink); }
+
 .profile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
 .profile-card { border: 1px solid var(--line); background: var(--surface); padding: 18px; display: grid; gap: 12px; align-content: start; }
 .profile-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; }
