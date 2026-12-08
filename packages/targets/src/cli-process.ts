@@ -13,7 +13,7 @@ import type {
   TrialExecution,
 } from "evals-contracts";
 import { asString, jsonObject } from "./template.js";
-import { trajectoryFrom } from "./trajectory.js";
+import { buildAtifTrajectory } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -168,22 +168,30 @@ export class CliProcessTargetAdapter implements TargetAdapter {
     } else if (!transcript.some((message) => message.role === "assistant") && finalOutput) {
       transcript.push({ role: "assistant", content: finalOutput });
     }
+    const metrics = {
+      latencyMs: Date.now() - started,
+      turns: task.turns.length,
+      modelCalls,
+      toolCalls: toolCalls.length,
+      totalTokens,
+      costUsd,
+    };
     return {
       status: result.timedOut ? "failed" : result.code === 0 ? "completed" : "failed",
       finalOutput,
       transcript,
       toolCalls,
       approvals: [],
-      metrics: {
-        latencyMs: Date.now() - started,
-        turns: task.turns.length,
-        modelCalls,
-        toolCalls: toolCalls.length,
-        totalTokens,
-        costUsd,
-      },
+      metrics,
       environmentOutcome: { state: {}, sideEffects: [] },
-      trajectory: trajectoryFrom(transcript, toolCalls),
+      trajectory: buildAtifTrajectory({
+        target: this.config,
+        task,
+        context,
+        transcript,
+        toolCalls,
+        metrics,
+      }),
       ...(result.timedOut ? { error: "CLI target timed out" } : result.code !== 0 ? { error: result.stderr.trim() || `exit ${result.code}` } : {}),
     };
   }

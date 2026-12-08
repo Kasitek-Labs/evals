@@ -12,6 +12,7 @@ const state = {
   trials: [],
   trialFilter: "all",
   activeTrial: null,
+  trajectoryView: "steps",
   runTab: "summary",
   activeRun: null,
   activeRunTimer: null,
@@ -1494,6 +1495,358 @@ function renderTrialList() {
   if (trials.length === 0) host.appendChild(el("p", "empty", "No trials in this view."));
 }
 
+function tryParseJson(value) {
+  if (typeof value !== "string") return { parsed: value, isJson: typeof value === "object" && value !== null };
+  const trimmed = value.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return { parsed: value, isJson: false };
+  try {
+    return { parsed: JSON.parse(trimmed), isJson: true };
+  } catch {
+    return { parsed: value, isJson: false };
+  }
+}
+
+function summarizeJsonValue(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return `[${value.length}]`;
+  if (typeof value === "object") {
+    const keys = Object.keys(value);
+    if (typeof value.error === "string") return `error: ${value.error.slice(0, 72)}`;
+    if (typeof value.outcome === "string") {
+      const extra = Array.isArray(value.snippets) ? ` · ${value.snippets.length} snippet${value.snippets.length === 1 ? "" : "s"}` : "";
+      return `${value.outcome}${extra}`;
+    }
+    if (keys.length === 0) return "{}";
+    return `{${keys.length} key${keys.length === 1 ? "" : "s"}}`;
+  }
+  const text = String(value);
+  return text.length > 80 ? `${text.slice(0, 77)}…` : text;
+}
+
+function normalizeAtifTrajectory(trial, detail) {
+  const execution = trial.execution || {};
+  const existing = execution.trajectory;
+  if (existing && typeof existing === "object" && !Array.isArray(existing) && String(existing.schema_version || "").startsWith("ATIF-v") && Array.isArray(existing.steps)) {
+    return existing;
+  }
+  const modelName = detail?.manifest?.runtime?.agent?.model || detail?.manifest?.target?.model || undefined;
+  const agentName = detail?.manifest?.runtime?.agent?.name || detail?.manifest?.target?.title || trial.targetId || "agent";
+  const steps = [];
+  const legacy = Array.isArray(existing) ? existing : null;
+  if (legacy && legacy.length > 0) {
+    let currentAgent = null;
+    const flushAgent = () => {
+      if (!currentAgent) return;
+      if (currentAgent.message || currentAgent.tool_calls?.length || currentAgent.observation?.results?.length) {
+        steps.push(currentAgent);
+      }
+      currentAgent = null;
+    };
+    const ensureAgent = (at) => {
+      if (!currentAgent) {
+        currentAgent = {
+          step_id: 0,
+          source: "agent",
+          ...(at ? { timestamp: at } : {}),
+          ...(modelName ? { model_name: modelName } : {}),
+        };
+      }
+      return currentAgent;
+    };
+    for (const item of legacy) {
+      if (item.type === "message") {
+        if (item.role === "user" || item.role === "system") {
+          flushAgent();
+          steps.push({ step_id: 0, source: item.role, ...(item.at ? { timestamp: item.at } : {}), message: item.content || "" });
+        } else if (item.role === "assistant") {
+          if (currentAgent && (currentAgent.tool_calls?.length || currentAgent.message)) flushAgent();
+          const step = ensureAgent(item.at);
+          step.message = item.content || "";
+          flushAgent();
+        }
+      } else if (item.type === "model_call") {
+        flushAgent();
+        ensureAgent(item.at);
+      } else if (item.type === "tool_call") {
+        const step = ensureAgent(item.at);
+        const callId = item.callId || `call_${(step.tool_calls?.length || 0) + 1}`;
+        step.tool_calls = step.tool_calls || [];
+        step.tool_calls.push({ tool_call_id: callId, function_name: item.name || "tool", arguments: item.arguments || {} });
+        if (item.result !== undefined || item.status) {
+          step.observation = step.observation || { results: [] };
+          step.observation.results.push({
+            source_call_id: callId,
+            content: typeof item.result === "string" ? item.result : item.result !== undefined ? JSON.stringify(item.result) : "",
+            ...(item.status ? { extra: { status: item.status } } : {}),
+          });
+        }
+      } else if (item.type === "approval") {
+        const step = ensureAgent(item.at);
+        step.observation = step.observation || { results: [] };
+        step.observation.results.push({
+          content: `Approval ${item.status || "event"} for ${item.name || "tool"}`,
+          extra: { kind: "approval", tool_name: item.name || "tool", decision: item.status, ...(item.arguments ? { arguments: item.arguments } : {}) },
+        });
+      }
+    }
+    flushAgent();
+  } else {
+    for (const msg of execution.transcript || []) {
+      steps.push({
+        step_id: 0,
+        source: msg.role === "user" || msg.role === "system" ? msg.role : "agent",
+        ...(msg.role === "assistant" && modelName ? { model_name: modelName } : {}),
+        message: msg.content || "",
+      });
+    }
+    if ((execution.toolCalls || []).length > 0) {
+      const toolStep = {
+        step_id: 0,
+        source: "agent",
+        ...(modelName ? { model_name: modelName } : {}),
+        tool_calls: execution.toolCalls.map((call) => ({
+          tool_call_id: call.id,
+          function_name: call.name,
+          arguments: call.arguments || {},
+        })),
+        observation: {
+          results: execution.toolCalls.map((call) => ({
+            source_call_id: call.id,
+            content: typeof call.result === "string" ? call.result : call.result !== undefined ? JSON.stringify(call.result) : "",
+            ...(call.status ? { extra: { status: call.status } } : {}),
+          })),
+        },
+      };
+      const insertAt = steps.length > 0 && steps[steps.length - 1].source === "agent" ? steps.length - 1 : steps.length;
+      steps.splice(insertAt, 0, toolStep);
+    }
+  }
+  steps.forEach((step, index) => { step.step_id = index + 1; });
+  const metrics = execution.metrics || {};
+  return {
+    schema_version: "ATIF-v1.8",
+    trajectory_id: `${trial.runId}:${trial.taskId}:${trial.trial}`,
+    agent: { name: agentName, version: "0.1.0", ...(modelName ? { model_name: modelName } : {}) },
+    steps,
+    final_metrics: {
+      ...(typeof metrics.inputTokens === "number" ? { total_prompt_tokens: metrics.inputTokens } : {}),
+      ...(typeof metrics.outputTokens === "number" ? { total_completion_tokens: metrics.outputTokens } : {}),
+      ...(typeof metrics.costUsd === "number" ? { total_cost_usd: metrics.costUsd } : {}),
+      total_steps: steps.length,
+      extra: {
+        ...(typeof metrics.latencyMs === "number" ? { latency_ms: metrics.latencyMs } : {}),
+        ...(typeof metrics.totalTokens === "number" ? { total_tokens: metrics.totalTokens } : {}),
+        ...(typeof metrics.modelCalls === "number" ? { model_calls: metrics.modelCalls } : {}),
+        ...(typeof metrics.toolCalls === "number" ? { tool_calls: metrics.toolCalls } : {}),
+      },
+    },
+  };
+}
+
+function renderJsonNode(keyName, value, depth, options = {}) {
+  const expandDepth = options.expandDepth ?? 2;
+  const forceState = options.forceState ?? null;
+  const isComplex = value !== null && typeof value === "object";
+  if (!isComplex) {
+    const line = el("div", "json-leaf");
+    if (keyName !== null) {
+      line.appendChild(el("span", "json-key", keyName));
+      line.appendChild(el("span", "json-sep", ": "));
+    }
+    if (typeof value === "string") {
+      const long = value.length > 220;
+      const span = el("span", "json-str", JSON.stringify(long ? `${value.slice(0, 220)}…` : value));
+      line.appendChild(span);
+      if (long) {
+        let expanded = false;
+        const more = el("button", "json-more", "Show more");
+        more.type = "button";
+        more.addEventListener("click", () => {
+          expanded = !expanded;
+          span.textContent = JSON.stringify(expanded ? value : `${value.slice(0, 220)}…`);
+          more.textContent = expanded ? "Show less" : "Show more";
+        });
+        line.appendChild(more);
+      }
+    } else if (typeof value === "number") {
+      line.appendChild(el("span", "json-num", String(value)));
+    } else if (typeof value === "boolean") {
+      line.appendChild(el("span", "json-bool", String(value)));
+    } else {
+      line.appendChild(el("span", "json-null", "null"));
+    }
+    return line;
+  }
+
+  const isArray = Array.isArray(value);
+  const entries = isArray ? value.map((item, idx) => [String(idx), item]) : Object.entries(value);
+  const isErrorNode = !isArray && (value.status === "error" || value.status === "denied" || typeof value.error === "string");
+  const details = document.createElement("details");
+  details.className = `json-branch${isErrorNode ? " is-error" : ""}`;
+  const defaultOpen = forceState !== null
+    ? forceState
+    : isErrorNode || (depth < expandDepth && entries.length <= 12);
+  details.open = defaultOpen;
+
+  const summary = document.createElement("summary");
+  summary.className = "json-summary";
+  if (keyName !== null) {
+    summary.appendChild(el("span", "json-key", keyName));
+    summary.appendChild(el("span", "json-sep", ": "));
+  }
+  summary.appendChild(el("span", "json-meta", summarizeJsonValue(value)));
+
+  const copyBtn = el("button", "json-copy", "Copy");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(value, null, 2));
+      toast("Copied JSON.");
+    } catch {
+      toast("Could not copy to clipboard.");
+    }
+  });
+  summary.appendChild(copyBtn);
+  details.appendChild(summary);
+
+  const children = el("div", "json-children");
+  for (const [childKey, childVal] of entries) {
+    const parsedChild = typeof childVal === "string" && childKey === "content" ? tryParseJson(childVal) : { parsed: childVal, isJson: false };
+    children.appendChild(renderJsonNode(childKey, parsedChild.isJson ? parsedChild.parsed : childVal, depth + 1, options));
+  }
+  details.appendChild(children);
+  return details;
+}
+
+function renderJsonTree(value, options = {}) {
+  const wrap = el("div", "json-tree");
+  wrap.appendChild(renderJsonNode(null, value, 0, options));
+  return wrap;
+}
+
+function trajectoryBundleFileFor(trial) {
+  const files = state.detail?.files || [];
+  const safeTask = String(trial.taskId || "task").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "task";
+  const expected = `trajectories/${safeTask}-trial-${trial.trial}.trajectory.json`;
+  return files.find((file) => file.path === expected)?.path || null;
+}
+
+function renderAtifAgentHeader(atif) {
+  const agent = atif.agent || {};
+  const box = el("div", "atif-agent");
+  const head = el("div", "atif-agent-head");
+  head.appendChild(el("strong", "atif-agent-name", agent.name || "Agent"));
+  const meta = [];
+  if (agent.version) meta.push(`v${agent.version}`);
+  if (agent.model_name) meta.push(agent.model_name);
+  if (meta.length) head.appendChild(el("span", "atif-agent-meta", meta.join(" · ")));
+  box.appendChild(head);
+  const definitions = Array.isArray(agent.tool_definitions) ? agent.tool_definitions : [];
+  if (definitions.length > 0) {
+    const details = document.createElement("details");
+    details.className = "atif-agent-tools";
+    details.appendChild(el("summary", "", `Tools (${definitions.length})`));
+    details.appendChild(renderJsonTree(definitions, { expandDepth: 2 }));
+    box.appendChild(details);
+  }
+  return box;
+}
+
+function renderAtifStepsView(atif) {
+  const container = el("div", "atif-steps");
+  container.appendChild(renderAtifAgentHeader(atif));
+  for (const step of atif.steps || []) {
+    const results = step.observation?.results || [];
+    const resultsByCall = new Map();
+    const looseResults = [];
+    for (const res of results) {
+      if (res.source_call_id) resultsByCall.set(res.source_call_id, res);
+      else looseResults.push(res);
+    }
+    const stepHasError = results.some((res) => res.extra?.status === "error" || res.extra?.status === "denied");
+
+    const card = el("div", `atif-step source-${step.source}${stepHasError ? " has-error" : ""}`);
+    const head = el("div", "atif-step-head");
+    head.appendChild(el("span", "atif-step-id", `Step ${step.step_id}`));
+    head.appendChild(el("span", `atif-source source-${step.source}`, step.source));
+    if (step.model_name) head.appendChild(el("span", "atif-model", step.model_name));
+    if (step.metrics) {
+      const parts = [];
+      if (typeof step.metrics.prompt_tokens === "number") parts.push(`in ${step.metrics.prompt_tokens}`);
+      if (typeof step.metrics.completion_tokens === "number") parts.push(`out ${step.metrics.completion_tokens}`);
+      if (typeof step.metrics.cached_tokens === "number" && step.metrics.cached_tokens > 0) parts.push(`cached ${step.metrics.cached_tokens}`);
+      if (typeof step.metrics.cost_usd === "number" && step.metrics.cost_usd > 0) parts.push(money(step.metrics.cost_usd));
+      if (parts.length) head.appendChild(el("span", "atif-step-metrics", parts.join(" · ")));
+    }
+    card.appendChild(head);
+
+    if (step.reasoning_content) {
+      const details = document.createElement("details");
+      details.className = "atif-reasoning";
+      details.appendChild(el("summary", "", "Reasoning"));
+      details.appendChild(el("div", "atif-message", step.reasoning_content));
+      card.appendChild(details);
+    }
+
+    if (step.message) {
+      card.appendChild(el("div", "atif-message", step.message));
+    }
+
+    for (const call of step.tool_calls || []) {
+      const obs = resultsByCall.get(call.tool_call_id);
+      const status = obs?.extra?.status || (obs ? "ok" : "pending");
+      const isErr = status === "error" || status === "denied";
+      const toolBox = el("div", `atif-tool${isErr ? " is-error" : ""}`);
+      const toolHead = el("div", "atif-tool-head");
+      toolHead.appendChild(el("span", "atif-tool-badge", "tool"));
+      toolHead.appendChild(el("span", "atif-tool-name", call.function_name));
+      toolHead.appendChild(el("span", `atif-tool-status status-${status}`, status));
+      toolBox.appendChild(toolHead);
+
+      if (call.arguments && Object.keys(call.arguments).length > 0) {
+        const argBlock = el("div", "atif-subblock");
+        argBlock.appendChild(el("span", "atif-sublabel", "Arguments"));
+        argBlock.appendChild(renderJsonTree(call.arguments, { expandDepth: 2 }));
+        toolBox.appendChild(argBlock);
+      }
+
+      if (obs) {
+        const parsed = tryParseJson(obs.content);
+        const obsDetails = document.createElement("details");
+        obsDetails.className = `atif-obs${isErr ? " is-error" : ""}`;
+        obsDetails.open = isErr || (!parsed.isJson && String(obs.content || "").length < 180);
+        const obsSummary = document.createElement("summary");
+        obsSummary.appendChild(el("span", "atif-sublabel", "Observation"));
+        obsSummary.appendChild(el("span", "atif-obs-summary", summarizeJsonValue(parsed.parsed)));
+        obsDetails.appendChild(obsSummary);
+        if (parsed.isJson) {
+          obsDetails.appendChild(renderJsonTree(parsed.parsed, { expandDepth: isErr ? 3 : 1 }));
+        } else {
+          obsDetails.appendChild(el("div", "atif-obs-text", String(obs.content || "")));
+        }
+        toolBox.appendChild(obsDetails);
+      }
+      card.appendChild(toolBox);
+    }
+
+    for (const res of looseResults) {
+      const isApproval = res.extra?.kind === "approval";
+      const status = res.extra?.status || res.extra?.decision || "";
+      const isErr = status === "error" || status === "denied";
+      const row = el("div", `atif-loose-obs${isErr ? " is-error" : ""}`);
+      row.appendChild(el("span", "atif-tool-badge", isApproval ? "approval" : "event"));
+      row.appendChild(el("span", "atif-loose-text", typeof res.content === "string" ? res.content : JSON.stringify(res.content)));
+      if (status) row.appendChild(el("span", `atif-tool-status status-${status}`, status));
+      card.appendChild(row);
+    }
+
+    container.appendChild(card);
+  }
+  return container;
+}
+
 function renderTrialDetail(trial) {
   const host = $("trial-detail");
   host.replaceChildren();
@@ -1517,30 +1870,77 @@ function renderTrialDetail(trial) {
 
   if (execution.error) host.appendChild(el("p", "trial-error", execution.error));
 
-  const trajectory = execution.trajectory?.length
-    ? execution.trajectory
-    : [
-        ...(execution.transcript || []).map((message) => ({ type: "message", role: message.role, content: message.content })),
-        ...(execution.toolCalls || []).map((call) => ({ type: "tool_call", name: call.name, callId: call.id, arguments: call.arguments, result: call.result, status: call.status })),
-        ...(execution.approvals || []).map((approval) => ({ type: "approval", name: approval.toolName, status: approval.decision, arguments: approval.arguments })),
-      ];
+  const atif = normalizeAtifTrajectory(trial, state.detail);
+  const trajHeader = el("div", "trajectory-toolbar");
+  const titleWrap = el("div", "trajectory-title-wrap");
+  titleWrap.appendChild(el("h4", "", "Trajectory"));
+  titleWrap.appendChild(el("span", "atif-badge", `${atif.schema_version} · ${atif.steps.length} step${atif.steps.length === 1 ? "" : "s"}`));
+  trajHeader.appendChild(titleWrap);
 
-  host.appendChild(el("h4", "", "Trajectory"));
-  const steps = el("div", "trajectory");
-  for (const step of trajectory) {
-    const row = el("div", `trajectory-step ${step.type}`);
-    const head = el("div", "trajectory-head");
-    head.appendChild(el("span", "trajectory-kind", step.type === "tool_call" ? "tool" : step.type === "model_call" ? "model" : step.type));
-    if (step.role) head.appendChild(el("span", "trajectory-role", step.role));
-    if (step.name) head.appendChild(el("span", "trajectory-name", step.name));
-    if (step.status) head.appendChild(el("span", "trajectory-status", step.status));
-    row.appendChild(head);
-    if (step.content) row.appendChild(el("div", "trajectory-content", step.content));
-    if (step.arguments && Object.keys(step.arguments).length) row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.arguments, null, 2)));
-    if (step.result !== undefined) row.appendChild(el("pre", "trajectory-json", JSON.stringify(step.result, null, 2)));
-    steps.appendChild(row);
-  }
-  host.appendChild(steps);
+  const controls = el("div", "trajectory-controls");
+  const stepsBtn = el("button", `traj-btn${state.trajectoryView === "steps" ? " active" : ""}`, "Steps");
+  stepsBtn.type = "button";
+  const jsonBtn = el("button", `traj-btn${state.trajectoryView === "json" ? " active" : ""}`, "JSON");
+  jsonBtn.type = "button";
+  const copyBtn = el("button", "traj-btn", "Copy ATIF");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(atif, null, 2));
+      toast("Copied ATIF trajectory.");
+    } catch {
+      toast("Could not copy to clipboard.");
+    }
+  });
+  const bundlePath = trajectoryBundleFileFor(trial);
+  const downloadEl = bundlePath && state.detailBundle
+    ? Object.assign(el("a", "traj-btn", "Download"), {
+        href: `/api/results/${encodeURIComponent(state.detailBundle)}/file?path=${encodeURIComponent(bundlePath)}`,
+        download: `${trial.taskId}-trial-${trial.trial}.trajectory.json`,
+      })
+    : (() => {
+        const btn = el("button", "traj-btn", "Download");
+        btn.type = "button";
+        btn.addEventListener("click", () => {
+          const blob = new Blob([`${JSON.stringify(atif, null, 2)}\n`], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = `${trial.taskId}-trial-${trial.trial}.trajectory.json`;
+          link.click();
+          URL.revokeObjectURL(url);
+        });
+        return btn;
+      })();
+
+  controls.append(stepsBtn, jsonBtn, copyBtn, downloadEl);
+  trajHeader.appendChild(controls);
+  host.appendChild(trajHeader);
+
+  const trajBody = el("div", "trajectory-body");
+  const renderTrajectoryBody = (forceTreeState = null) => {
+    trajBody.replaceChildren();
+    stepsBtn.classList.toggle("active", state.trajectoryView === "steps");
+    jsonBtn.classList.toggle("active", state.trajectoryView === "json");
+    if (state.trajectoryView === "json") {
+      const jsonBar = el("div", "json-toolbar");
+      const expandAll = el("button", "traj-btn", "Expand all");
+      expandAll.type = "button";
+      expandAll.addEventListener("click", () => renderTrajectoryBody(true));
+      const collapseAll = el("button", "traj-btn", "Collapse all");
+      collapseAll.type = "button";
+      collapseAll.addEventListener("click", () => renderTrajectoryBody(false));
+      jsonBar.append(expandAll, collapseAll);
+      trajBody.appendChild(jsonBar);
+      trajBody.appendChild(renderJsonTree(atif, { expandDepth: 3, forceState: forceTreeState }));
+    } else {
+      trajBody.appendChild(renderAtifStepsView(atif));
+    }
+  };
+  stepsBtn.addEventListener("click", () => { state.trajectoryView = "steps"; renderTrajectoryBody(); });
+  jsonBtn.addEventListener("click", () => { state.trajectoryView = "json"; renderTrajectoryBody(); });
+  renderTrajectoryBody();
+  host.appendChild(trajBody);
 
   if ((trial.grades || []).length) {
     host.appendChild(el("h4", "", "Graders"));

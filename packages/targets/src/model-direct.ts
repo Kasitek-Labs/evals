@@ -10,7 +10,7 @@ import type {
   TrialExecution,
 } from "evals-contracts";
 import { asString, getPath, jsonObject } from "./template.js";
-import { trajectoryFrom } from "./trajectory.js";
+import { buildAtifTrajectory } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -102,24 +102,32 @@ export class ModelDirectTargetAdapter implements TargetAdapter {
       ...messages.map((message) => ({ role: message.role, content: message.content })),
       { role: "assistant", content },
     ];
+    const metrics = {
+      latencyMs: Date.now() - started,
+      turns: task.turns.length,
+      modelCalls: 1,
+      toolCalls: 0,
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      costUsd: cost,
+    };
     return {
       status: "completed",
       finalOutput: content,
       transcript,
       toolCalls: [],
       approvals: [],
-      metrics: {
-        latencyMs: Date.now() - started,
-        turns: task.turns.length,
-        modelCalls: 1,
-        toolCalls: 0,
-        inputTokens,
-        outputTokens,
-        totalTokens: inputTokens + outputTokens,
-        costUsd: cost,
-      },
+      metrics,
       environmentOutcome: { state: {}, sideEffects: [] },
-      trajectory: trajectoryFrom(transcript, []),
+      trajectory: buildAtifTrajectory({
+        target: this.config,
+        task,
+        context,
+        transcript,
+        toolCalls: [],
+        metrics,
+      }),
     };
   }
 }
