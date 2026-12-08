@@ -11,6 +11,7 @@ const state = {
   detailBundle: null,
   trials: [],
   trialFilter: "all",
+  taskFilter: null,
   activeTrial: null,
   trajectoryView: "steps",
   runTab: "summary",
@@ -1461,8 +1462,15 @@ function renderRunSummary() {
   body.replaceChildren();
   for (const task of summary.tasks || []) {
     const row = document.createElement("tr");
+    const titleCell = el("td");
+    const link = el("button", "task-link", task.title);
+    link.type = "button";
+    link.title = "Open the trials for this task";
+    link.addEventListener("click", () => openTaskTrials(task.taskId));
+    titleCell.appendChild(link);
+    titleCell.appendChild(el("span", "task-link-arrow", "↗"));
+    row.appendChild(titleCell);
     for (const value of [
-      task.title,
       `${task.passed}/${task.attempts}`,
       percent(task.passAtK),
       percent(task.passPowerK),
@@ -1476,10 +1484,44 @@ function renderRunSummary() {
   }
 }
 
+function taskTitle(taskId) {
+  return state.detail?.suite?.tasks?.find((task) => task.id === taskId)?.title
+    || state.trials.find((trial) => trial.taskId === taskId)?.taskTitle
+    || taskId;
+}
+
+function renderTaskFilter() {
+  const host = $("trial-task-filter");
+  host.hidden = !state.taskFilter;
+  if (state.taskFilter) $("trial-task-filter-label").textContent = `Task: ${taskTitle(state.taskFilter)}`;
+}
+
+function openTaskTrials(taskId) {
+  state.taskFilter = taskId;
+  state.trialFilter = "all";
+  $("trial-filter-all").classList.add("active");
+  $("trial-filter-failed").classList.remove("active");
+  setRunTab("trials");
+  const trial = state.trials.find((item) => item.taskId === taskId);
+  if (!trial) {
+    toast(`No trials found for ${taskTitle(taskId)}.`);
+    renderTrialList();
+    return;
+  }
+  state.activeTrial = trial.trialId;
+  renderTrialList();
+  renderTrialDetail(trial);
+  requestAnimationFrame(() => $("trial-detail")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+}
+
 function renderTrialList() {
   const host = $("trial-list");
   host.replaceChildren();
-  const trials = state.trialFilter === "failed" ? state.trials.filter((trial) => !trial.passed) : state.trials;
+  let trials = state.taskFilter
+    ? state.trials.filter((trial) => trial.taskId === state.taskFilter)
+    : state.trials;
+  if (state.trialFilter === "failed") trials = trials.filter((trial) => !trial.passed);
+  renderTaskFilter();
   for (const trial of trials) {
     const metrics = trial.execution?.metrics || {};
     const button = el("button", `trial-item${trial.passed ? "" : " fail"}${state.activeTrial === trial.trialId ? " active" : ""}`,
@@ -1870,6 +1912,16 @@ function renderTrialDetail(trial) {
 
   if (execution.error) host.appendChild(el("p", "trial-error", execution.error));
 
+  const taskSpec = state.detail?.suite?.tasks?.find((task) => task.id === trial.taskId);
+  if (taskSpec) {
+    const details = document.createElement("details");
+    details.className = "task-definition";
+    details.open = state.taskFilter === trial.taskId;
+    details.appendChild(el("summary", "", "Task definition"));
+    details.appendChild(renderJsonTree(taskSpec, { expandDepth: 2 }));
+    host.appendChild(details);
+  }
+
   const atif = normalizeAtifTrajectory(trial, state.detail);
   const trajHeader = el("div", "trajectory-toolbar");
   const titleWrap = el("div", "trajectory-title-wrap");
@@ -1985,6 +2037,7 @@ async function openRunDetail(bundle, explicitProfileId) {
     state.trials = detail.trials || [];
     state.activeTrial = null;
     state.trialFilter = "all";
+    state.taskFilter = null;
     const profileId = explicitProfileId
       || detail.profileId
       || state.results.find((result) => result.bundle === bundle)?.profileId
@@ -2032,6 +2085,7 @@ async function openRunDetail(bundle, explicitProfileId) {
     }
     $("trial-filter-all").onclick = () => {
       state.trialFilter = "all";
+      state.taskFilter = null;
       $("trial-filter-all").classList.add("active");
       $("trial-filter-failed").classList.remove("active");
       renderTrialList();
@@ -2105,6 +2159,10 @@ function bind() {
   $("agent-releases-run").addEventListener("click", () => openRunDialog());
   $("active-run-stop").addEventListener("click", stopActiveRun);
   $("release-compare").addEventListener("click", updateReleaseCompare);
+  $("trial-task-filter-clear").addEventListener("click", () => {
+    state.taskFilter = null;
+    renderTrialList();
+  });
   for (const button of document.querySelectorAll("[data-agent-tab]")) {
     button.addEventListener("click", () => setAgentTab(button.dataset.agentTab));
   }
