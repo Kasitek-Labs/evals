@@ -150,6 +150,7 @@ async function writeOverride(file: string, port: number, profile: RuntimeProfile
       SERVER_TENANT_ID: \${EVALS_RUNTIME_TENANT_ID}
       SERVER_TENANT_NAME: Evals managed runtime
       SERVER_PRINCIPAL_ID: evals
+      SERVER_PRINCIPAL_ROLE: admin
       REGISTRATION_MODE: closed
       EXECUTION_MODE: ${executionMode}
       WORKER_INLINE: "${workerInline}"

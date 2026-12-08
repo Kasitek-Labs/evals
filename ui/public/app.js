@@ -16,6 +16,7 @@ const state = {
   activeRun: null,
   activeRunTimer: null,
   toastTimer: null,
+  provider: { connectionId: null, loading: false, error: null, data: null },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -670,6 +671,12 @@ function renderReadiness(detail) {
     connect.addEventListener("click", () => void openConnect());
     actions.appendChild(connect);
   }
+  if (latestError) {
+    const configure = el("button", "button secondary", "Configure provider");
+    configure.type = "button";
+    configure.addEventListener("click", () => openProviderSettings());
+    actions.appendChild(configure);
+  }
   if (latestError && latest) {
     const open = el("a", "button secondary", "Open release");
     open.href = `#/agents/${encodeURIComponent(detail.profile.id)}/runs/${encodeURIComponent(latest.bundle)}`;
@@ -743,10 +750,14 @@ function renderAgentTabs() {
   }
 }
 
-function setAgentTab(tab) {
+function setAgentTab(tab, options = {}) {
   if (!["scenarios", "releases", "settings"].includes(tab)) return;
   state.profileTab = tab;
   renderAgentTabs();
+  if (tab === "settings" && state.profile) {
+    renderProviderPanel(state.profile);
+    void ensureProviderConfig(state.profile, options.forceProvider === true);
+  }
 }
 
 function renderScenarios() {
@@ -868,6 +879,181 @@ function updateReleaseSelection() {
   $("release-compare").disabled = state.selectedReleases.size < 2;
 }
 
+function providerConnection(detail) {
+  const selected = selectedConnection(detail);
+  if (selected?.health?.status === "online") return selected;
+  return onlineConnections()[0];
+}
+
+function renderProviderPanel(detail) {
+  const current = $("provider-current");
+  const hint = $("provider-hint");
+  const form = $("provider-form");
+  if (!current || !hint || !form) return;
+  const connection = providerConnection(detail);
+  if (!connection) {
+    current.textContent = "No server";
+    hint.textContent = "Connect a server to configure a model provider.";
+    form.hidden = true;
+    return;
+  }
+  if (state.provider.connectionId !== connection.id || state.provider.loading) {
+    current.textContent = "Loading…";
+    hint.textContent = `Loading provider settings from ${displayServerLabel(connection)}…`;
+    form.hidden = true;
+    return;
+  }
+  if (state.provider.error) {
+    current.textContent = "Unavailable";
+    hint.textContent = state.provider.error;
+    form.hidden = true;
+    return;
+  }
+  const data = state.provider.data;
+  if (!data) {
+    current.textContent = "Unavailable";
+    hint.textContent = "Provider settings are not available.";
+    form.hidden = true;
+    return;
+  }
+
+  const saved = data.provider;
+  const presets = Array.isArray(data.presets) ? data.presets : [];
+  const presetSelect = $("provider-preset");
+  presetSelect.replaceChildren();
+  option(presetSelect, "", "Choose a provider");
+  for (const preset of presets) option(presetSelect, preset.id, preset.name || preset.id);
+  presetSelect.value = saved?.provider || "";
+
+  const preset = presets.find((item) => item.id === presetSelect.value);
+  $("provider-base-url").value = saved?.baseUrl || preset?.defaultBaseUrl || "";
+  $("provider-model").value = saved?.model || detail.profile.agent.model.model || "";
+  $("provider-api-key").value = "";
+  $("provider-api-key").placeholder = saved?.hasApiKey ? "Leave blank to keep the saved key" : "Provider API key";
+  $("provider-status").textContent = "";
+  current.textContent = saved
+    ? `${saved.name || saved.provider} · ${saved.model || "no model"}${saved.hasApiKey ? " · key saved" : ""}`
+    : "Not configured";
+  hint.textContent = `Credentials are stored on ${displayServerLabel(connection)} for this tenant. This profile requests ${detail.profile.agent.model.model}.`;
+  form.hidden = false;
+}
+
+async function ensureProviderConfig(detail, force = false) {
+  const connection = providerConnection(detail);
+  if (!connection) {
+    state.provider = { connectionId: null, loading: false, error: null, data: null };
+    renderProviderPanel(detail);
+    return;
+  }
+  if (!force && state.provider.connectionId === connection.id) {
+    renderProviderPanel(detail);
+    return;
+  }
+  if (connection.health?.role && connection.health.role !== "admin") {
+    state.provider = {
+      connectionId: connection.id,
+      loading: false,
+      error: "This server key does not have admin access to provider settings. Use an admin API key or configure the provider in the agent server UI.",
+      data: null,
+    };
+    renderProviderPanel(detail);
+    return;
+  }
+  state.provider = { connectionId: connection.id, loading: true, error: null, data: null };
+  renderProviderPanel(detail);
+  try {
+    const data = await api(`/api/connections/${encodeURIComponent(connection.id)}/provider`);
+    if (state.profile?.profile?.id !== detail.profile.id) return;
+    state.provider = { connectionId: connection.id, loading: false, error: null, data };
+  } catch (error) {
+    if (state.profile?.profile?.id !== detail.profile.id) return;
+    state.provider = {
+      connectionId: connection.id,
+      loading: false,
+      error: translateServerError(error.message),
+      data: null,
+    };
+  }
+  if (state.profile?.profile?.id === detail.profile.id) renderProviderPanel(detail);
+}
+
+async function saveProvider(event) {
+  event.preventDefault();
+  const detail = state.profile;
+  const connection = providerConnection(detail);
+  if (!detail || !connection) {
+    toast("Connect a server first.");
+    return;
+  }
+  const provider = $("provider-preset").value;
+  if (!provider) {
+    toast("Choose a provider.");
+    return;
+  }
+  const status = $("provider-status");
+  status.classList.remove("warn");
+  status.textContent = "Saving…";
+  try {
+    const result = await api(`/api/connections/${encodeURIComponent(connection.id)}/provider`, {
+      method: "PUT",
+      body: {
+        provider,
+        baseUrl: $("provider-base-url").value.trim(),
+        model: $("provider-model").value.trim(),
+        apiKey: $("provider-api-key").value.trim(),
+      },
+    });
+    state.provider = {
+      connectionId: connection.id,
+      loading: false,
+      error: null,
+      data: { ...state.provider.data, provider: result.provider },
+    };
+    renderProviderPanel(detail);
+    toast("Model provider saved.");
+  } catch (error) {
+    status.classList.add("warn");
+    status.textContent = translateServerError(error.message, detail.profile.agent.model.model);
+  }
+}
+
+async function testProvider() {
+  const detail = state.profile;
+  const connection = providerConnection(detail);
+  if (!detail || !connection) {
+    toast("Connect a server first.");
+    return;
+  }
+  const provider = $("provider-preset").value;
+  if (!provider) {
+    toast("Choose a provider.");
+    return;
+  }
+  const status = $("provider-status");
+  status.classList.remove("warn");
+  status.textContent = "Testing…";
+  try {
+    const result = await api(`/api/connections/${encodeURIComponent(connection.id)}/provider/test`, {
+      method: "POST",
+      body: {
+        provider,
+        baseUrl: $("provider-base-url").value.trim(),
+        model: $("provider-model").value.trim(),
+        apiKey: $("provider-api-key").value.trim(),
+      },
+    });
+    status.textContent = `Provider reachable${Number.isFinite(result.models) ? ` · ${result.models} models` : ""}.`;
+  } catch (error) {
+    status.classList.add("warn");
+    status.textContent = translateServerError(error.message, detail.profile.agent.model.model);
+  }
+}
+
+function openProviderSettings() {
+  setAgentTab("settings", { forceProvider: true });
+  requestAnimationFrame(() => $("provider-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+}
+
 function renderSettings() {
   const detail = state.profile;
   if (!detail) return;
@@ -932,6 +1118,9 @@ function renderSettings() {
   );
   deploySelect.value = preferredServer?.id || onlineConnections()[0]?.id || "";
   $("agent-deploy").disabled = onlineConnections().length === 0;
+
+  renderProviderPanel(detail);
+  if (state.profileTab === "settings") void ensureProviderConfig(detail);
 }
 
 async function openRunForProfile(id) {
@@ -1526,6 +1715,12 @@ function bind() {
     void openConnect();
   });
   $("run-form").addEventListener("submit", startProfileRun);
+  $("provider-form").addEventListener("submit", saveProvider);
+  $("provider-test").addEventListener("click", () => void testProvider());
+  $("provider-preset").addEventListener("change", () => {
+    const preset = (state.provider.data?.presets || []).find((item) => item.id === $("provider-preset").value);
+    if (preset?.defaultBaseUrl) $("provider-base-url").value = preset.defaultBaseUrl;
+  });
   $("agent-settings-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!state.profile) return;
