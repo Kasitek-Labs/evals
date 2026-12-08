@@ -10,7 +10,7 @@ import {
   type SuiteSpec,
   type SuiteValidationIssue,
   type TaskSpec,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import { SuiteValidationError } from "./errors.js";
 
 const MAX_SUITE_BYTES = 2_000_000;

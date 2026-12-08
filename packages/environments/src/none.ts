@@ -4,7 +4,7 @@ import type {
   EnvironmentPrepareContext,
   EnvironmentProvider,
   EnvironmentSpec,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 
 export class NoneEnvironmentProvider implements EnvironmentProvider {
   readonly kind = "none" as const;

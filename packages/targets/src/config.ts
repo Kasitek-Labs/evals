@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseDocument } from "yaml";
-import { targetConfigSchema, type TargetConfig } from "evals-contracts";
+import { targetConfigSchema, type TargetConfig } from "@kasitek/evals-contracts";
 
 const MAX_TARGET_BYTES = 500_000;
 const ajv = new Ajv2020({ allErrors: true, strict: false });

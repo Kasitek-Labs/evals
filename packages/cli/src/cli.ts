@@ -8,7 +8,7 @@ import {
   type RunSummary,
   type TaskSpec,
   type TrialResult,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import {
   EvalRunner,
   RunBundleReader,
@@ -27,12 +27,12 @@ import {
   startOAuthConnection,
   stopManagedRuntime,
   type RunProgressEvent,
-} from "evals-core";
-import { createEnvironmentRegistry } from "evals-environments";
+} from "@kasitek/evals-core";
+import { createEnvironmentRegistry } from "@kasitek/evals-environments";
 import {
   createTargetRegistry,
   loadTargetConfig,
-} from "evals-targets";
+} from "@kasitek/evals-targets";
 
 type Flags = Map<string, string[]>;
 interface Parsed {
@@ -227,7 +227,7 @@ async function profileCommand(parsed: Parsed): Promise<number> {
     const profiles = [];
     for (const entry of entries) {
       const raw = JSON.parse(await readFile(join(directory, entry), "utf8"));
-      const profile = (await import("evals-core")).validateAgentProfile(raw);
+      const profile = (await import("@kasitek/evals-core")).validateAgentProfile(raw);
       profiles.push({ file: join("profiles", entry), id: profile.id, title: profile.title, agent: profile.agent.name, model: profile.agent.model.model });
     }
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { profiles } }));

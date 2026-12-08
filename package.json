@@ -1,5 +1,5 @@
 {
-  "name": "evals",
+  "name": "@kasitek/evals",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -34,5 +34,13 @@
   },
   "dependencies": {
     "yaml": "^2.8.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iamenochchirima/evals.git"
+  },
+  "homepage": "https://github.com/iamenochchirima/evals#readme",
+  "bugs": {
+    "url": "https://github.com/iamenochchirima/evals/issues"
   }
 }

@@ -11,7 +11,7 @@ import type {
   TargetConfig,
   TaskSpec,
   TrialResult,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import { RunBundleWriter } from "./bundle.js";
 import { gradeTrial } from "./grader.js";
 import { redactValue } from "./redaction.js";
@@ -26,7 +26,7 @@ export interface RunOptions {
   suitePath: string;
   target: TargetConfig;
   targetPath?: string;
-  runtime?: import("evals-contracts").RunRuntimeMetadata;
+  runtime?: import("@kasitek/evals-contracts").RunRuntimeMetadata;
   targetAdapter: TargetAdapter;
   environmentResolver: EnvironmentResolver;
   k?: number;
@@ -90,7 +90,7 @@ export class EvalRunner {
       startedAt,
       harnessVersion: "0.1.0",
       target: redactValue(options.target) as unknown as TargetConfig,
-      ...(options.runtime ? { runtime: redactValue(options.runtime) as unknown as import("evals-contracts").RunRuntimeMetadata } : {}),
+      ...(options.runtime ? { runtime: redactValue(options.runtime) as unknown as import("@kasitek/evals-contracts").RunRuntimeMetadata } : {}),
       suite: { id: options.suite.id, title: options.suite.title, schemaVersion: options.suite.schemaVersion },
       source: { suitePath: options.suitePath, ...(options.targetPath ? { targetPath: options.targetPath } : {}) },
       cliArgs: options.cliArgs ?? [],

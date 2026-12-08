@@ -9,7 +9,7 @@ import type {
   TargetConfig,
   TaskSpec,
   TrialContext,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import {
   CliProcessTargetAdapter,
   FixtureTargetAdapter,

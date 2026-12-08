@@ -1,1 +1,1 @@
-export const packageName = "evals-cli";
+export const packageName = "@kasitek/evals-cli";

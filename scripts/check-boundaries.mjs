@@ -6,15 +6,15 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const packagesDir = join(root, "packages");
 
 const packageDeps = {
-  "evals-contracts": [],
-  "evals-core": ["evals-contracts"],
-  "evals-environments": ["evals-contracts"],
-  "evals-targets": ["evals-contracts"],
-  "evals-cli": [
-    "evals-contracts",
-    "evals-core",
-    "evals-environments",
-    "evals-targets",
+  "@kasitek/evals-contracts": [],
+  "@kasitek/evals-core": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-environments": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-targets": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-cli": [
+    "@kasitek/evals-contracts",
+    "@kasitek/evals-core",
+    "@kasitek/evals-environments",
+    "@kasitek/evals-targets",
   ],
 };
 
@@ -49,7 +49,7 @@ for (const entry of await readdir(packagesDir, { withFileTypes: true })) {
     continue;
   }
   for (const dep of Object.keys(pkg.dependencies ?? {})) {
-    if (dep.startsWith("evals-") && !allowed.includes(dep)) {
+    if (dep.startsWith("@kasitek/evals-") && !allowed.includes(dep)) {
       fail(`${pkg.name} may not depend on ${dep}`);
     }
   }
@@ -69,13 +69,13 @@ for (const [pkgName, pkgDir] of packageNames) {
       }
       if (specifier.startsWith(".")) continue;
       if (specifier.startsWith("node:")) {
-        if (pkgName === "evals-contracts") {
+        if (pkgName === "@kasitek/evals-contracts") {
           fail(`${relative(root, file)} imports node builtin in contracts`);
         }
         continue;
       }
-      if (specifier.startsWith("evals-")) {
-        const packageName = specifier.split("/")[0];
+      if (specifier.startsWith("@kasitek/evals-")) {
+        const packageName = specifier.split("/").slice(0, 2).join("/");
         if (!allowed.includes(packageName)) {
           fail(`${relative(root, file)} imports disallowed workspace package ${specifier}`);
         }

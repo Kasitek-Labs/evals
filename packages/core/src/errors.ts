@@ -1,4 +1,4 @@
-import type { SuiteValidationIssue } from "evals-contracts";
+import type { SuiteValidationIssue } from "@kasitek/evals-contracts";
 
 export class SuiteValidationError extends Error {
   constructor(

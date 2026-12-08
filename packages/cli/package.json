@@ -1,5 +1,5 @@
 {
-  "name": "evals-cli",
+  "name": "@kasitek/evals-cli",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,13 +16,26 @@
     "dist"
   ],
   "dependencies": {
-    "evals-contracts": "workspace:*",
-    "evals-core": "workspace:*",
-    "evals-environments": "workspace:*",
-    "evals-targets": "workspace:*"
+    "@kasitek/evals-contracts": "workspace:*",
+    "@kasitek/evals-core": "workspace:*",
+    "@kasitek/evals-environments": "workspace:*",
+    "@kasitek/evals-targets": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iamenochchirima/evals.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/iamenochchirima/evals#readme",
+  "bugs": {
+    "url": "https://github.com/iamenochchirima/evals/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

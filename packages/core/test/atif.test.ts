@@ -5,7 +5,7 @@ import {
   normalizeToAtifTrajectory,
   validateAtifTrajectory,
   type TrajectoryStep,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 
 describe("ATIF-v1.8 trajectory contracts", () => {
   it("normalizes legacy flat trajectory steps into grouped ATIF-v1.8 steps", () => {

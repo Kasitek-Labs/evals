@@ -8,7 +8,7 @@ import type {
   JsonObject,
   JsonValue,
   SideEffect,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 
 interface MockRoute {
   method?: string;

@@ -9,7 +9,7 @@ import type {
   JsonObject,
   JsonValue,
   SideEffect,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 
 interface Project { id: string; name: string }
 interface Item { id: string; title: string; projectId?: string; trashed: boolean }
