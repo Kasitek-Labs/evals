@@ -177,7 +177,7 @@ export async function startManagedRuntime(options: {
 } = {}): Promise<{ runtime: ManagedRuntimeRecord; connection: AgentConnection; agents: Awaited<ReturnType<typeof connectAgentServer>>["agents"] }> {
   const runner = options.runner ?? defaultRunner;
   const profile = options.profile ?? "lite";
-  const agentServerDir = resolve(options.agentServerDir ?? process.env.KASITEK_AGENT_SERVER_DIR ?? join(process.cwd(), "..", "kasitek-agent-server"));
+  const agentServerDir = resolve(options.agentServerDir ?? process.env.KASITEK_AGENT_SERVER_DIR ?? join(process.cwd(), "..", "agent-server"));
   const composeFile = join(agentServerDir, "docker-compose.yml");
   await access(composeFile).catch(() => {
     throw new Error(`agent-server compose file not found: ${composeFile}`);

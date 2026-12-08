@@ -127,7 +127,7 @@ The example is `profiles/faq-agent.json`, with policies in `profiles/fixtures/fa
 
 ## Managed runtime
 
-The **Agents** page can start a local agent-server stack from the sibling `kasitek-agent-server` checkout. The lite profile runs Postgres, API, worker, and knowledge worker; the full profile adds the execution engine. Docker or Podman must be installed and its daemon must be running.
+The **Agents** page can start a local agent-server stack from the sibling `agent-server` checkout. The lite profile runs Postgres, API, worker, and knowledge worker; the full profile adds the execution engine. Docker or Podman must be installed and its daemon must be running.
 
 ```sh
 pnpm exec kasitek-evals runtime start --profile lite
