@@ -3,6 +3,8 @@ import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/p
 import { join, relative, sep } from "node:path";
 import {
   BUNDLE_SCHEMA_VERSION,
+  isAtifTrajectory,
+  type AtifTrajectory,
   type RunManifest,
   type RunSummary,
   type SuiteSpec,
@@ -15,6 +17,12 @@ const SUITE = "suite.snapshot.json";
 const TRIALS = "trials.jsonl";
 const SUMMARY = "summary.json";
 const CHECKSUMS = "checksums.sha256";
+const TRAJECTORIES_DIR = "trajectories";
+
+export function trajectoryFileName(taskId: string, trial: number): string {
+  const safeTask = taskId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "task";
+  return `${TRAJECTORIES_DIR}/${safeTask}-trial-${trial}.trajectory.json`;
+}
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, "utf8");
@@ -62,6 +70,11 @@ export class RunBundleWriter {
 
   async appendTrial(trial: TrialResult): Promise<void> {
     await appendFile(join(this.dir, TRIALS), `${JSON.stringify(trial)}\n`, "utf8");
+    if (isAtifTrajectory(trial.execution.trajectory)) {
+      const targetPath = join(this.dir, trajectoryFileName(trial.taskId, trial.trial));
+      await mkdir(join(this.dir, TRAJECTORIES_DIR), { recursive: true });
+      await writeJson(targetPath, trial.execution.trajectory);
+    }
   }
 
   async writeSummary(summary: RunSummary): Promise<void> {
@@ -121,6 +134,10 @@ export class RunBundleReader {
           throw new BundleError(`Invalid trial line ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
         }
       });
+  }
+
+  async trajectory(taskId: string, trial: number): Promise<AtifTrajectory | undefined> {
+    return readJson<AtifTrajectory>(join(this.dir, trajectoryFileName(taskId, trial))).catch(() => undefined);
   }
 
   async verify(): Promise<{ ok: true; files: number }> {

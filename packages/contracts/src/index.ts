@@ -315,7 +315,7 @@ export interface TrialExecution {
   approvals: ApprovalRecord[];
   metrics: TrialMetrics;
   environmentOutcome?: EnvironmentOutcome;
-  trajectory?: TrajectoryStep[];
+  trajectory?: import("./atif.js").AtifTrajectory;
   error?: string;
 }
 
@@ -443,4 +443,5 @@ export function isJsonObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+export * from "./atif.js";
 export * from "./schema.js";

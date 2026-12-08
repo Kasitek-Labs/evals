@@ -8,7 +8,7 @@ import type {
   TrialContext,
   TrialExecution,
 } from "evals-contracts";
-import { trajectoryFrom } from "./trajectory.js";
+import { buildAtifTrajectory } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -53,26 +53,30 @@ export class FixtureTargetAdapter implements TargetAdapter {
     const toolCalls = reference.toolCalls ?? [];
     const approvals = reference.approvals ?? [];
     const status = reference.status ?? "completed";
+    const metrics = {
+      latencyMs: 0,
+      turns: task.turns.length,
+      modelCalls: task.turns.length,
+      toolCalls: toolCalls.length,
+      ...reference.metrics,
+    };
     return {
       status,
       finalOutput,
       transcript,
       toolCalls,
       approvals,
-      metrics: {
-        latencyMs: 0,
-        turns: task.turns.length,
-        modelCalls: task.turns.length,
-        toolCalls: toolCalls.length,
-        ...reference.metrics,
-      },
+      metrics,
       environmentOutcome: reference.outcome ?? { state: {}, sideEffects: [] },
-      trajectory: [
-        ...(transcript.some((message) => message.role === "user")
-          ? []
-          : task.turns.map((turn) => ({ type: "message" as const, role: "user" as const, content: turn.content }))),
-        ...trajectoryFrom(transcript, toolCalls, approvals),
-      ],
+      trajectory: buildAtifTrajectory({
+        target: this.config,
+        task,
+        context,
+        transcript,
+        toolCalls,
+        approvals,
+        metrics,
+      }),
       ...(reference.error ? { error: reference.error } : {}),
     };
   }

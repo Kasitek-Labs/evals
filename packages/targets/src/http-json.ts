@@ -1,18 +1,19 @@
-import type {
-  CanonicalMessage,
-  HealthCheckResult,
-  JsonObject,
-  JsonValue,
-  TargetAdapter,
-  TargetCapabilities,
-  TargetConfig,
-  TaskSpec,
-  ToolCallRecord,
-  TrialContext,
-  TrialExecution,
+import {
+  isAtifTrajectory,
+  type CanonicalMessage,
+  type HealthCheckResult,
+  type JsonObject,
+  type JsonValue,
+  type TargetAdapter,
+  type TargetCapabilities,
+  type TargetConfig,
+  type TaskSpec,
+  type ToolCallRecord,
+  type TrialContext,
+  type TrialExecution,
 } from "evals-contracts";
 import { asString, getPath, interpolateTemplate, jsonObject } from "./template.js";
-import { trajectoryFrom } from "./trajectory.js";
+import { buildAtifTrajectory } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -142,23 +143,34 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
     const transcript = messagesFrom(getPath(payload, this.config.response?.transcriptPath), finalOutput, task);
     const toolCalls = toolCallsFrom(getPath(payload, this.config.response?.toolCallsPath));
     const metrics = jsonObject(getPath(payload, this.config.response?.metricsPath) ?? getPath(payload, "metrics") ?? getPath(payload, "usage"));
+    const rawTrajectory = getPath(payload, "trajectory");
+    const executionMetrics = {
+      latencyMs: Date.now() - started,
+      turns: task.turns.length,
+      modelCalls: typeof metrics.modelCalls === "number" ? metrics.modelCalls : task.turns.length,
+      toolCalls: toolCalls.length,
+      ...(typeof metrics.totalTokens === "number" ? { totalTokens: metrics.totalTokens } : {}),
+      ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
+      ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
+      ...(typeof metrics.costUsd === "number" ? { costUsd: metrics.costUsd } : {}),
+    };
     return {
       status: response.ok ? "completed" : "failed",
       finalOutput,
       transcript,
       toolCalls,
       approvals: [],
-      metrics: {
-        latencyMs: Date.now() - started,
-        turns: task.turns.length,
-        modelCalls: typeof metrics.modelCalls === "number" ? metrics.modelCalls : task.turns.length,
-        toolCalls: toolCalls.length,
-        ...(typeof metrics.totalTokens === "number" ? { totalTokens: metrics.totalTokens } : {}),
-        ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
-        ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
-        ...(typeof metrics.costUsd === "number" ? { costUsd: metrics.costUsd } : {}),
-      },
-      trajectory: trajectoryFrom(transcript, toolCalls),
+      metrics: executionMetrics,
+      trajectory: isAtifTrajectory(rawTrajectory)
+        ? rawTrajectory
+        : buildAtifTrajectory({
+            target: this.config,
+            task,
+            context,
+            transcript,
+            toolCalls,
+            metrics: executionMetrics,
+          }),
       ...(!response.ok ? { error: `HTTP target returned ${response.status}` } : {}),
     };
   }

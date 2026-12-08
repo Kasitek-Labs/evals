@@ -3,7 +3,12 @@ import { spawn } from "node:child_process";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { RunSummary, TaskSpec, TrialResult } from "evals-contracts";
+import {
+  normalizeToAtifTrajectory,
+  type RunSummary,
+  type TaskSpec,
+  type TrialResult,
+} from "evals-contracts";
 import {
   EvalRunner,
   RunBundleReader,
@@ -48,7 +53,7 @@ function usage(): string {
   evals validate <suite> [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression] [--json]
-  evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--json]
+  evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--atif] [--json]
   evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
   evals connect <url> --api-key <key> [--label NAME] [--json]
   evals connect <url> --browser [--label NAME] [--json]
@@ -433,6 +438,20 @@ async function inspectCommand(parsed: Parsed): Promise<number> {
     if (flag(parsed.flags, "trial") && String(trial.trial) !== flag(parsed.flags, "trial")) return false;
     return true;
   });
+  if (has(parsed.flags, "atif")) {
+    const trajectories = filtered.map((trial) =>
+      normalizeToAtifTrajectory(trial.execution.trajectory, {
+        agent: { name: trial.targetId },
+        trajectoryId: `${trial.runId}:${trial.taskId}:${trial.trial}`,
+        transcript: trial.execution.transcript,
+        toolCalls: trial.execution.toolCalls,
+        approvals: trial.execution.approvals,
+        metrics: trial.execution.metrics,
+      }),
+    );
+    console.log(JSON.stringify(trajectories.length === 1 ? trajectories[0] : trajectories, null, 2));
+    return 0;
+  }
   if (jsonMode(parsed.flags)) {
     console.log(JSON.stringify({ ok: true, data: { summary, trials: filtered } }));
     return 0;
@@ -448,9 +467,31 @@ async function inspectCommand(parsed: Parsed): Promise<number> {
     for (const grade of trial.grades) {
       console.log(`  [${grade.status}] ${grade.label}: ${grade.message}`);
     }
-    console.log(`  transcript:`);
-    for (const message of trial.execution.transcript) {
-      console.log(`    ${message.role}: ${message.content.slice(0, 300)}`);
+    const atif = normalizeToAtifTrajectory(trial.execution.trajectory, {
+      agent: { name: trial.targetId },
+      trajectoryId: `${trial.runId}:${trial.taskId}:${trial.trial}`,
+      transcript: trial.execution.transcript,
+      toolCalls: trial.execution.toolCalls,
+      approvals: trial.execution.approvals,
+      metrics: trial.execution.metrics,
+    });
+    console.log(`  trajectory (${atif.schema_version}, ${atif.steps.length} steps):`);
+    for (const step of atif.steps) {
+      const modelTag = step.model_name ? ` · ${step.model_name}` : "";
+      console.log(`    Step ${step.step_id} [${step.source}${modelTag}]`);
+      if (step.message) console.log(`      message: ${step.message.slice(0, 300)}`);
+      const obsByCall = new Map<string, string>();
+      for (const res of step.observation?.results ?? []) {
+        if (res.source_call_id) {
+          const text = typeof res.content === "string" ? res.content : JSON.stringify(res.content);
+          obsByCall.set(res.source_call_id, text);
+        }
+      }
+      for (const call of step.tool_calls ?? []) {
+        console.log(`      tool: ${call.function_name}(${JSON.stringify(call.arguments).slice(0, 200)})`);
+        const obs = obsByCall.get(call.tool_call_id);
+        if (obs) console.log(`        -> ${obs.slice(0, 240)}`);
+      }
     }
   }
   return filtered.some((trial) => !trial.passed) && has(parsed.flags, "failed") ? 1 : 0;

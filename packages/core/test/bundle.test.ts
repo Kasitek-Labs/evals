@@ -103,4 +103,34 @@ describe("Run Bundle I/O", () => {
     await expect(reader.verify()).rejects.toThrow(/checksums/);
     expect(await readFile(join(dir, "manifest.json"), "utf8")).toContain("run-1");
   });
+
+  it("writes standalone Harbor-compatible ATIF trajectory files and verifies checksums", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-atif-"));
+    const writer = await RunBundleWriter.create({ dir, manifest, suite });
+    await writer.appendTrial({
+      ...trial,
+      trialId: "hello:1",
+      execution: {
+        ...trial.execution,
+        trajectory: {
+          schema_version: "ATIF-v1.8",
+          session_id: "sess-1",
+          trajectory_id: "run-1:hello:1",
+          agent: { name: "fixture", version: "0.1.0" },
+          steps: [
+            { step_id: 1, source: "user", message: "hello" },
+            { step_id: 2, source: "agent", message: "hello" },
+          ],
+          final_metrics: { total_steps: 2 },
+        },
+      },
+    });
+    await writer.writeSummary(summary);
+    await writer.finalize();
+    const reader = await RunBundleReader.open(dir);
+    expect((await reader.verify()).ok).toBe(true);
+    const saved = await reader.trajectory("hello", 1);
+    expect(saved?.schema_version).toBe("ATIF-v1.8");
+    expect(saved?.steps).toHaveLength(2);
+  });
 });

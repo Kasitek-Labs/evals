@@ -233,15 +233,75 @@ h1, h2, h3, p { margin-top: 0; }
 .metric-chip strong { font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .trial-detail h4 { margin: 18px 0 8px; font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
 .trial-error { color: var(--bad); background: var(--danger-soft); padding: 8px 10px; font-size: 12px; }
-.trajectory { display: grid; gap: 6px; border-left: 1px solid var(--line-strong); padding-left: 12px; }
-.trajectory-step { border-bottom: 1px solid var(--line); padding: 6px 0 8px; font-size: 12px; }
-.trajectory-head { display: flex; align-items: center; gap: 8px; }
-.trajectory-kind { font-family: var(--mono); font-size: 9px; text-transform: uppercase; color: var(--accent); min-width: 48px; }
-.trajectory-role { font-size: 10px; text-transform: uppercase; color: var(--muted); }
-.trajectory-name { font-family: var(--mono); font-size: 11px; }
-.trajectory-status { margin-left: auto; font-size: 10px; text-transform: uppercase; color: var(--muted); }
-.trajectory-content { margin-top: 4px; white-space: pre-wrap; line-height: 1.45; }
-.trajectory-json { margin: 5px 0 0; max-height: 180px; overflow: auto; background: var(--log-bg); color: var(--log-ink); padding: 8px 10px; font-family: var(--mono); font-size: 10px; white-space: pre-wrap; }
+.trajectory-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 18px 0 10px; }
+.trajectory-title-wrap { display: flex; align-items: center; gap: 8px; }
+.trajectory-toolbar h4 { margin: 0; }
+.atif-badge { font-family: var(--mono); font-size: 10px; color: var(--muted); border: 1px solid var(--line); padding: 2px 6px; background: var(--surface-subtle); }
+.trajectory-controls { display: flex; flex-wrap: wrap; gap: 4px; }
+.traj-btn { display: inline-flex; align-items: center; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); font: inherit; font-size: 11px; padding: 4px 8px; cursor: pointer; text-decoration: none; }
+.traj-btn:hover { background: var(--hover); }
+.traj-btn.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.atif-steps { display: grid; gap: 10px; }
+.atif-agent { border: 1px solid var(--line); background: var(--surface-subtle); padding: 9px 12px; font-size: 12px; }
+.atif-agent-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.atif-agent-name { font-size: 14px; font-weight: 500; }
+.atif-agent-meta { color: var(--muted); font-family: var(--mono); font-size: 10px; }
+.atif-agent-tools { margin-top: 7px; border-top: 1px solid var(--line); padding-top: 6px; }
+.atif-agent-tools summary { cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+.atif-agent-tools .json-tree { margin-top: 6px; background: var(--surface); }
+.atif-step { border: 1px solid var(--line); border-left: 3px solid var(--line-strong); background: var(--surface); padding: 10px 12px; font-size: 12px; }
+.atif-step.source-user { border-left-color: var(--ink); background: var(--surface-subtle); }
+.atif-step.source-agent { border-left-color: var(--accent); }
+.atif-step.has-error { border-left-color: var(--bad); }
+.atif-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.atif-step-id { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.atif-source { font-family: var(--mono); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; padding: 1px 5px; border: 1px solid var(--line-strong); color: var(--ink); }
+.atif-source.source-agent { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
+.atif-model { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.atif-step-metrics { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.atif-message { white-space: pre-wrap; line-height: 1.5; margin: 4px 0 6px; color: var(--ink); }
+.atif-reasoning { border: 1px dashed var(--line-strong); padding: 6px 8px; margin: 6px 0; background: var(--surface-subtle); }
+.atif-reasoning summary { cursor: pointer; font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.atif-tool { border: 1px solid var(--line); background: var(--surface-subtle); padding: 8px 10px; margin-top: 8px; }
+.atif-tool.is-error { border-color: var(--bad-line); background: var(--danger-soft); }
+.atif-tool-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.atif-tool-badge { font-family: var(--mono); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.atif-tool-name { font-family: var(--mono); font-size: 12px; font-weight: 500; }
+.atif-tool-status { margin-left: auto; font-family: var(--mono); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; padding: 1px 5px; border: 1px solid var(--line); color: var(--muted); }
+.atif-tool-status.status-ok, .atif-tool-status.status-approved { border-color: var(--good-line); color: var(--good); }
+.atif-tool-status.status-error, .atif-tool-status.status-denied { border-color: var(--bad-line); color: var(--bad); }
+.atif-subblock { margin-top: 6px; }
+.atif-sublabel { display: inline-block; font-family: var(--mono); font-size: 9px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 3px; }
+.atif-obs { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.atif-obs summary { cursor: pointer; display: flex; align-items: center; gap: 8px; list-style: none; }
+.atif-obs summary::before { content: "▸"; font-size: 10px; color: var(--muted); }
+.atif-obs[open] > summary::before { content: "▾"; }
+.atif-obs-summary { font-family: var(--mono); font-size: 11px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atif-obs.is-error .atif-obs-summary { color: var(--bad); }
+.atif-obs-text { margin-top: 6px; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+.atif-loose-obs { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); background: var(--surface-subtle); font-size: 11px; }
+.atif-loose-obs.is-error { border-color: var(--bad-line); background: var(--danger-soft); }
+.atif-loose-text { flex: 1; font-family: var(--mono); font-size: 11px; }
+.json-toolbar { display: flex; gap: 4px; margin-bottom: 8px; }
+.json-tree { font-family: var(--mono); font-size: 11px; line-height: 1.5; background: var(--surface); border: 1px solid var(--line); padding: 8px 10px; overflow-x: auto; }
+.json-children { padding-left: 14px; border-left: 1px solid var(--line); margin-left: 4px; }
+.json-branch { margin: 1px 0; }
+.json-branch.is-error > .json-summary { color: var(--bad); }
+.json-summary { cursor: pointer; display: flex; align-items: center; gap: 4px; padding: 1px 0; list-style: none; }
+.json-summary::before { content: "▸"; font-size: 9px; color: var(--muted); width: 10px; flex-shrink: 0; }
+.json-branch[open] > .json-summary::before { content: "▾"; }
+.json-leaf { padding: 1px 0 1px 14px; word-break: break-word; }
+.json-key { color: var(--ink); font-weight: 500; }
+.json-sep { color: var(--muted); }
+.json-meta { color: var(--muted); }
+.json-str { color: var(--good); white-space: pre-wrap; }
+.json-num { color: var(--accent); }
+.json-bool { color: var(--warn); }
+.json-null { color: var(--muted); font-style: italic; }
+.json-copy, .json-more { margin-left: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 9px; padding: 0 5px; cursor: pointer; }
+.json-copy { opacity: 0; }
+.json-summary:hover .json-copy, .json-copy:focus-visible { opacity: 1; color: var(--ink); }
+.json-more:hover { color: var(--ink); border-color: var(--line-strong); }
 .output-file { border: 1px solid var(--line); margin: 6px 0; }
 .output-file summary { cursor: pointer; padding: 8px 10px; font-family: var(--mono); font-size: 11px; background: var(--tab-active-bg); }
 .output-file .code { margin: 0; max-height: 280px; }

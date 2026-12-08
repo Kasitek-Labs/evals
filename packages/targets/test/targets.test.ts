@@ -153,7 +153,28 @@ apiKey: "\${API_KEY}"
     const { baseUrl } = await listen((request, response) => {
       const url = request.url ?? "/";
       if (url === "/health") return json(response, 200, { status: "ok" });
-      if (url === "/v1/agents/agent-1") return json(response, 200, { agent: { id: "agent-1" } });
+      if (url === "/v1/agents/agent-1") {
+        return json(response, 200, {
+          agent: { id: "agent-1", name: "Test Agent" },
+          versions: [{
+            id: "v1",
+            version: 1,
+            config: {
+              instructions: "You are a test agent.",
+              tuning: "Be brief.",
+              model: { model: "deepseek-chat" },
+              builtinTools: ["web_search"],
+              knowledgeBaseIds: ["kb1"],
+              tools: [{
+                name: "echo",
+                description: "Echo a value.",
+                inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+              }],
+            },
+          }],
+          deployments: [],
+        });
+      }
       if (url === "/v1/sessions" && request.method === "POST") return json(response, 200, { sessionId: "s1" });
       if (url === "/v1/sessions/s1/messages" && request.method === "POST") return json(response, 200, { runId: "r1" });
       if (url === "/v1/runs/r1") return json(response, 200, { run: { id: "r1", status: "completed", output: { output: "hello from server" } }, events });
@@ -167,13 +188,27 @@ apiKey: "\${API_KEY}"
       }
       return json(response, 404, { error: { message: `unexpected ${url}` } });
     });
-    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1", model: "deepseek-chat" });
     const adapter = new AgentServerTargetAdapter(config);
     expect((await adapter.healthCheck()).ok).toBe(true);
     const execution = await adapter.runTrial(task(), await context(config));
     expect(execution.finalOutput).toBe("hello from server");
     expect(execution.toolCalls).toHaveLength(1);
     expect(execution.metrics.totalTokens).toBe(30);
+    expect(execution.trajectory?.schema_version).toBe("ATIF-v1.8");
+    expect(execution.trajectory?.session_id).toBe("s1");
+    expect(execution.trajectory?.agent.name).toBe("Test Agent");
+    expect(execution.trajectory?.agent.version).toBe("1");
+    const systemStep = execution.trajectory?.steps.find((step) => step.source === "system");
+    expect(systemStep?.step_id).toBe(1);
+    expect(systemStep?.message).toBe("You are a test agent.");
+    expect(systemStep?.extra?.tuning).toBe("Be brief.");
+    const definitions = JSON.stringify(execution.trajectory?.agent.tool_definitions);
+    expect(definitions).toContain('"name":"echo"');
+    expect(definitions).toContain('"name":"search_knowledge"');
+    expect(definitions).toContain('"name":"web_search"');
+    expect(execution.trajectory?.steps.some((step) => step.source === "agent" && step.tool_calls?.[0]?.function_name === "echo")).toBe(true);
+    expect(execution.trajectory?.steps.some((step) => step.observation?.results.some((res) => res.source_call_id === "c1"))).toBe(true);
   });
 
   it("waits for and resolves KasiTek approvals", async () => {
