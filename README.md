@@ -217,6 +217,8 @@ Exit codes: `0` success, `1` evaluation or gate failure, `2` usage/config error,
 - [Contracts and schemas](docs/contracts.md)
 - [Run results](results/README.md)
 
+- [Security policy](SECURITY.md)
+
 ## Related repositories
 
 - [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — embeddable agent loop and contracts.
