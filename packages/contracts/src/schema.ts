@@ -191,7 +191,7 @@ const task = {
 
 export const suiteSchema = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "https://kasitek.local/schemas/evals-suite-1.0.json",
+  $id: "https://evals.local/schemas/evals-suite-1.0.json",
   type: "object",
   required: ["schemaVersion", "id", "title", "suiteKind", "tasks"],
   properties: {
@@ -208,13 +208,13 @@ export const suiteSchema = {
 
 export const targetConfigSchema = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "https://kasitek.local/schemas/evals-target-1.0.json",
+  $id: "https://evals.local/schemas/evals-target-1.0.json",
   type: "object",
   required: ["id", "title", "adapter"],
   properties: {
     id: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,119}$" },
     title: { type: "string", minLength: 1, maxLength: 200 },
-    adapter: { enum: ["fixture", "kasitek-server", "http-json", "cli-process", "model-direct"] },
+    adapter: { enum: ["fixture", "agent-server", "http-json", "cli-process", "model-direct"] },
     baseUrl: { type: "string" },
     apiKey: { type: "string" },
     agentId: { type: "string" },

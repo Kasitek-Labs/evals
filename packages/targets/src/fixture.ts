@@ -7,7 +7,7 @@ import type {
   TaskSpec,
   TrialContext,
   TrialExecution,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import { trajectoryFrom } from "./trajectory.js";
 
 const capabilities: TargetCapabilities = {

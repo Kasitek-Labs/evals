@@ -56,7 +56,7 @@ describe("agent-server connections", () => {
     const stored = JSON.parse(await readFile(path, "utf8"));
     expect(stored.connections[0].apiKey).toBe("secret-key");
     const resolved = await resolveAgentTarget(result.connection.id, "agent-1", path);
-    expect(resolved.target).toMatchObject({ adapter: "kasitek-server", agentId: "agent-1", deploymentId: "deployment-1" });
+    expect(resolved.target).toMatchObject({ adapter: "agent-server", agentId: "agent-1", deploymentId: "deployment-1" });
     expect(await listConnectedAgents(result.connection)).toHaveLength(1);
     expect(await removeConnection(result.connection.id, path)).toBe(true);
     expect(await loadConnections(path)).toHaveLength(0);

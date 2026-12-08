@@ -1,5 +1,5 @@
 {
-  "name": "@kasitek/evals-core",
+  "name": "evals-core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,7 +13,7 @@
     "dist"
   ],
   "dependencies": {
-    "@kasitek/evals-contracts": "workspace:*",
+    "evals-contracts": "workspace:*",
     "ajv": "^8.17.1",
     "json-source-map": "^0.6.1",
     "yaml": "^2.8.1"

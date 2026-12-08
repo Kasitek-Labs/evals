@@ -1,4 +1,4 @@
-import type { RunSummary, TaskSummary, TrialResult } from "@kasitek/evals-contracts";
+import type { RunSummary, TaskSummary, TrialResult } from "evals-contracts";
 
 function combination(n: number, k: number): number {
   if (k < 0 || k > n) return 0;

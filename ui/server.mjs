@@ -735,5 +735,5 @@ export async function startUiServer({ port = Number(process.env.EVALS_UI_PORT ??
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const server = await startUiServer();
   const address = server.address();
-  console.log(`kasitek-evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : process.env.EVALS_UI_PORT ?? 4320}`);
+  console.log(`evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : process.env.EVALS_UI_PORT ?? 4320}`);
 }

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseDocument } from "yaml";
-import { targetConfigSchema, type TargetConfig } from "@kasitek/evals-contracts";
+import { targetConfigSchema, type TargetConfig } from "evals-contracts";
 
 const MAX_TARGET_BYTES = 500_000;
 const ajv = new Ajv2020({ allErrors: true, strict: false });
@@ -38,14 +38,14 @@ export function validateTargetConfig(raw: unknown): TargetConfig {
     );
   }
   const config = raw as TargetConfig;
-  if (["kasitek-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
+  if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
     throw new TargetConfigError(`${config.adapter} requires baseUrl`);
   }
-  if (config.adapter === "kasitek-server" && !config.apiKey) {
-    throw new TargetConfigError("kasitek-server requires apiKey");
+  if (config.adapter === "agent-server" && !config.apiKey) {
+    throw new TargetConfigError("agent-server requires apiKey");
   }
-  if (config.adapter === "kasitek-server" && !config.agentId) {
-    throw new TargetConfigError("kasitek-server requires agentId");
+  if (config.adapter === "agent-server" && !config.agentId) {
+    throw new TargetConfigError("agent-server requires agentId");
   }
   if (config.adapter === "cli-process" && !config.command) {
     throw new TargetConfigError("cli-process requires command");

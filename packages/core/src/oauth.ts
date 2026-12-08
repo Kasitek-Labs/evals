@@ -49,7 +49,7 @@ export function oauthAuthorizationUrl(input: {
 }): string {
   const url = new URL("/ui/oauth/authorize", normalizeAgentServerUrl(input.baseUrl));
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", "kasitek-evals");
+  url.searchParams.set("client_id", "evals");
   url.searchParams.set("redirect_uri", input.redirectUri);
   url.searchParams.set("state", input.state);
   url.searchParams.set("code_challenge", input.challenge);
@@ -69,7 +69,7 @@ export async function exchangeOAuthCode(input: {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       grant_type: "authorization_code",
-      client_id: "kasitek-evals",
+      client_id: "evals",
       code: input.code,
       redirect_uri: input.redirectUri,
       code_verifier: input.verifier,

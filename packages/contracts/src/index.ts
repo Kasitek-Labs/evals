@@ -254,7 +254,7 @@ export interface TargetPricing {
 export interface TargetConfig {
   id: string;
   title: string;
-  adapter: "fixture" | "kasitek-server" | "http-json" | "cli-process" | "model-direct";
+  adapter: "fixture" | "agent-server" | "http-json" | "cli-process" | "model-direct";
   baseUrl?: string;
   apiKey?: string;
   agentId?: string;

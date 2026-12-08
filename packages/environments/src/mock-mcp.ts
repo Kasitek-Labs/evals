@@ -9,7 +9,7 @@ import type {
   JsonObject,
   JsonValue,
   SideEffect,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 
 interface Project { id: string; name: string }
 interface Item { id: string; title: string; projectId?: string; trashed: boolean }
@@ -218,7 +218,7 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
         reply({
           protocolVersion: "2025-03-26",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "kasitek-mock-mcp", version: "0.1.0" },
+          serverInfo: { name: "mock-mcp", version: "0.1.0" },
         });
         return;
       }

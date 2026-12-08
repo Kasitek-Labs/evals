@@ -1,4 +1,4 @@
-import type { TargetConfig } from "@kasitek/evals-contracts";
+import type { TargetConfig } from "evals-contracts";
 
 export interface AgentServerIdentity {
   tenantId: string;
@@ -242,7 +242,7 @@ export function targetConfigForAgent(
   return {
     id: `agent-${agent.id}`,
     title: agent.name,
-    adapter: "kasitek-server",
+    adapter: "agent-server",
     baseUrl: connection.baseUrl,
     apiKey: connection.apiKey,
     agentId: agent.id,

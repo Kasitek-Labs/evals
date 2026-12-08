@@ -1,4 +1,4 @@
-import type { JsonValue } from "@kasitek/evals-contracts";
+import type { JsonValue } from "evals-contracts";
 
 export function interpolateTemplate(value: unknown, vars: Record<string, string>): unknown {
   if (typeof value === "string") {

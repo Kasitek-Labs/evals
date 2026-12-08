@@ -9,12 +9,12 @@ import type {
   TargetConfig,
   TaskSpec,
   TrialContext,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import {
   CliProcessTargetAdapter,
   FixtureTargetAdapter,
   HttpJsonTargetAdapter,
-  KasitekServerTargetAdapter,
+  AgentServerTargetAdapter,
   ModelDirectTargetAdapter,
   parseTargetText,
   redactTargetConfig,
@@ -167,8 +167,8 @@ apiKey: "\${API_KEY}"
       }
       return json(response, 404, { error: { message: `unexpected ${url}` } });
     });
-    const config = base("kasitek-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
-    const adapter = new KasitekServerTargetAdapter(config);
+    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const adapter = new AgentServerTargetAdapter(config);
     expect((await adapter.healthCheck()).ok).toBe(true);
     const execution = await adapter.runTrial(task(), await context(config));
     expect(execution.finalOutput).toBe("hello from server");
@@ -204,8 +204,8 @@ apiKey: "\${API_KEY}"
       }
       return json(response, 404, { error: { message: `unexpected ${url}` } });
     });
-    const config = base("kasitek-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
-    const execution = await new KasitekServerTargetAdapter(config).runTrial(
+    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const execution = await new AgentServerTargetAdapter(config).runTrial(
       { ...task(), turns: [{ content: "refund", approvals: [{ tool: "refund_create", decision: "approve" }] }] },
       await context(config),
     );

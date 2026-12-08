@@ -1,4 +1,4 @@
-import type { RunSummary } from "@kasitek/evals-contracts";
+import type { RunSummary } from "evals-contracts";
 
 export interface ComparisonTask {
   taskId: string;

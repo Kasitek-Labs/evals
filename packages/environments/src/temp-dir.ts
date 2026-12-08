@@ -9,7 +9,7 @@ import type {
   JsonObject,
   JsonValue,
   SideEffect,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 
 interface TempDirSeed {
   files?: Record<string, string>;
@@ -34,7 +34,7 @@ export class TempDirEnvironmentProvider implements EnvironmentProvider {
   readonly kind = "temp-dir" as const;
 
   async prepare(context: EnvironmentPrepareContext): Promise<EnvironmentHandle> {
-    const root = await mkdtemp(join(tmpdir(), "kasitek-evals-"));
+    const root = await mkdtemp(join(tmpdir(), "evals-"));
     const seed = seedOf(context.environment.seed);
     for (const directory of seed.directories ?? []) {
       await mkdir(join(root, directory), { recursive: true });

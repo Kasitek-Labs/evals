@@ -10,7 +10,7 @@ import type {
   ToolCallRecord,
   TrialContext,
   TrialExecution,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import { asString, getPath, interpolateTemplate, jsonObject } from "./template.js";
 import { trajectoryFrom } from "./trajectory.js";
 

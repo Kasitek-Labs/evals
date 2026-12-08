@@ -76,7 +76,7 @@ describe("browser OAuth connection", () => {
     expect(result.connection.authType).toBe("oauth");
     expect(result.connection.tenantId).toBe("tenant-1");
     expect(result.agents[0]?.name).toBe("Test Agent");
-    expect(tokenBody).toMatchObject({ grant_type: "authorization_code", client_id: "kasitek-evals", code: "test-code" });
+    expect(tokenBody).toMatchObject({ grant_type: "authorization_code", client_id: "evals", code: "test-code" });
     const stored = await loadConnections(connectionsPath);
     expect(stored).toHaveLength(1);
     expect(stored[0]?.apiKey).toBe("oauth-token");

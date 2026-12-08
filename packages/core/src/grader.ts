@@ -8,7 +8,7 @@ import {
   type TargetCapabilities,
   type TaskSpec,
   type TrialExecution,
-} from "@kasitek/evals-contracts";
+} from "evals-contracts";
 import { asText, deepEqual, getPath, jsonEvidence } from "./path.js";
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
