@@ -1,4 +1,4 @@
-import type { TargetAdapter, TargetConfig } from "evals-contracts";
+import type { TargetAdapter, TargetConfig } from "@kasitek/evals-contracts";
 import { FixtureTargetAdapter } from "./fixture.js";
 import { HttpJsonTargetAdapter } from "./http-json.js";
 import { AgentServerTargetAdapter } from "./agent-server.js";

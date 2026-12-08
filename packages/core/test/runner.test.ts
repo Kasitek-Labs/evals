@@ -9,7 +9,7 @@ import type {
   TargetAdapter,
   TargetConfig,
   TrialExecution,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import { EvalRunner } from "../src/runner.js";
 import { RunBundleReader } from "../src/bundle.js";
 

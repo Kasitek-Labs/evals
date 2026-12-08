@@ -1,4 +1,4 @@
-import type { TargetConfig } from "evals-contracts";
+import type { TargetConfig } from "@kasitek/evals-contracts";
 
 export interface AgentServerIdentity {
   tenantId: string;

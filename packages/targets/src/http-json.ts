@@ -11,7 +11,7 @@ import {
   type ToolCallRecord,
   type TrialContext,
   type TrialExecution,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import { asString, getPath, interpolateTemplate, jsonObject } from "./template.js";
 import { buildAtifTrajectory } from "./trajectory.js";
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { GraderSpec, TargetCapabilities, TaskSpec, TrialExecution } from "evals-contracts";
+import type { GraderSpec, TargetCapabilities, TaskSpec, TrialExecution } from "@kasitek/evals-contracts";
 import { gradeTrial } from "../src/grader.js";
 
 const capabilities: TargetCapabilities = {

@@ -11,7 +11,7 @@ import {
   type ToolCallRecord,
   type TrialContext,
   type TrialMetrics,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 
 export interface BuildAtifOptions {
   target: TargetConfig;

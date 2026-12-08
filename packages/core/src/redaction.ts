@@ -1,4 +1,4 @@
-import { isJsonObject, type JsonObject, type JsonValue } from "evals-contracts";
+import { isJsonObject, type JsonObject, type JsonValue } from "@kasitek/evals-contracts";
 
 const SECRET_KEY = /(api[_-]?key|token|secret|password|authorization|cookie|session|credential)/i;
 const SECRET_PATTERNS: Array<[RegExp, string]> = [

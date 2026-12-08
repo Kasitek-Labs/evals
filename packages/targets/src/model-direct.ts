@@ -8,7 +8,7 @@ import type {
   TaskSpec,
   TrialContext,
   TrialExecution,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import { asString, getPath, jsonObject } from "./template.js";
 import { buildAtifTrajectory } from "./trajectory.js";
 

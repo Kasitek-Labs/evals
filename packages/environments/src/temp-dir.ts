@@ -9,7 +9,7 @@ import type {
   JsonObject,
   JsonValue,
   SideEffect,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 
 interface TempDirSeed {
   files?: Record<string, string>;

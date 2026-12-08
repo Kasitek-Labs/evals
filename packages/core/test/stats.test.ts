@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TrialResult } from "evals-contracts";
+import type { TrialResult } from "@kasitek/evals-contracts";
 import { passAtK, passPowerK, percentile, summarizeRun } from "../src/stats.js";
 
 function trial(id: string, passed: boolean, latency = 100): TrialResult {

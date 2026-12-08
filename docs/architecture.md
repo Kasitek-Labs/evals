@@ -11,11 +11,11 @@ environments  targets
 
 ## Packages
 
-- `evals-contracts` — public types and JSON schemas. No runtime dependencies.
-- `evals-core` — suite loading, validation, redaction, grading, scoring, statistics, Run Bundles, runner, comparison.
-- `evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
-- `evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
-- `evals-cli` — the `evals` binary.
+- `@kasitek/evals-contracts` — public types and JSON schemas. No runtime dependencies.
+- `@kasitek/evals-core` — suite loading, validation, redaction, grading, scoring, statistics, Run Bundles, runner, comparison.
+- `@kasitek/evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
+- `@kasitek/evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
+- `@kasitek/evals-cli` — the `evals` binary.
 - `ui/` — zero-bundler local cockpit and its localhost API.
 
 ## Trial lifecycle

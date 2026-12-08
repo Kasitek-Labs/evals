@@ -17,7 +17,7 @@ import {
   type ToolCallRecord,
   type TrialContext,
   type TrialExecution,
-} from "evals-contracts";
+} from "@kasitek/evals-contracts";
 import { asString, getPath, jsonObject } from "./template.js";
 
 const capabilities: TargetCapabilities = {
