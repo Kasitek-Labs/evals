@@ -1,0 +1,34 @@
+{
+  "name": "@kasitek/evals-ui",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./server.d.ts",
+      "default": "./server.mjs"
+    }
+  },
+  "files": [
+    "server.mjs",
+    "server.d.ts",
+    "public"
+  ],
+  "dependencies": {
+    "@kasitek/evals-contracts": "workspace:*",
+    "@kasitek/evals-core": "workspace:*",
+    "yaml": "^2.8.1"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kasitek-Labs/evals.git",
+    "directory": "packages/ui"
+  },
+  "homepage": "https://github.com/Kasitek-Labs/evals#readme",
+  "bugs": {
+    "url": "https://github.com/Kasitek-Labs/evals/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

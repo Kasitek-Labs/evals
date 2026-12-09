@@ -18,7 +18,8 @@
     "@kasitek/evals-contracts": "workspace:*",
     "@kasitek/evals-core": "workspace:*",
     "@kasitek/evals-environments": "workspace:*",
-    "@kasitek/evals-targets": "workspace:*"
+    "@kasitek/evals-targets": "workspace:*",
+    "@kasitek/evals-ui": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

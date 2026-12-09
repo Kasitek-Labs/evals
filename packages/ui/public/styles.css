@@ -468,3 +468,34 @@ td.bad { color: var(--bad); }
   .sheet { width: calc(100vw - 16px); max-height: calc(100vh - 16px); }
   .sheet-head, .sheet > form, .sheet > section, .sheet > details { padding-left: 14px; padding-right: 14px; }
 }
+
+.overview-lists { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.overview-list { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.overview-list h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.overview-list ul { margin: 0; padding-left: 16px; font-size: 12px; }
+.overview-list li { margin: 2px 0; }
+.overview-dimension-head { margin-top: 14px; }
+.dimension-chip { border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 11px; cursor: pointer; }
+.dimension-chip.active { border-color: var(--accent); background: var(--accent-soft, rgba(80, 120, 255, .12)); }
+.provenance-diff { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.provenance-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 11px; }
+.provenance-item strong { display: block; color: var(--muted); font-family: var(--sans, inherit); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
+.trace-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.trace-column { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.trace-column h4 { margin: 0 0 8px; }
+.trace-step { margin-bottom: 8px; font-size: 12px; }
+.trace-step .meta { display: block; }
+.trace-tool { font-family: var(--mono); font-size: 11px; padding-left: 10px; }
+@media (max-width: 900px) {
+  .overview-lists { grid-template-columns: 1fr; }
+  .trace-columns { grid-template-columns: 1fr; }
+}
+
+.trial-detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trial-detail-head h3 { margin: 0; }
+.annotation-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.annotation-bar .button { padding: 4px 9px; font-size: 11px; }
+.annotation-bar .button.active { border-color: var(--accent); color: var(--accent); }
+.annotation-bar input { min-width: 180px; flex: 1; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; font-size: 12px; }
+.bad { color: var(--bad, #d33); }
+.good { color: var(--good, #178a4c); }

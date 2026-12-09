@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -188,6 +188,19 @@ describe("evals CLI", () => {
     const payload = JSON.parse(logs.at(-1)!);
     expect(payload.ok).toBe(true);
     expect(payload.data.suite).toBe("cli-smoke");
+  });
+
+  it("initializes a standalone eval workspace without overwriting", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-init-"));
+    expect(await main(["init", dir])).toBe(0);
+    const suite = await readFile(join(dir, "suites", "smoke", "smoke.yaml"), "utf8");
+    expect(suite).toContain("id: smoke");
+    const target = await readFile(join(dir, "targets", "fixture.yaml"), "utf8");
+    expect(target).toContain("adapter: fixture");
+    await writeFile(join(dir, "targets", "fixture.yaml"), "id: custom\n", "utf8");
+    expect(await main(["init", dir])).toBe(0);
+    expect(logs.at(-2)).toContain("0 file(s) created");
+    expect(await readFile(join(dir, "targets", "fixture.yaml"), "utf8")).toBe("id: custom\n");
   });
 
   it("runs when invoked through a symlink", async () => {
