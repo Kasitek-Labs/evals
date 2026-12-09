@@ -63,6 +63,7 @@ export class SqliteEvalStore implements EvalStore {
     if (this.db) return;
     if (this.path !== ":memory:") await mkdir(dirname(this.path), { recursive: true });
     const db = new DatabaseSync(this.path);
+    db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA foreign_keys = OFF;");
     this.migrate(db);
