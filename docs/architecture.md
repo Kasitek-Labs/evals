@@ -37,6 +37,14 @@ environments  targets
 
 `evals db import [resultsDir]` indexes existing v0.1.0 and v0.2.0 bundles idempotently, so old evidence directories become queryable without being rewritten. `evals baseline set <runIdOrBundle>` promotes a run to the active baseline for its `profile:<id>::suite:<id>` or `target:<id>::suite:<id>` scope; `evals baseline show` and `evals baseline history` inspect the active baseline and prior promotions.
 
+## Regression analysis
+
+`analyzeRegression(baseline, candidate)` joins trials by task and produces a `RegressionReport`. Infra-error trials are excluded from pass rates so provider outages never count as agent regressions. Each task transition includes baseline and candidate rates, a percentage-point delta, a Wilson interval, and a two-sided Fisher exact p-value.
+
+A drop is `regressed` when the result is statistically significant, or when only one trial was available. Multi-trial drops with `p >= 0.05` are `borderline`; `evals confirm` re-runs those tasks with a higher `--trials` value and marks the original regression `confirmed` or `resolved`. Security failures are reported separately as `security_regression`. The report also carries a provenance diff, comparability warnings (suite, target, model, prompt, tools, evaluator, trial-count or task-set changes), dimension deltas, and failure-bucket shifts.
+
+Negative transitions are stored in `eval_regressions` with an `open` triage status. `evals regressions update` moves them to `confirmed`, `waived`, or `resolved`. `evals hygiene` flags flaky tasks (pass/fail oscillation within or across runs), chronically failing tasks, and saturated tasks.
+
 ## Failure model
 
 - **Agent failure:** the target returns a completed or failed execution; deterministic graders decide pass/fail.

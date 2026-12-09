@@ -54,13 +54,14 @@ export class SqliteEvalStore implements EvalStore {
   private db?: DatabaseSync;
 
   constructor(options: SqliteEvalStoreOptions = {}) {
-    this.path = resolve(options.path ?? process.env.EVALS_DB_PATH ?? join(process.cwd(), ".runtime", "evals.db"));
+    const path = options.path ?? process.env.EVALS_DB_PATH ?? join(process.cwd(), ".runtime", "evals.db");
+    this.path = path === ":memory:" ? path : resolve(path);
     this.clock = options.now ?? now;
   }
 
   async init(): Promise<void> {
     if (this.db) return;
-    await mkdir(dirname(this.path), { recursive: true });
+    if (this.path !== ":memory:") await mkdir(dirname(this.path), { recursive: true });
     const db = new DatabaseSync(this.path);
     db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA journal_mode = WAL;");
@@ -213,6 +214,21 @@ export class SqliteEvalStore implements EvalStore {
     );
   }
 
+  async getSuiteSnapshot(suiteHash: string): Promise<SuiteSnapshotRecord | undefined> {
+    const value = this.requireDb().prepare("select * from eval_suite_snapshots where suite_hash = ?").get(suiteHash);
+    if (!value) return undefined;
+    const item = row(value);
+    return {
+      suiteHash: String(item.suite_hash),
+      suiteId: String(item.suite_id),
+      title: String(item.title),
+      suiteKind: String(item.suite_kind) as SuiteSnapshotRecord["suiteKind"],
+      taskCount: Number(item.task_count),
+      spec: parseJson(item.spec_json, {} as SuiteSnapshotRecord["spec"]),
+      createdAt: String(item.created_at),
+    };
+  }
+
   async saveRun(record: StoredRunRecord): Promise<void> {
     this.requireDb().prepare(`
       insert into eval_runs(run_id, profile_id, suite_id, suite_hash, target_id, target_adapter, status, started_at, completed_at, manifest_json, summary_json, artifact_prefix)
@@ -324,6 +340,7 @@ export class SqliteEvalStore implements EvalStore {
     if (filter.profileId) { clauses.push("profile_id = ?"); args.push(filter.profileId); }
     if (filter.suiteId) { clauses.push("suite_id = ?"); args.push(filter.suiteId); }
     if (filter.targetId) { clauses.push("target_id = ?"); args.push(filter.targetId); }
+    if (filter.experimentId) { clauses.push("json_extract(manifest_json, '$.experimentId') = ?"); args.push(filter.experimentId); }
     if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
     const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
     const limit = Math.max(1, Math.min(1000, filter.limit ?? 100));
@@ -427,6 +444,7 @@ export class SqliteEvalStore implements EvalStore {
     const args: string[] = [];
     if (filter.baselineRunId) { clauses.push("baseline_run_id = ?"); args.push(filter.baselineRunId); }
     if (filter.candidateRunId) { clauses.push("candidate_run_id = ?"); args.push(filter.candidateRunId); }
+    if (filter.taskId) { clauses.push("task_id = ?"); args.push(filter.taskId); }
     if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
     const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
     const values = this.requireDb().prepare(`select * from eval_regressions ${where} order by created_at desc limit ?`).all(...args, filter.limit ?? 200);
@@ -478,29 +496,36 @@ export class SqliteEvalStore implements EvalStore {
     if (filter.suiteId) { clauses.push("r.suite_id = ?"); args.push(filter.suiteId); }
     const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
     const values = this.requireDb().prepare(`
-      select r.profile_id, r.suite_id, e.task_id, e.run_id, e.passed
+      select e.task_id, e.run_id, count(*) as total, sum(e.passed) as passed
       from eval_results e join eval_runs r on r.run_id = e.run_id
       ${where}
+      group by e.task_id, e.run_id
     `).all(...args);
-    const tasks = new Map<string, { runs: Set<string>; passed: number; total: number }>();
+    const tasks = new Map<string, { runRates: number[]; passed: number; total: number }>();
     for (const value of values) {
       const item = row(value);
       const taskId = String(item.task_id);
-      const current = tasks.get(taskId) ?? { runs: new Set<string>(), passed: 0, total: 0 };
-      current.runs.add(String(item.run_id));
-      current.total += 1;
-      current.passed += Number(item.passed) > 0 ? 1 : 0;
+      const total = Number(item.total);
+      const passed = Number(item.passed);
+      const current = tasks.get(taskId) ?? { runRates: [], passed: 0, total: 0 };
+      current.runRates.push(total > 0 ? passed / total : 0);
+      current.total += total;
+      current.passed += passed;
       tasks.set(taskId, current);
     }
     const flaky: TaskHygieneReport["flaky"] = [];
     const chronicallyFailing: TaskHygieneReport["chronicallyFailing"] = [];
     const saturated: TaskHygieneReport["saturated"] = [];
     for (const [taskId, item] of tasks) {
-      const runs = item.runs.size;
-      if (runs < 2) continue;
+      const runs = item.runRates.length;
+      if (runs < 1 || item.total < 2) continue;
       const passRate = item.total > 0 ? item.passed / item.total : 0;
-      const variance = passRate * (1 - passRate);
-      if (variance >= 0.1) flaky.push({ taskId, runs, passRate, variance });
+      const mean = runs > 0 ? item.runRates.reduce((sum, rate) => sum + rate, 0) / runs : passRate;
+      const variance = runs > 1
+        ? item.runRates.reduce((sum, rate) => sum + (rate - mean) ** 2, 0) / runs
+        : passRate * (1 - passRate);
+      const oscillates = item.passed > 0 && item.passed < item.total;
+      if (oscillates || variance > 0.0001) flaky.push({ taskId, runs, passRate, variance });
       if (passRate <= 0.2) chronicallyFailing.push({ taskId, runs, passRate });
       if (passRate >= 0.95) saturated.push({ taskId, runs, passRate });
     }

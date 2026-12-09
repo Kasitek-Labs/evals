@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   normalizeToAtifTrajectory,
+  type RegressionRecord,
+  type RegressionReport,
   type RunSummary,
   type TaskSpec,
   type TrialResult,
@@ -15,6 +17,8 @@ import {
   LocalArtifactStore,
   RunBundleReader,
   SqliteEvalStore,
+  analyzeRegression,
+  analyzeTaskHygiene,
   applyAgentProfile,
   compareSummaries,
   connectAgentServer,
@@ -26,11 +30,14 @@ import {
   loadConnections,
   managedRuntimeLogs,
   loadSuite,
+  persistRegressions,
   publicConnection,
   resolveAgentTarget,
   startManagedRuntime,
   startOAuthConnection,
   stopManagedRuntime,
+  tasksToConfirm,
+  type RegressionRun,
   type RunProgressEvent,
 } from "@kasitek/evals-core";
 import { createEnvironmentRegistry } from "@kasitek/evals-environments";
@@ -60,7 +67,12 @@ function usage(): string {
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
   evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--atif] [--json]
-  evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
+  evals compare <baseline> <candidate...> [--baseline ID] [--experiment ID] [--format table|markdown|json] [--db PATH] [--no-db]
+  evals regressions list [--status open|confirmed|waived|resolved] [--db PATH] [--json]
+  evals regressions update <id> --status <confirmed|waived|resolved> [--note NOTE] [--db PATH] [--json]
+  evals confirm <candidateRunId> [--baseline ID] [--trials N] [--db PATH] [--json]
+  evals annotate <runId> --task ID [--trial N] --label pass|fail|flaky|bad_grader [--note NOTE] [--reviewer WHO] [--db PATH] [--json]
+  evals hygiene [--profile ID] [--suite ID] [--db PATH] [--json]
   evals db import [resultsDir] [--db PATH]
   evals baseline set <runIdOrBundle> [--label LABEL] [--note NOTE] [--profile ID] [--approved-by WHO] [--db PATH]
   evals baseline show [--profile ID] [--suite ID] [--db PATH] [--json]
@@ -523,43 +535,102 @@ async function inspectCommand(parsed: Parsed): Promise<number> {
   return filtered.some((trial) => !trial.passed) && has(parsed.flags, "failed") ? 1 : 0;
 }
 
-function markdownComparison(summaries: RunSummary[]): string {
-  const header = `| Task | ${summaries.map((summary) => summary.targetId).join(" | ")} |`;
-  const divider = `| --- | ${summaries.map(() => "---").join(" | ")} |`;
-  const taskIds = [...new Set(summaries.flatMap((summary) => summary.tasks.map((task) => task.taskId)))].sort();
-  const rows = taskIds.map((taskId) => {
-    const cells = summaries.map((summary) => {
-      const task = summary.tasks.find((candidate) => candidate.taskId === taskId);
-      return task ? `${task.passed}/${task.attempts}` : "—";
-    });
-    return `| ${taskId} | ${cells.join(" | ")} |`;
-  });
-  return [header, divider, ...rows].join("\n");
+async function openStore(flags: Flags): Promise<SqliteEvalStore> {
+  const store = new SqliteEvalStore({ path: has(flags, "no-db") ? ":memory:" : flag(flags, "db") });
+  await store.init();
+  return store;
+}
+
+async function loadRegressionRun(store: SqliteEvalStore, ref: string): Promise<RegressionRun> {
+  let record = await store.getRun(ref);
+  if (!record) {
+    const info = await stat(ref).catch(() => undefined);
+    if (!info?.isDirectory()) throw new CliError(`unknown run or bundle: ${ref}`, 2);
+    record = await importBundle(store, ref);
+  }
+  return { record, trials: await store.listTrials(record.runId) };
+}
+
+function regressionTable(report: RegressionReport): string {
+  const lines = [
+    "| Task | Baseline | Candidate | Delta | p | Classification |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+  for (const transition of report.transitions) {
+    lines.push(
+      `| ${transition.taskId} | ${transition.baselinePassed}/${transition.baselineAttempts} | ${transition.candidatePassed}/${transition.candidateAttempts} | ${transition.deltaPp >= 0 ? "+" : ""}${transition.deltaPp.toFixed(1)}pp | ${transition.pValue !== undefined ? transition.pValue.toFixed(3) : "—"} | ${transition.classification} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function printRegressionReport(report: RegressionReport): void {
+  console.log(`${report.baselineRunId} -> ${report.candidateRunId}`);
+  console.log(`  regressed ${report.counts.regressed}  borderline ${report.counts.borderline}  security ${report.counts.security_regression}  improved ${report.counts.improved}  unchanged ${report.counts.unchanged_pass + report.counts.unchanged_fail}  added ${report.counts.added}  removed ${report.counts.removed}  infra ${report.infraErrorCount}`);
+  for (const warning of report.comparabilityWarnings) console.log(`  warning: ${warning}`);
+  const dimensions = Object.entries(report.dimensionDeltas);
+  if (dimensions.length > 0) {
+    console.log(`  dimensions: ${dimensions.map(([dimension, delta]) => `${dimension} ${(delta ?? 0) >= 0 ? "+" : ""}${(delta ?? 0).toFixed(3)}`).join("  ")}`);
+  }
+  const buckets = Object.entries(report.failureBucketDeltas);
+  if (buckets.length > 0) {
+    console.log(`  failure buckets: ${buckets.map(([bucket, delta]) => `${bucket} ${(delta ?? 0) >= 0 ? "+" : ""}${delta ?? 0}`).join("  ")}`);
+  }
+  console.log(regressionTable(report));
+}
+
+function hasAgentRegression(report: RegressionReport): boolean {
+  return report.counts.regressed + report.counts.security_regression > 0;
 }
 
 async function compareCommand(parsed: Parsed): Promise<number> {
-  if (parsed.positionals.length < 2) throw new CliError("compare requires at least two bundle directories", 2);
-  const summaries: RunSummary[] = [];
-  for (const dir of parsed.positionals) {
-    const reader = await RunBundleReader.open(dir);
-    await reader.verify();
-    summaries.push(await reader.summary());
+  const store = await openStore(parsed.flags);
+  try {
+    const positionals = [...parsed.positionals];
+    const baselineRef = flag(parsed.flags, "baseline") ?? positionals.shift();
+    if (!baselineRef) throw new CliError("compare requires <baseline> and <candidate>", 2);
+    const baseline = await loadRegressionRun(store, baselineRef);
+    const experimentId = flag(parsed.flags, "experiment");
+    let candidateRefs = positionals;
+    if (candidateRefs.length === 0 && experimentId) {
+      const runs = await store.listRuns({ experimentId, suiteId: baseline.record.suiteId, limit: 1000 });
+      candidateRefs = runs
+        .filter((run) => run.runId !== baseline.record.runId && run.status === "completed")
+        .map((run) => run.runId);
+    }
+    if (candidateRefs.length === 0) {
+      throw new CliError("compare requires at least one candidate run or bundle (or --experiment with matching runs)", 2);
+    }
+    const reports: RegressionReport[] = [];
+    const candidates: RegressionRun[] = [];
+    for (const ref of candidateRefs) {
+      const candidate = await loadRegressionRun(store, ref);
+      const report = analyzeRegression(baseline, candidate);
+      await persistRegressions(store, report);
+      reports.push(report);
+      candidates.push(candidate);
+    }
+    const summaries = [baseline.record.summary, ...candidates.map((candidate) => candidate.record.summary)]
+      .filter((summary): summary is RunSummary => Boolean(summary));
+    const legacy = summaries.length >= 2
+      ? compareSummaries(summaries)
+      : { runs: [], tasks: [] };
+    const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
+    const ok = reports.every((report) => !hasAgentRegression(report));
+    if (format === "json") {
+      const data = reports.length === 1
+        ? { ...legacy, report: reports[0] }
+        : { ...legacy, reports };
+      console.log(JSON.stringify({ ok, data }));
+    } else if (format === "markdown") {
+      console.log(reports.map(regressionTable).join("\n\n"));
+    } else {
+      for (const report of reports) printRegressionReport(report);
+    }
+    return ok ? 0 : 1;
+  } finally {
+    store.close();
   }
-  const comparison = compareSummaries(summaries);
-  const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
-  if (format === "json") {
-    console.log(JSON.stringify({ ok: true, data: comparison }));
-  } else if (format === "markdown") {
-    console.log(markdownComparison(summaries));
-  } else {
-    printSummary(summaries[0]!);
-    console.log(markdownComparison(summaries));
-  }
-  const baseline = comparison.tasks.filter((task) => {
-    const base = task.results[0];
-    return base && task.results.slice(1).some((candidate) => candidate.passed < base.passed);
-  });
-  return baseline.length > 0 ? 1 : 0;
 }
 
 async function healthCommand(parsed: Parsed): Promise<number> {
@@ -611,6 +682,181 @@ async function pruneCommand(parsed: Parsed): Promise<number> {
   }
   console.log(dryRun ? `would remove ${removed.length} bundles` : `removed ${removed.length} bundles`);
   return 0;
+}
+
+async function regressionsCommand(parsed: Parsed): Promise<number> {
+  const subcommand = parsed.positionals[0];
+  const store = await openStore(parsed.flags);
+  try {
+    if (subcommand === "list") {
+      const status = flag(parsed.flags, "status") as RegressionRecord["status"] | undefined;
+      const records = await store.listRegressions({
+        ...(status ? { status } : {}),
+        limit: Number(flag(parsed.flags, "limit") ?? 200),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: records }));
+      else if (records.length === 0) console.log("no regressions");
+      else {
+        for (const record of records) {
+          console.log(`${record.id}  ${record.status}  ${record.taskId}  ${record.classification}  ${record.deltaPp >= 0 ? "+" : ""}${record.deltaPp.toFixed(1)}pp  ${record.baselineRunId.slice(0, 8)} -> ${record.candidateRunId.slice(0, 8)}${record.note ? `  (${record.note})` : ""}`);
+        }
+      }
+      return 0;
+    }
+    if (subcommand === "update") {
+      const id = parsed.positionals[1];
+      const status = flag(parsed.flags, "status") as RegressionRecord["status"] | undefined;
+      if (!id || !status) throw new CliError("regressions update requires <id> --status <confirmed|waived|resolved>", 2);
+      if (!["open", "confirmed", "waived", "resolved"].includes(status)) {
+        throw new CliError(`invalid regression status: ${status}`, 2);
+      }
+      const record = await store.updateRegression(id, status, flag(parsed.flags, "note"));
+      if (!record) throw new CliError(`regression not found: ${id}`, 2);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: record }));
+      else console.log(`${record.id}  ${record.status}  ${record.taskId}`);
+      return 0;
+    }
+    throw new CliError("regressions requires a subcommand: list, update", 2);
+  } finally {
+    store.close();
+  }
+}
+
+async function annotateCommand(parsed: Parsed): Promise<number> {
+  const runId = parsed.positionals[0];
+  const taskId = flag(parsed.flags, "task");
+  const label = flag(parsed.flags, "label") as "pass" | "fail" | "flaky" | "bad_grader" | undefined;
+  if (!runId || !taskId || !label) throw new CliError("annotate requires <runId> --task <id> --label <pass|fail|flaky|bad_grader>", 2);
+  if (!["pass", "fail", "flaky", "bad_grader"].includes(label)) throw new CliError(`invalid annotation label: ${label}`, 2);
+  const trial = Number(flag(parsed.flags, "trial") ?? 1);
+  const store = await openStore(parsed.flags);
+  try {
+    const trials = await store.listTrials(runId);
+    const target = trials.find((item) => item.taskId === taskId && item.trial === trial);
+    if (!target) throw new CliError(`trial not found: ${runId} ${taskId}#${trial}`, 2);
+    const record = await store.saveAnnotation({
+      resultId: `${runId}:${taskId}:${trial}`,
+      runId,
+      taskId,
+      trial,
+      label,
+      ...(flag(parsed.flags, "note") ? { note: flag(parsed.flags, "note")! } : {}),
+      ...(flag(parsed.flags, "reviewer") ? { reviewer: flag(parsed.flags, "reviewer")! } : {}),
+    });
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: record }));
+    else console.log(`annotated ${taskId}#${trial}: ${record.label}${record.note ? ` (${record.note})` : ""}`);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function hygieneCommand(parsed: Parsed): Promise<number> {
+  const store = await openStore(parsed.flags);
+  try {
+    const report = await analyzeTaskHygiene(store, {
+      ...(flag(parsed.flags, "profile") ? { profileId: flag(parsed.flags, "profile")! } : {}),
+      ...(flag(parsed.flags, "suite") ? { suiteId: flag(parsed.flags, "suite")! } : {}),
+    });
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok: true, data: report }));
+    } else {
+      const section = (title: string, tasks: Array<{ taskId: string; runs: number; passRate: number; variance?: number }>) => {
+        console.log(`${title} (${tasks.length})`);
+        for (const task of tasks) {
+          console.log(`  ${task.taskId}  runs ${task.runs}  pass ${percent(task.passRate)}${task.variance !== undefined ? `  variance ${task.variance.toFixed(3)}` : ""}`);
+        }
+      };
+      section("flaky", report.flaky);
+      section("chronically failing", report.chronicallyFailing);
+      section("saturated", report.saturated);
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function confirmCommand(parsed: Parsed): Promise<number> {
+  const candidateRef = parsed.positionals[0];
+  if (!candidateRef) throw new CliError("confirm requires <candidateRunId>", 2);
+  const store = await openStore(parsed.flags);
+  try {
+    const candidate = await loadRegressionRun(store, candidateRef);
+    const baselineRef = flag(parsed.flags, "baseline");
+    let baseline: RegressionRun;
+    if (baselineRef) {
+      baseline = await loadRegressionRun(store, baselineRef);
+    } else {
+      const scopeKey = candidate.record.profileId
+        ? `profile:${candidate.record.profileId}::suite:${candidate.record.suiteId}`
+        : `target:${candidate.record.targetId}::suite:${candidate.record.suiteId}`;
+      const active = await store.getActiveBaseline(scopeKey);
+      if (!active) throw new CliError(`no active baseline for ${scopeKey}; pass --baseline`, 2);
+      const baselineRecord = await store.getRun(active.runId);
+      if (!baselineRecord) throw new CliError(`baseline run not found: ${active.runId}`, 2);
+      baseline = { record: baselineRecord, trials: await store.listTrials(baselineRecord.runId) };
+    }
+    const initial = analyzeRegression(baseline, candidate);
+    const taskIds = tasksToConfirm(initial);
+    if (taskIds.length === 0) {
+      console.log("no borderline or regressed tasks to confirm");
+      return 0;
+    }
+    if (!candidate.record.suiteHash) throw new CliError("candidate run has no suite hash; cannot confirm", 2);
+    const snapshot = await store.getSuiteSnapshot(candidate.record.suiteHash);
+    if (!snapshot) throw new CliError(`suite snapshot not found: ${candidate.record.suiteHash}`, 2);
+    const targetPath = candidate.record.manifest.source?.targetPath;
+    const target = targetPath
+      ? await loadTargetConfig(targetPath).catch(() => candidate.record.manifest.target)
+      : candidate.record.manifest.target;
+    const trialCount = Number(flag(parsed.flags, "trials") ?? 10);
+    if (!Number.isFinite(trialCount) || trialCount < 1) throw new CliError("--trials must be at least 1", 2);
+    const result = await new EvalRunner().run({
+      suite: snapshot.spec,
+      suitePath: candidate.record.manifest.source?.suitePath ?? "suite-snapshot",
+      target,
+      targetAdapter: createTargetRegistry().create(target),
+      environmentResolver: createEnvironmentRegistry(),
+      store,
+      artifactStore: new LocalArtifactStore(process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results")),
+      k: Math.floor(trialCount),
+      taskIds,
+      ...(candidate.record.profileId ? { profileId: candidate.record.profileId } : {}),
+      ...(candidate.record.manifest.experimentId ? { experimentId: candidate.record.manifest.experimentId } : {}),
+      runTags: ["confirmation", candidate.record.runId],
+      cliArgs: process.argv.slice(2),
+    });
+    const confirmed = await loadRegressionRun(store, result.runId);
+    const report = analyzeRegression(baseline, confirmed);
+    await persistRegressions(store, report);
+    for (const taskId of taskIds) {
+      const transition = report.transitions.find((item) => item.taskId === taskId);
+      const stillFailing = transition
+        ? transition.classification === "regressed" || transition.classification === "security_regression"
+        : false;
+      const existing = await store.listRegressions({
+        baselineRunId: baseline.record.runId,
+        candidateRunId: candidate.record.runId,
+        taskId,
+      });
+      for (const record of existing) {
+        await store.updateRegression(
+          record.id,
+          stillFailing ? "confirmed" : "resolved",
+          stillFailing ? "confirmation run still regressed" : "confirmation run passed",
+        );
+      }
+    }
+    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: !hasAgentRegression(report), data: { runId: result.runId, report } }));
+    else {
+      console.log(`confirmation run: ${result.runId}`);
+      printRegressionReport(report);
+    }
+    return hasAgentRegression(report) ? 1 : 0;
+  } finally {
+    store.close();
+  }
 }
 
 async function dbCommand(parsed: Parsed): Promise<number> {
@@ -735,6 +981,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return inspectCommand(parsed);
     case "compare":
       return compareCommand(parsed);
+    case "regressions":
+      return regressionsCommand(parsed);
+    case "confirm":
+      return confirmCommand(parsed);
+    case "annotate":
+      return annotateCommand(parsed);
+    case "hygiene":
+      return hygieneCommand(parsed);
     case "db":
       return dbCommand(parsed);
     case "baseline":
