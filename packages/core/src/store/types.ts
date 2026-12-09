@@ -13,6 +13,7 @@ export interface RunFilter {
   profileId?: string;
   suiteId?: string;
   targetId?: string;
+  experimentId?: string;
   status?: StoredRunRecord["status"];
   limit?: number;
 }
@@ -27,6 +28,7 @@ export interface BaselineFilter {
 export interface RegressionFilter {
   baselineRunId?: string;
   candidateRunId?: string;
+  taskId?: string;
   status?: RegressionRecord["status"];
   limit?: number;
 }
@@ -67,6 +69,7 @@ export interface SaveAnnotationInput {
 export interface EvalStore {
   init(): Promise<void>;
   saveSuiteSnapshot(record: SuiteSnapshotRecord): Promise<void>;
+  getSuiteSnapshot(suiteHash: string): Promise<SuiteSnapshotRecord | undefined>;
   saveRun(record: StoredRunRecord): Promise<void>;
   saveTrial(trial: TrialResult): Promise<void>;
   finalizeRun(runId: string, summary: RunSummary): Promise<void>;

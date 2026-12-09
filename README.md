@@ -61,10 +61,14 @@ pnpm exec evals connect http://127.0.0.1:3100 --api-key dev-key --label "Local s
 pnpm exec evals run suites/templates/templates.yaml --connection <connection-id> --agent <agent-id> --trials 1
 pnpm exec evals inspect results/<bundle> --failed
 pnpm exec evals compare results/<bundle-a> results/<bundle-b>
+pnpm exec evals regressions list --status open
+pnpm exec evals hygiene
 pnpm exec evals db import results
 pnpm exec evals baseline set results/<bundle> --label v0.1.0
 pnpm exec evals baseline show
 ```
+
+`evals compare` resolves run IDs or bundle paths, prints per-task transitions with confidence intervals, and persists regressions for triage. `evals confirm` re-runs regressed or borderline tasks with a higher trial count. `evals annotate` records human review labels on individual trials.
 
 Runs persist to `.runtime/evals.db` by default and copy bundles to `results/runs/<runId>/`. Use `--no-db` for a one-off run, or `--db <path>` to choose another SQLite file.
 

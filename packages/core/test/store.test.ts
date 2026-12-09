@@ -123,7 +123,13 @@ function summary(runId: string, suiteId: string, passed: number, attempts: numbe
   };
 }
 
-async function seedRun(store: SqliteEvalStore, runId: string, passed: boolean, suiteId = "suite"): Promise<void> {
+async function seedRun(
+  store: SqliteEvalStore,
+  runId: string,
+  passed: boolean,
+  suiteId = "suite",
+  experimentId?: string,
+): Promise<void> {
   await store.saveRun({
     runId,
     profileId: "profile-a",
@@ -133,7 +139,10 @@ async function seedRun(store: SqliteEvalStore, runId: string, passed: boolean, s
     targetAdapter: "fixture",
     status: "running",
     startedAt: "2026-01-01T00:00:00.000Z",
-    manifest: manifest(runId, suiteId),
+    manifest: {
+      ...manifest(runId, suiteId),
+      ...(experimentId ? { experimentId } : {}),
+    },
     artifactPrefix: "local:runs/" + runId,
   });
   await store.saveTrial(trial(runId, "task-a", 1, passed));
@@ -174,14 +183,48 @@ describe("SqliteEvalStore", () => {
     }
   });
 
-  it("filters runs by profile, suite, target, and status", async () => {
+  it("filters runs by profile, suite, target, experiment, and status", async () => {
     const store = await storeFor();
     try {
-      await seedRun(store, "run-1", true, "suite-a");
-      await seedRun(store, "run-2", true, "suite-b");
+      await seedRun(store, "run-1", true, "suite-a", "experiment-a");
+      await seedRun(store, "run-2", true, "suite-b", "experiment-b");
       expect((await store.listRuns({ suiteId: "suite-a" })).map((run) => run.runId)).toEqual(["run-1"]);
       expect(await store.listRuns({ status: "completed" })).toHaveLength(2);
       expect(await store.listRuns({ targetId: "other" })).toHaveLength(0);
+      expect((await store.listRuns({ experimentId: "experiment-b" })).map((run) => run.runId)).toEqual(["run-2"]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("stores and returns suite snapshots", async () => {
+    const store = await storeFor();
+    try {
+      const spec = {
+        schemaVersion: "1.0" as const,
+        id: "suite",
+        title: "Suite",
+        suiteKind: "regression" as const,
+        tasks: [{
+          id: "task-a",
+          title: "Task A",
+          turns: [{ content: "hi" }],
+          graders: [{ type: "text" as const, op: "contains" as const, value: "ok" }],
+        }],
+      };
+      await store.saveSuiteSnapshot({
+        suiteHash: "hash-a",
+        suiteId: "suite",
+        title: "Suite",
+        suiteKind: "regression",
+        taskCount: 1,
+        spec,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+      const snapshot = await store.getSuiteSnapshot("hash-a");
+      expect(snapshot?.suiteId).toBe("suite");
+      expect(snapshot?.spec.tasks[0]?.id).toBe("task-a");
+      expect(await store.getSuiteSnapshot("missing")).toBeUndefined();
     } finally {
       store.close();
     }
@@ -299,6 +342,30 @@ describe("SqliteEvalStore", () => {
       expect(report.flaky[0]?.passRate).toBe(0.5);
       expect(report.saturated).toHaveLength(0);
       expect(report.chronicallyFailing).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("detects flakiness within a single multi-trial run", async () => {
+    const store = await storeFor();
+    try {
+      await store.saveRun({
+        runId: "run-1",
+        profileId: "profile-a",
+        suiteId: "suite",
+        targetId: "fixture",
+        targetAdapter: "fixture",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        manifest: manifest("run-1"),
+      });
+      await store.saveTrial(trial("run-1", "task-a", 1, true));
+      await store.saveTrial(trial("run-1", "task-a", 2, false));
+      const report = await store.hygiene({ suiteId: "suite" });
+      expect(report.flaky).toHaveLength(1);
+      expect(report.flaky[0]?.runs).toBe(1);
+      expect(report.flaky[0]?.passRate).toBe(0.5);
     } finally {
       store.close();
     }

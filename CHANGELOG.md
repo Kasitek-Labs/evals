@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Local-first run history: SQLite `EvalStore`, local `ArtifactStore`, idempotent `evals db import`, provenance hashes, grader dimensions, deterministic failure buckets, run budget guards, and baseline promotion (`evals baseline set/show/history`).
+- Transition-based regression reports with Wilson confidence intervals, exact Fisher tests, provenance diffs, comparability warnings, dimension deltas, failure-bucket shifts, and `infra_error` exclusion.
+- Regression triage (`evals regressions list/update`), higher-trial confirmation (`evals confirm`), human annotations (`evals annotate`), and eval hygiene (`evals hygiene`).
 - `evals run` flags `--max-cost-usd`, `--experiment`, `--tag-run`, `--db`, and `--no-db`.
 
 ### Changed
