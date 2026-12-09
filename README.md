@@ -63,7 +63,7 @@ pnpm exec evals inspect results/<bundle> --failed
 pnpm exec evals compare results/<bundle-a> results/<bundle-b>
 ```
 
-To launch a local managed Agent Server stack (requires Docker or Podman and a sibling `agent-server` checkout), run `pnpm exec evals runtime start --profile lite`.
+To launch a local managed KasiTek Agents stack (requires Docker or Podman and a sibling `agents` checkout), run `pnpm exec evals runtime start --profile lite`.
 
 ## Related projects
 
@@ -73,7 +73,7 @@ Evals can target any HTTP service, CLI process, or model, and can also connect t
 |---|---|
 | [Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
 | [Execution Engine](https://github.com/Kasitek-Labs/execution-engine) | Durable execution, scheduling, and workload management. |
-| [Agent Server](https://github.com/Kasitek-Labs/agent-server) | Deploy and manage agents through a standalone server. |
+| [KasiTek Agents](https://github.com/Kasitek-Labs/agents) | Self-hostable platform for deploying, managing, and operating AI agents. |
 
 ## Documentation
 
