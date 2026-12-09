@@ -617,6 +617,13 @@ export interface TaskHygieneReport {
   saturated: Array<{ taskId: string; runs: number; passRate: number }>;
 }
 
+export interface AtifArgumentChange {
+  toolCallId: string;
+  toolName: string;
+  before?: JsonObject;
+  after?: JsonObject;
+}
+
 export interface AtifTraceDiff {
   taskId: string;
   trial: number;
@@ -634,6 +641,7 @@ export interface AtifTraceDiff {
   toolSequenceAdded: string[];
   toolSequenceRemoved: string[];
   firstDivergence?: { step: number; reason: string };
+  argumentChanges: AtifArgumentChange[];
   observationChanges: Array<{ toolCallId: string; before?: string; after?: string }>;
 }
 

@@ -65,6 +65,8 @@ describe("evals CLI", () => {
     expect(logs.join("\n")).toContain("100%");
     expect(await main(["compare", first, second, "--no-db"])).toBe(0);
     expect(logs.join("\n")).toContain("| hello |");
+    expect(await main(["diff", first, second, "--task", "hello", "--no-db"])).toBe(0);
+    expect(logs.join("\n")).toContain("identical");
   });
 
   it("persists runs and artifacts locally by default", async () => {

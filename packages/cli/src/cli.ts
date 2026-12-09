@@ -22,6 +22,7 @@ import {
   applyAgentProfile,
   compareSummaries,
   connectAgentServer,
+  diffAtifTrajectories,
   gradeTrial,
   importBundle,
   importBundles,
@@ -68,6 +69,7 @@ function usage(): string {
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
   evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--atif] [--json]
   evals compare <baseline> <candidate...> [--baseline ID] [--experiment ID] [--format table|markdown|json] [--db PATH] [--no-db]
+  evals diff <baseline> <candidate> --task ID [--trial N] [--db PATH] [--no-db] [--json]
   evals regressions list [--status open|confirmed|waived|resolved] [--db PATH] [--json]
   evals regressions update <id> --status <confirmed|waived|resolved> [--note NOTE] [--db PATH] [--json]
   evals confirm <candidateRunId> [--baseline ID] [--trials N] [--db PATH] [--json]
@@ -684,6 +686,73 @@ async function pruneCommand(parsed: Parsed): Promise<number> {
   return 0;
 }
 
+async function diffCommand(parsed: Parsed): Promise<number> {
+  const baselineRef = parsed.positionals[0];
+  const candidateRef = parsed.positionals[1];
+  const taskId = flag(parsed.flags, "task");
+  if (!baselineRef || !candidateRef || !taskId) {
+    throw new CliError("diff requires <baseline> <candidate> --task <id>", 2);
+  }
+  const trialNumber = Number(flag(parsed.flags, "trial") ?? 1);
+  const store = await openStore(parsed.flags);
+  try {
+    const baseline = await loadRegressionRun(store, baselineRef);
+    const candidate = await loadRegressionRun(store, candidateRef);
+    const baselineTrial = baseline.trials.find((trial) => trial.taskId === taskId && trial.trial === trialNumber);
+    const candidateTrial = candidate.trials.find((trial) => trial.taskId === taskId && trial.trial === trialNumber);
+    if (!baselineTrial) throw new CliError(`baseline trial not found: ${taskId}#${trialNumber}`, 2);
+    if (!candidateTrial) throw new CliError(`candidate trial not found: ${taskId}#${trialNumber}`, 2);
+    const normalize = (trial: TrialResult) =>
+      normalizeToAtifTrajectory(trial.execution.trajectory, {
+        agent: { name: trial.targetId },
+        trajectoryId: `${trial.runId}:${trial.taskId}:${trial.trial}`,
+        transcript: trial.execution.transcript,
+        toolCalls: trial.execution.toolCalls,
+        approvals: trial.execution.approvals,
+        metrics: trial.execution.metrics,
+      });
+    const diff = diffAtifTrajectories(normalize(baselineTrial), normalize(candidateTrial), {
+      taskId,
+      trial: trialNumber,
+      baselineRunId: baseline.record.runId,
+      candidateRunId: candidate.record.runId,
+      baselineMetrics: baselineTrial.execution.metrics,
+      candidateMetrics: candidateTrial.execution.metrics,
+      baselinePassed: baselineTrial.passed,
+      candidatePassed: candidateTrial.passed,
+    });
+    const ok = diff.classification !== "behavioral_regression";
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok, data: diff }));
+    } else {
+      console.log(`${diff.taskId}#${diff.trial}  ${diff.classification}`);
+      console.log(`  steps ${signed(diff.stepDelta)}  tools ${signed(diff.toolCallDelta)}  errors ${signed(diff.toolErrorDelta)}  tokens ${signed(diff.tokenDelta)}  latency ${signed(diff.latencyDeltaMs)}ms  cost ${diff.costDeltaUsd >= 0 ? "+" : ""}$${diff.costDeltaUsd.toFixed(4)}`);
+      if (diff.firstDivergence) console.log(`  first divergence: step ${diff.firstDivergence.step} · ${diff.firstDivergence.reason}`);
+      console.log(`  baseline tools: ${diff.baselineToolSequence.join(" -> ") || "none"}`);
+      console.log(`  candidate tools: ${diff.candidateToolSequence.join(" -> ") || "none"}`);
+      if (diff.toolSequenceAdded.length > 0) console.log(`  added: ${diff.toolSequenceAdded.join(", ")}`);
+      if (diff.toolSequenceRemoved.length > 0) console.log(`  removed: ${diff.toolSequenceRemoved.join(", ")}`);
+      for (const change of diff.argumentChanges) {
+        console.log(`  args ${change.toolName}: ${clip(JSON.stringify(change.before ?? null))} -> ${clip(JSON.stringify(change.after ?? null))}`);
+      }
+      for (const change of diff.observationChanges) {
+        console.log(`  observation ${change.toolCallId}: ${clip(change.before ?? "none")} -> ${clip(change.after ?? "none")}`);
+      }
+    }
+    return ok ? 0 : 1;
+  } finally {
+    store.close();
+  }
+}
+
+function signed(value: number): string {
+  return `${value >= 0 ? "+" : ""}${value}`;
+}
+
+function clip(text: string, length = 320): string {
+  return text.length > length ? `${text.slice(0, length)}…` : text;
+}
+
 async function regressionsCommand(parsed: Parsed): Promise<number> {
   const subcommand = parsed.positionals[0];
   const store = await openStore(parsed.flags);
@@ -981,6 +1050,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return inspectCommand(parsed);
     case "compare":
       return compareCommand(parsed);
+    case "diff":
+      return diffCommand(parsed);
     case "regressions":
       return regressionsCommand(parsed);
     case "confirm":
