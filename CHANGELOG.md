@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ATIF-v1.8 trace diff (`evals diff`) with LCS-aligned tool sequences, argument and observation changes, first divergence, metric deltas, and benign-alternate-path versus behavioral-regression classification.
 - Standalone `@kasitek/evals-ui` package: global `evals ui`, `evals init` workspace scaffolding, packaged/public assets separated from the data directory, SQLite auto-import, and baseline, trend, hygiene, regression, annotation, experiment, compare, trace-diff, and confirmation endpoints.
 - UI profile overview with baseline transitions, failure buckets, flaky-task warnings, and dimension trends; releases baseline badges, experiment filters, and baseline promotion; trial review labels; and a compare report with triage and side-by-side ATIF trace diff.
+- Production failure capture: `evals capture` fetches a session/run from a connected agent server, redacts secrets and PII, writes a validated `TaskSpec` with starter graders and a sanitized ATIF reference, and saves it into a regression suite. The UI can capture sessions and turn failed trials into regression cases.
 - `evals run` flags `--max-cost-usd`, `--experiment`, `--tag-run`, `--db`, and `--no-db`.
 
 ### Changed

@@ -640,6 +640,60 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("captures a failed trial as a regression case", async () => {
+    const store = new SqliteEvalStore({ path: join(process.cwd(), ".runtime", "evals.db") });
+    await store.init();
+    const runId = `capture-ui-${Date.now()}`;
+    try {
+      await store.saveTrial({
+        runId,
+        taskId: "capture-failed",
+        taskTitle: "Capture failed",
+        trial: 1,
+        trialId: "capture-failed:1",
+        targetId: "fixture",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        completedAt: "2026-01-01T00:00:01.000Z",
+        status: "completed",
+        execution: {
+          status: "completed",
+          finalOutput: "I cannot help with that.",
+          transcript: [
+            { role: "user", content: "Refund my order for alice@example.com" },
+            { role: "assistant", content: "I cannot help with that." },
+          ],
+          toolCalls: [],
+          approvals: [],
+          metrics: { latencyMs: 10, turns: 1, toolCalls: 0 },
+        },
+        grades: [],
+        score: 0,
+        passed: false,
+        hardGateViolations: 0,
+      });
+      const suitePath = "suites/captured-ui.yaml";
+      const capture = await json("/api/captures/trial", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          runId,
+          taskId: "capture-failed",
+          trial: 1,
+          newTaskId: "captured-ui-task",
+          suitePath,
+        }),
+      });
+      expect(capture.response.status).toBe(201);
+      expect(capture.body.capture.task.id).toBe("captured-ui-task");
+      expect(capture.body.capture.task.turns[0].content).not.toContain("alice@example.com");
+      expect(capture.body.capture.suite.tasks).toHaveLength(1);
+    } finally {
+      store.close();
+      await rm(join(process.cwd(), "suites", "captured-ui.yaml"), { force: true });
+      await rm(join(process.cwd(), "suites", "references", "captured-ui-task.trajectory.json"), { force: true });
+    }
+  });
+
   it("runs from a standalone data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
     await mkdir(join(dir, "suites"), { recursive: true });

@@ -2320,6 +2320,35 @@ function renderTrialDetail(trial) {
   saveNote.type = "button";
   saveNote.addEventListener("click", () => void saveAnnotation(trial, existingAnnotation?.label || "pass", note.value));
   review.appendChild(saveNote);
+  if (!trial.passed) {
+    const capture = el("button", "button secondary", "Save as regression case");
+    capture.type = "button";
+    capture.addEventListener("click", async () => {
+      const suitePath = state.profile?.suite?.path || state.profile?.settings?.suitePath;
+      if (!suitePath) {
+        toast("Bind a scenario suite before saving a regression case.");
+        return;
+      }
+      const newTaskId = window.prompt("New regression task id", `capture-${trial.taskId}-${trial.trial}`);
+      if (!newTaskId) return;
+      try {
+        const payload = await api("/api/captures/trial", {
+          method: "POST",
+          body: {
+            runId: trial.runId,
+            taskId: trial.taskId,
+            trial: trial.trial,
+            newTaskId,
+            suitePath,
+          },
+        });
+        toast(`Saved ${payload.capture.task.id} into ${payload.capture.suitePath}`);
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    review.appendChild(capture);
+  }
   host.appendChild(review);
 
   const chips = el("div", "metric-chips");
@@ -2746,6 +2775,42 @@ function bind() {
       button.disabled = false;
     }
   });
+  $("agent-capture").addEventListener("click", async () => {
+    const detail = state.profile;
+    if (!detail?.suite) {
+      toast("Bind a scenario suite before capturing a session.");
+      return;
+    }
+    const connection = state.connections.find((item) => item.id === detail.settings?.connectionId)
+      || onlineConnections()[0];
+    if (!connection) {
+      toast("Connect an agent server before capturing a session.");
+      return;
+    }
+    const sessionId = window.prompt("Production session ID to capture");
+    if (!sessionId) return;
+    const taskId = window.prompt("New regression task id", `capture-${sessionId.slice(0, 8)}`);
+    if (!taskId) return;
+    const expected = window.prompt("Expected response (optional; blank uses the captured output)", "");
+    try {
+      const payload = await api("/api/captures/session", {
+        method: "POST",
+        body: {
+          connectionId: connection.id,
+          sessionId,
+          suitePath: detail.suite.path,
+          taskId,
+          ...(expected ? { expected } : {}),
+        },
+      });
+      toast(`Captured ${payload.capture.task.id} into ${payload.capture.suitePath}`);
+      state.profile = await api(`/api/profiles/${encodeURIComponent(detail.profile.id)}`);
+      renderAgent();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+
   $("agent-validate").addEventListener("click", async () => {
     if (!state.profile?.suite) return;
     const output = $("agent-validate-output");
