@@ -63,7 +63,7 @@ describe("evals CLI", () => {
     expect(await main(["run", suite, "--target", target, "--trials", "1", "--out", second, "--no-db"])).toBe(0);
     expect(await main(["inspect", first])).toBe(0);
     expect(logs.join("\n")).toContain("100%");
-    expect(await main(["compare", first, second])).toBe(0);
+    expect(await main(["compare", first, second, "--no-db"])).toBe(0);
     expect(logs.join("\n")).toContain("| hello |");
   });
 
@@ -98,6 +98,78 @@ describe("evals CLI", () => {
       expect(await store.listTrials(runs[0]!.runId)).toHaveLength(1);
     } finally {
       store.close();
+    }
+  });
+
+  it("reports regressions, annotations, hygiene, and confirmations", async () => {
+    const { suite, target, dir } = await writeFixtures();
+    const db = join(dir, "evals.db");
+    const previous = process.env.EVALS_RESULTS_DIR;
+    process.env.EVALS_RESULTS_DIR = join(dir, "results");
+    const store = new SqliteEvalStore({ path: db });
+    try {
+      expect(await main([
+        "run", suite,
+        "--target", target,
+        "--trials", "2",
+        "--out", join(dir, "base"),
+        "--db", db,
+      ])).toBe(0);
+      await store.init();
+      const baseline = (await store.listRuns({ suiteId: "cli-smoke" }))[0]!;
+      await store.setBaseline({
+        scopeKey: "target:fixture::suite:cli-smoke",
+        suiteId: "cli-smoke",
+        runId: baseline.runId,
+        label: "base",
+      });
+      const candidateId = "candidate-run";
+      const baselineTrials = await store.listTrials(baseline.runId);
+      await store.saveRun({
+        ...baseline,
+        runId: candidateId,
+        status: "running",
+        manifest: { ...baseline.manifest, runId: candidateId },
+      });
+      for (const [index, trial] of baselineTrials.entries()) {
+        await store.saveTrial({
+          ...trial,
+          runId: candidateId,
+          ...(index === 0 ? { passed: false, score: 0, failureCategory: "wrong_answer" as const } : {}),
+        });
+      }
+      const baselineSummary = await store.getSummary(baseline.runId);
+      if (baselineSummary) await store.finalizeRun(candidateId, { ...baselineSummary, runId: candidateId });
+
+      expect(await main(["compare", baseline.runId, candidateId, "--db", db])).toBe(0);
+      expect(logs.join("\n")).toContain("borderline 1");
+      expect(await main(["regressions", "list", "--db", db, "--status", "open", "--json"])).toBe(0);
+      const records = JSON.parse(logs.at(-1)!).data as Array<{ id: string }>;
+      expect(records).toHaveLength(1);
+
+      expect(await main([
+        "annotate", candidateId,
+        "--task", "hello",
+        "--trial", "1",
+        "--label", "fail",
+        "--note", "checked trace",
+        "--db", db,
+      ])).toBe(0);
+      expect(logs.join("\n")).toContain("annotated hello#1: fail");
+
+      expect(await main(["hygiene", "--db", db, "--json"])).toBe(0);
+      const hygiene = JSON.parse(logs.at(-1)!).data as { flaky: unknown[] };
+      expect(hygiene.flaky).toHaveLength(1);
+
+      expect(await main(["confirm", candidateId, "--db", db, "--trials", "2"])).toBe(0);
+      expect(logs.join("\n")).toContain("confirmation run:");
+      const updated = await store.listRegressions({ candidateRunId: candidateId, taskId: "hello" });
+      expect(updated).toHaveLength(1);
+      expect(updated[0]?.status).toBe("resolved");
+    } finally {
+      store.close();
+      if (previous === undefined) delete process.env.EVALS_RESULTS_DIR;
+      else process.env.EVALS_RESULTS_DIR = previous;
     }
   });
 
