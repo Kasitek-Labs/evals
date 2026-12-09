@@ -71,8 +71,8 @@ Evals can target any HTTP service, CLI process, or model, and can also connect t
 
 | Project | Description |
 |---|---|
-| [Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
-| [Execution Engine](https://github.com/Kasitek-Labs/execution-engine) | Durable execution, scheduling, and workload management. |
+| [KasiTek Runtime](https://github.com/Kasitek-Labs/runtime) | Lightweight TypeScript runtime for building and running AI agents. |
+| [KasiTek Execution](https://github.com/Kasitek-Labs/execution) | Durable execution, scheduling, and workload management. |
 | [KasiTek Agents](https://github.com/Kasitek-Labs/agents) | Self-hostable platform for deploying, managing, and operating AI agents. |
 
 ## Documentation
