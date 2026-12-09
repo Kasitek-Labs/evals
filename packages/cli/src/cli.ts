@@ -19,6 +19,7 @@ import {
   analyzeRegression,
   analyzeTaskHygiene,
   applyAgentProfile,
+  captureFromSession,
   compareSummaries,
   connectAgentServer,
   diffAtifTrajectories,
@@ -74,6 +75,7 @@ function usage(): string {
   evals confirm <candidateRunId> [--baseline ID] [--trials N] [--db PATH] [--json]
   evals annotate <runId> --task ID [--trial N] --label pass|fail|flaky|bad_grader [--note NOTE] [--reviewer WHO] [--db PATH] [--json]
   evals hygiene [--profile ID] [--suite ID] [--db PATH] [--json]
+  evals capture --connection ID --session ID --suite PATH --id TASK_ID [--title TITLE] [--expect TEXT] [--run ID] [--json]
   evals db import [resultsDir] [--db PATH]
   evals baseline set <runIdOrBundle> [--label LABEL] [--note NOTE] [--profile ID] [--approved-by WHO] [--db PATH]
   evals baseline show [--profile ID] [--suite ID] [--db PATH] [--json]
@@ -1003,6 +1005,39 @@ async function confirmCommand(parsed: Parsed): Promise<number> {
   }
 }
 
+async function captureCommand(parsed: Parsed): Promise<number> {
+  const connectionId = flag(parsed.flags, "connection");
+  const sessionId = flag(parsed.flags, "session") ?? parsed.positionals[0];
+  const suitePath = flag(parsed.flags, "suite");
+  const taskId = flag(parsed.flags, "id");
+  if (!connectionId || !sessionId || !suitePath || !taskId) {
+    throw new CliError("capture requires --connection <id> --session <sessionId> --suite <path> --id <taskId>", 2);
+  }
+  const connections = await loadConnections();
+  const connection = connections.find((item) => item.id === connectionId || item.label === connectionId);
+  if (!connection) throw new CliError(`connection not found: ${connectionId}`, 2);
+  const result = await captureFromSession({
+    baseUrl: connection.baseUrl,
+    apiKey: connection.apiKey,
+    sessionId,
+    suitePath,
+    taskId,
+    ...(flag(parsed.flags, "title") ? { title: flag(parsed.flags, "title")! } : {}),
+    ...(flag(parsed.flags, "expect") ? { expected: flag(parsed.flags, "expect")! } : {}),
+    ...(flag(parsed.flags, "run") ? { runId: flag(parsed.flags, "run")! } : {}),
+    ...(flagAll(parsed.flags, "tag").length ? { tags: flagAll(parsed.flags, "tag") } : {}),
+  });
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: true, data: result }));
+  } else {
+    console.log(`captured ${result.task.id} into ${result.suitePath}`);
+    console.log(`  suite ${result.suite.id} · ${result.suite.tasks.length} task(s)`);
+    console.log(`  atif ${result.atifPath}`);
+    console.log(`  redactions ${result.redactions}`);
+  }
+  return 0;
+}
+
 async function dbCommand(parsed: Parsed): Promise<number> {
   const subcommand = parsed.positionals[0];
   if (subcommand !== "import") throw new CliError("db requires a subcommand: import", 2);
@@ -1135,6 +1170,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return annotateCommand(parsed);
     case "hygiene":
       return hygieneCommand(parsed);
+    case "capture":
+      return captureCommand(parsed);
     case "db":
       return dbCommand(parsed);
     case "baseline":

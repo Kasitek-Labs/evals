@@ -51,6 +51,12 @@ Negative transitions are stored in `eval_regressions` with an `open` triage stat
 
 A different tool path with no failed observation and a passing candidate is `benign_alternate_path`. A candidate that fails after the baseline passed, or an observation that moves from `ok` to `error`/`denied`, is a `behavioral_regression`. Identical trajectories report `identical`.
 
+## Production capture
+
+`evals capture --connection <id> --session <sessionId> --suite <path> --id <taskId>` fetches the session and its latest run from a connected agent server. It extracts user turns, canonical messages, tool calls, metrics, final output, and run status; redacts emails, phone numbers, bearer tokens, provider keys, password fields, SSNs, and Luhn-valid card numbers; and writes a validated `TaskSpec` into the target suite.
+
+Starter graders assert the captured response with `text contains` and require the captured tools with `tool_calls must_call`. `--expect` overrides the response assertion when the production output was itself the failure. A sanitized ATIF-v1.8 reference is written to `references/<taskId>.trajectory.json` next to the suite. The UI exposes the same flow through `POST /api/captures/session` and can convert a failed trial into a regression case with `POST /api/captures/trial`.
+
 ## Failure model
 
 - **Agent failure:** the target returns a completed or failed execution; deterministic graders decide pass/fail.

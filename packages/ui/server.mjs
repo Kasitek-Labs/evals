@@ -1027,6 +1027,62 @@ export function createUiServer(options = {}) {
         }
       }
 
+      if (url.pathname === "/api/captures/session" && request.method === "POST") {
+        const input = await body(request);
+        const connectionId = String(input.connectionId ?? "");
+        const sessionId = String(input.sessionId ?? "");
+        const suitePath = String(input.suitePath ?? "");
+        const taskId = String(input.taskId ?? input.id ?? "");
+        if (!connectionId || !sessionId || !suitePath || !taskId) {
+          return send(response, 400, { error: "connectionId, sessionId, suitePath, and taskId are required" });
+        }
+        const suiteAbs = resolve(root, suitePath);
+        if (!inside(join(root, "suites"), suiteAbs)) {
+          return send(response, 400, { error: "suite is outside the allowed directory" });
+        }
+        const connections = await core.loadConnections(connectionsPath(root));
+        const connection = connections.find((item) => item.id === connectionId || item.label === connectionId);
+        if (!connection) return send(response, 404, { error: "connection not found" });
+        const capture = await core.captureFromSession({
+          baseUrl: connection.baseUrl,
+          apiKey: connection.apiKey,
+          sessionId,
+          suitePath: suiteAbs,
+          taskId,
+          ...(input.title ? { title: String(input.title) } : {}),
+          ...(input.expected ? { expected: String(input.expected) } : {}),
+          ...(input.runId ? { runId: String(input.runId) } : {}),
+        });
+        return send(response, 201, { capture });
+      }
+
+      if (url.pathname === "/api/captures/trial" && request.method === "POST") {
+        const input = await body(request);
+        const runId = String(input.runId ?? "");
+        const taskId = String(input.taskId ?? "");
+        const newTaskId = String(input.newTaskId ?? input.id ?? "");
+        const suitePath = String(input.suitePath ?? "");
+        if (!runId || !taskId || !newTaskId || !suitePath) {
+          return send(response, 400, { error: "runId, taskId, newTaskId, and suitePath are required" });
+        }
+        const suiteAbs = resolve(root, suitePath);
+        if (!inside(join(root, "suites"), suiteAbs)) {
+          return send(response, 400, { error: "suite is outside the allowed directory" });
+        }
+        const store = await getStore();
+        const trials = await store.listTrials(runId);
+        const trial = trials.find((item) => item.taskId === taskId && item.trial === Number(input.trial ?? 1));
+        if (!trial) return send(response, 404, { error: "trial not found" });
+        const capture = await core.captureFromTrial({
+          trial,
+          suitePath: suiteAbs,
+          taskId: newTaskId,
+          ...(input.title ? { title: String(input.title) } : {}),
+          ...(input.expected ? { expected: String(input.expected) } : {}),
+        });
+        return send(response, 201, { capture });
+      }
+
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
       if (url.pathname.startsWith("/api/results/") && url.pathname.endsWith("/file") && request.method === "GET") {
         const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length, -"/file".length));

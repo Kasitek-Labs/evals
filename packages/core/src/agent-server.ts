@@ -133,6 +133,16 @@ export class AgentServerClient {
     return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
   }
 
+  async session(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}`);
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async run(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/runs/${encodeURIComponent(id)}`);
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
   async createAgent(name: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/agents", {
       method: "POST",
