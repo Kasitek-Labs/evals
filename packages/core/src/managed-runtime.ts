@@ -178,7 +178,15 @@ export async function startManagedRuntime(options: {
 } = {}): Promise<{ runtime: ManagedRuntimeRecord; connection: AgentConnection; agents: Awaited<ReturnType<typeof connectAgentServer>>["agents"] }> {
   const runner = options.runner ?? defaultRunner;
   const profile = options.profile ?? "lite";
-  const agentServerDir = resolve(options.agentServerDir ?? process.env.AGENT_SERVER_DIR ?? join(process.cwd(), "..", "agent-server"));
+  const explicitDir = options.agentServerDir ?? process.env.AGENT_SERVER_DIR;
+  let agentServerDir: string;
+  if (explicitDir) {
+    agentServerDir = resolve(explicitDir);
+  } else {
+    const renamedDir = resolve(join(process.cwd(), "..", "agents"));
+    const legacyDir = resolve(join(process.cwd(), "..", "agent-server"));
+    agentServerDir = await access(join(renamedDir, "docker-compose.yml")).then(() => renamedDir).catch(() => legacyDir);
+  }
   const composeFile = join(agentServerDir, "docker-compose.yml");
   await access(composeFile).catch(() => {
     throw new Error(`agent-server compose file not found: ${composeFile}`);
