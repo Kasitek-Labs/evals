@@ -10,6 +10,7 @@ import {
   type TrialExecution,
 } from "@kasitek/evals-contracts";
 import { asText, deepEqual, getPath, jsonEvidence } from "./path.js";
+import { resolveGraderDimension } from "./dimensions.js";
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 
@@ -240,6 +241,7 @@ export function gradeTrial(options: GradeOptions): GradeSummary {
       label: grader.label ?? `${grader.type}${"op" in grader ? `:${String(grader.op)}` : ""}`,
       weight: grader.weight ?? 1,
       hardGate: grader.hardGate ?? false,
+      dimension: resolveGraderDimension(grader),
     };
     if (!handler) {
       results.push({ ...base, status: "error", score: 0, evidence: {}, message: `No grader registered for ${grader.type}` });

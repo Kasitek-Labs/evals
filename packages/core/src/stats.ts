@@ -1,4 +1,6 @@
 import type { RunSummary, TaskSummary, TrialResult } from "@kasitek/evals-contracts";
+import { averageDimensions } from "./dimensions.js";
+import { failureBuckets } from "./failure.js";
 
 function combination(n: number, k: number): number {
   if (k < 0 || k > n) return 0;
@@ -20,6 +22,47 @@ export function passPowerK(passed: number, total: number, k: number): number {
   if (total <= 0 || k <= 0) return 0;
   if (total === k) return passed === total ? 1 : 0;
   return Math.pow(passed / total, k);
+}
+
+export function wilsonInterval(passed: number, total: number, z = 1.96): { low: number; high: number } {
+  if (total <= 0) return { low: 0, high: 0 };
+  const p = passed / total;
+  const denominator = 1 + (z * z) / total;
+  const center = p + (z * z) / (2 * total);
+  const margin = z * Math.sqrt((p * (1 - p)) / total + (z * z) / (4 * total * total));
+  return {
+    low: Math.max(0, (center - margin) / denominator),
+    high: Math.min(1, (center + margin) / denominator),
+  };
+}
+
+function logFactorial(n: number): number {
+  let value = 0;
+  for (let index = 2; index <= n; index += 1) value += Math.log(index);
+  return value;
+}
+
+function logChoose(n: number, k: number): number {
+  if (k < 0 || k > n) return Number.NEGATIVE_INFINITY;
+  return logFactorial(n) - logFactorial(k) - logFactorial(n - k);
+}
+
+/** Two-sided Fisher exact test for a 2x2 pass/fail table. */
+export function fishersExactPValue(a: number, b: number, c: number, d: number): number {
+  const total = a + b + c + d;
+  if (total === 0) return 1;
+  const row1 = a + b;
+  const row2 = c + d;
+  const col1 = a + c;
+  const min = Math.max(0, col1 - row2);
+  const max = Math.min(row1, col1);
+  const observed = Math.exp(logChoose(row1, a) + logChoose(row2, c) - logChoose(total, col1));
+  let pValue = 0;
+  for (let k = min; k <= max; k += 1) {
+    const probability = Math.exp(logChoose(row1, k) + logChoose(row2, col1 - k) - logChoose(total, col1));
+    if (probability <= observed * 1.0000001) pValue += probability;
+  }
+  return Math.min(1, Math.max(0, pValue));
 }
 
 export function percentile(values: number[], p: number): number {
@@ -69,6 +112,8 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
       toolCalls: attempts.reduce((sum, trial) => sum + trial.execution.metrics.toolCalls, 0),
       totalTokens: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.totalTokens ?? 0), 0),
       costUsd: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.costUsd ?? 0), 0),
+      ...(attempts.some((trial) => trial.dimensions) ? { dimensions: averageDimensions(attempts.map((trial) => trial.dimensions)) } : {}),
+      ...(Object.keys(failureBuckets(attempts)).length > 0 ? { failureBuckets: failureBuckets(attempts) } : {}),
     });
   }
   const latencies = trials.map((trial) => trial.execution.metrics.latencyMs);
@@ -102,6 +147,9 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
     totalTokens,
     costUsd,
     costPerPassedTask: totalPassed > 0 ? costUsd / totalPassed : 0,
+    infraErrorCount: trials.filter((trial) => trial.failureCategory === "infra_error").length,
+    ...(trials.some((trial) => trial.dimensions) ? { dimensions: averageDimensions(trials.map((trial) => trial.dimensions)) } : {}),
+    ...(Object.keys(failureBuckets(trials)).length > 0 ? { failureBuckets: failureBuckets(trials) } : {}),
     tasks,
   };
 }

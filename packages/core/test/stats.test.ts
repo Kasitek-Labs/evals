@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TrialResult } from "@kasitek/evals-contracts";
-import { passAtK, passPowerK, percentile, summarizeRun } from "../src/stats.js";
+import { fishersExactPValue, passAtK, passPowerK, percentile, summarizeRun, wilsonInterval } from "../src/stats.js";
 
 function trial(id: string, passed: boolean, latency = 100): TrialResult {
   return {
@@ -37,6 +37,25 @@ describe("statistics", () => {
     expect(passPowerK(1, 2, 2)).toBe(0);
     expect(percentile([10, 20, 30, 40], 0.5)).toBe(25);
     expect(percentile([10, 20, 30, 40], 0.95)).toBeCloseTo(38.5);
+  });
+
+  it("computes Wilson confidence intervals", () => {
+    const none = wilsonInterval(0, 10);
+    expect(none.low).toBe(0);
+    expect(none.high).toBeCloseTo(0.2775, 3);
+    const all = wilsonInterval(10, 10);
+    expect(all.low).toBeCloseTo(0.7225, 3);
+    expect(all.high).toBe(1);
+    const half = wilsonInterval(5, 10);
+    expect(half.low).toBeCloseTo(0.2366, 3);
+    expect(half.high).toBeCloseTo(0.7634, 3);
+    expect(wilsonInterval(0, 0)).toEqual({ low: 0, high: 0 });
+  });
+
+  it("computes two-sided Fisher exact p-values", () => {
+    expect(fishersExactPValue(10, 0, 0, 10)).toBeCloseTo(0.0000108, 7);
+    expect(fishersExactPValue(5, 5, 5, 5)).toBe(1);
+    expect(fishersExactPValue(3, 1, 1, 3)).toBeCloseTo(0.4857, 3);
   });
 
   it("summarizes runs across tasks", () => {

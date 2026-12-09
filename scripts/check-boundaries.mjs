@@ -60,8 +60,9 @@ for (const [pkgName, pkgDir] of packageNames) {
   for (const file of await walk(pkgDir)) {
     const source = await readFile(file, "utf8");
     const specifiers = [
-      ...source.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g),
-      ...source.matchAll(/import\s*["']([^"']+)["']/g),
+      ...source.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s*["']([^"']+)["']/gm),
+      ...source.matchAll(/^\s*import\s*["']([^"']+)["']/gm),
+      ...source.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g),
     ].map((match) => match[1]);
     for (const specifier of specifiers) {
       if (forbidden.some((pattern) => pattern.test(specifier))) {

@@ -1,0 +1,306 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  EvalDimension,
+  GraderResult,
+  RunManifest,
+  RunSummary,
+  TrialResult,
+} from "@kasitek/evals-contracts";
+import { SqliteEvalStore } from "../src/store/sqlite.js";
+
+const dirs: string[] = [];
+
+afterEach(async () => {
+  while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true });
+});
+
+async function storeFor(): Promise<SqliteEvalStore> {
+  const dir = await mkdtemp(join(tmpdir(), "evals-store-"));
+  dirs.push(dir);
+  const store = new SqliteEvalStore({ path: join(dir, "evals.db"), now: () => "2026-01-01T00:00:00.000Z" });
+  await store.init();
+  return store;
+}
+
+function manifest(runId: string, suiteId = "suite"): RunManifest {
+  return {
+    schemaVersion: "1.0",
+    runId,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    harnessVersion: "0.1.0",
+    target: { id: "fixture", title: "Fixture", adapter: "fixture" },
+    suite: { id: suiteId, title: suiteId, schemaVersion: "1.0" },
+    cliArgs: [],
+    environment: { node: "v24", platform: "linux" },
+    redaction: { applied: true, envKeys: [] },
+  };
+}
+
+function grade(label: string, dimension: EvalDimension, status: GraderResult["status"] = "passed"): GraderResult {
+  return {
+    graderIndex: 0,
+    type: "text",
+    label,
+    status,
+    score: status === "passed" ? 1 : 0,
+    weight: 1,
+    hardGate: false,
+    dimension,
+    evidence: {},
+    message: label,
+  };
+}
+
+function trial(runId: string, taskId: string, index: number, passed: boolean): TrialResult {
+  return {
+    runId,
+    taskId,
+    taskTitle: taskId,
+    trial: index,
+    trialId: `${taskId}:${index}`,
+    targetId: "fixture",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:00:01.000Z",
+    status: "completed",
+    execution: {
+      status: "completed",
+      finalOutput: passed ? "ok" : "no",
+      transcript: [],
+      toolCalls: [
+        { id: "call-1", name: "write_file", arguments: { path: "a.txt" }, status: "ok" },
+      ],
+      approvals: [],
+      metrics: { latencyMs: 10, turns: 1, toolCalls: 1, totalTokens: 5, costUsd: 0.01 },
+      trajectory: {
+        schema_version: "ATIF-v1.8",
+        agent: { name: "fixture" },
+        steps: [
+          {
+            step_id: 0,
+            source: "assistant",
+            tool_calls: [{ tool_call_id: "call-1", function_name: "write_file", arguments: { path: "a.txt" } }],
+            observation: { results: [{ source_call_id: "call-1", content: "ok", extra: { status: "ok" } }] },
+          },
+        ],
+      },
+    },
+    grades: [grade("text", "completion", passed ? "passed" : "failed")],
+    score: passed ? 1 : 0,
+    passed,
+    hardGateViolations: 0,
+    dimensions: { completion: passed ? 1 : 0 },
+    ...(passed ? {} : { failureCategory: "wrong_answer" as const }),
+  };
+}
+
+function summary(runId: string, suiteId: string, passed: number, attempts: number): RunSummary {
+  return {
+    schemaVersion: "1.0",
+    runId,
+    targetId: "fixture",
+    suiteId,
+    status: "completed",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:00:02.000Z",
+    totalTasks: 1,
+    totalTrials: attempts,
+    passAt1: attempts > 0 ? passed / attempts : 0,
+    passAtK: attempts > 0 ? passed / attempts : 0,
+    passPowerK: 0,
+    meanScore: attempts > 0 ? passed / attempts : 0,
+    hardGateViolations: 0,
+    latencyP50Ms: 10,
+    latencyP95Ms: 10,
+    modelCalls: attempts,
+    toolCalls: attempts,
+    totalTokens: attempts * 5,
+    costUsd: attempts * 0.01,
+    costPerPassedTask: passed > 0 ? (attempts * 0.01) / passed : 0,
+    tasks: [],
+  };
+}
+
+async function seedRun(store: SqliteEvalStore, runId: string, passed: boolean, suiteId = "suite"): Promise<void> {
+  await store.saveRun({
+    runId,
+    profileId: "profile-a",
+    suiteId,
+    suiteHash: "hash",
+    targetId: "fixture",
+    targetAdapter: "fixture",
+    status: "running",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    manifest: manifest(runId, suiteId),
+    artifactPrefix: "local:runs/" + runId,
+  });
+  await store.saveTrial(trial(runId, "task-a", 1, passed));
+  await store.finalizeRun(runId, summary(runId, suiteId, passed ? 1 : 0, 1));
+}
+
+describe("SqliteEvalStore", () => {
+  it("persists runs, trials, and summaries", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "run-1", true);
+      const run = await store.getRun("run-1");
+      expect(run?.suiteId).toBe("suite");
+      expect(run?.profileId).toBe("profile-a");
+      expect(run?.status).toBe("completed");
+      expect(run?.artifactPrefix).toBe("local:runs/run-1");
+      const summary = await store.getSummary("run-1");
+      expect(summary?.passAt1).toBe(1);
+      const trials = await store.listTrials("run-1");
+      expect(trials).toHaveLength(1);
+      expect(trials[0]?.dimensions?.completion).toBe(1);
+      expect(trials[0]?.execution.trajectory?.steps).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("upserts runs and trials idempotently", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "run-1", false);
+      await seedRun(store, "run-1", true);
+      expect(await store.listRuns()).toHaveLength(1);
+      expect(await store.listTrials("run-1")).toHaveLength(1);
+      expect((await store.getSummary("run-1"))?.passAt1).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("filters runs by profile, suite, target, and status", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "run-1", true, "suite-a");
+      await seedRun(store, "run-2", true, "suite-b");
+      expect((await store.listRuns({ suiteId: "suite-a" })).map((run) => run.runId)).toEqual(["run-1"]);
+      expect(await store.listRuns({ status: "completed" })).toHaveLength(2);
+      expect(await store.listRuns({ targetId: "other" })).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("activates one baseline per scope and keeps history", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "run-1", true);
+      await seedRun(store, "run-2", true);
+      const first = await store.setBaseline({
+        scopeKey: "profile:profile-a::suite:suite",
+        profileId: "profile-a",
+        suiteId: "suite",
+        runId: "run-1",
+        label: "v1.0",
+      });
+      const second = await store.setBaseline({
+        scopeKey: "profile:profile-a::suite:suite",
+        profileId: "profile-a",
+        suiteId: "suite",
+        runId: "run-2",
+        label: "v1.1",
+        note: "promoted",
+      });
+      const active = await store.getActiveBaseline("profile:profile-a::suite:suite");
+      expect(active?.id).toBe(second.id);
+      expect(active?.isActive).toBe(true);
+      const history = await store.listBaselines({ suiteId: "suite" });
+      expect(history).toHaveLength(2);
+      expect(history.find((record) => record.id === first.id)?.isActive).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("upserts regressions and updates triage status", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "base", true);
+      await seedRun(store, "candidate", false);
+      const record = {
+        id: "regression-1",
+        baselineRunId: "base",
+        candidateRunId: "candidate",
+        taskId: "task-a",
+        dimension: "overall" as const,
+        classification: "regressed" as const,
+        baselinePassed: 5,
+        baselineAttempts: 5,
+        candidatePassed: 2,
+        candidateAttempts: 5,
+        deltaPp: -60,
+        pValue: 0.04,
+        status: "open" as const,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      await store.saveRegression(record);
+      await store.saveRegression({ ...record, id: "regression-2", status: "confirmed" });
+      const regressions = await store.listRegressions({ candidateRunId: "candidate" });
+      expect(regressions).toHaveLength(1);
+      expect(regressions[0]?.status).toBe("confirmed");
+      const updated = await store.updateRegression(regressions[0]!.id, "waived", "known flake");
+      expect(updated?.status).toBe("waived");
+      expect(updated?.note).toBe("known flake");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("imports legacy v0.1.0 array trajectories without failing", async () => {
+    const store = await storeFor();
+    try {
+      const legacy = trial("legacy-run", "task-a", 1, true);
+      (legacy.execution as unknown as { trajectory: unknown }).trajectory = [
+        { type: "message", role: "user", content: "hi" },
+      ];
+      await store.saveTrial(legacy);
+      expect(await store.listTrials("legacy-run")).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("stores review annotations", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "run-1", true);
+      const annotation = await store.saveAnnotation({
+        resultId: "run-1:task-a:1",
+        runId: "run-1",
+        taskId: "task-a",
+        trial: 1,
+        label: "flaky",
+        failureTag: "timing",
+        reviewer: "enoch",
+      });
+      expect(annotation.label).toBe("flaky");
+      expect(await store.listAnnotations({ runId: "run-1" })).toHaveLength(1);
+      expect(await store.listAnnotations({ taskId: "other" })).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("reports flaky, chronically failing, and saturated tasks", async () => {
+    const store = await storeFor();
+    try {
+      await seedRun(store, "run-1", true);
+      await seedRun(store, "run-2", false);
+      const report = await store.hygiene({ profileId: "profile-a", suiteId: "suite" });
+      expect(report.flaky).toHaveLength(1);
+      expect(report.flaky[0]?.taskId).toBe("task-a");
+      expect(report.flaky[0]?.passRate).toBe(0.5);
+      expect(report.saturated).toHaveLength(0);
+      expect(report.chronicallyFailing).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+});

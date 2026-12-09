@@ -1,0 +1,592 @@
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  AnnotationRecord,
+  BaselineRecord,
+  RegressionRecord,
+  RunSummary,
+  StoredRunRecord,
+  SuiteSnapshotRecord,
+  TaskHygieneReport,
+  TrialResult,
+} from "@kasitek/evals-contracts";
+import {
+  resultIdFor,
+  type AnnotationFilter,
+  type BaselineFilter,
+  type EvalStore,
+  type HygieneFilter,
+  type RegressionFilter,
+  type RunFilter,
+  type SaveAnnotationInput,
+  type SetBaselineInput,
+} from "./types.js";
+
+const SCHEMA_VERSION = 1;
+
+function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || !value) return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+function row(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+export interface SqliteEvalStoreOptions {
+  path?: string;
+  now?: () => string;
+}
+
+export class SqliteEvalStore implements EvalStore {
+  readonly path: string;
+  private readonly clock: () => string;
+  private db?: DatabaseSync;
+
+  constructor(options: SqliteEvalStoreOptions = {}) {
+    this.path = resolve(options.path ?? process.env.EVALS_DB_PATH ?? join(process.cwd(), ".runtime", "evals.db"));
+    this.clock = options.now ?? now;
+  }
+
+  async init(): Promise<void> {
+    if (this.db) return;
+    await mkdir(dirname(this.path), { recursive: true });
+    const db = new DatabaseSync(this.path);
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = OFF;");
+    this.migrate(db);
+    this.db = db;
+  }
+
+  private migrate(db: DatabaseSync): void {
+    db.exec(`
+      create table if not exists schema_migrations (
+        version integer primary key,
+        applied_at text not null
+      );
+      create table if not exists eval_suite_snapshots (
+        suite_hash text primary key,
+        suite_id text not null,
+        title text not null,
+        suite_kind text not null,
+        task_count integer not null,
+        spec_json text not null,
+        created_at text not null
+      );
+      create table if not exists eval_runs (
+        run_id text primary key,
+        profile_id text,
+        suite_id text not null,
+        suite_hash text,
+        target_id text not null,
+        target_adapter text not null,
+        status text not null,
+        started_at text not null,
+        completed_at text,
+        manifest_json text not null,
+        summary_json text,
+        artifact_prefix text
+      );
+      create index if not exists eval_runs_started_idx on eval_runs(started_at desc);
+      create table if not exists eval_results (
+        result_id text primary key,
+        run_id text not null,
+        task_id text not null,
+        task_title text not null,
+        trial integer not null,
+        passed integer not null,
+        score real not null,
+        status text not null,
+        failure_category text,
+        dimensions_json text,
+        grades_json text,
+        trial_json text not null,
+        created_at text not null
+      );
+      create index if not exists eval_results_run_idx on eval_results(run_id);
+      create index if not exists eval_results_task_idx on eval_results(task_id);
+      create table if not exists eval_traces (
+        result_id text primary key,
+        run_id text not null,
+        task_id text not null,
+        trial integer not null,
+        schema_version text,
+        step_count integer not null default 0,
+        tool_sequence_json text,
+        tool_error_count integer not null default 0,
+        approval_count integer not null default 0,
+        trace_uri text
+      );
+      create table if not exists eval_baselines (
+        id text primary key,
+        scope_key text not null,
+        profile_id text,
+        suite_id text not null,
+        run_id text not null,
+        label text not null,
+        note text,
+        approved_by text,
+        is_active integer not null default 1,
+        created_at text not null
+      );
+      create index if not exists eval_baselines_scope_idx on eval_baselines(scope_key, is_active);
+      create table if not exists eval_regressions (
+        id text primary key,
+        baseline_run_id text not null,
+        candidate_run_id text not null,
+        task_id text not null,
+        dimension text not null,
+        classification text not null,
+        baseline_passed integer not null,
+        baseline_attempts integer not null,
+        candidate_passed integer not null,
+        candidate_attempts integer not null,
+        delta_pp real not null,
+        p_value real,
+        status text not null,
+        note text,
+        created_at text not null,
+        updated_at text not null,
+        unique(baseline_run_id, candidate_run_id, task_id, dimension)
+      );
+      create table if not exists eval_annotations (
+        id text primary key,
+        result_id text not null,
+        run_id text not null,
+        task_id text not null,
+        trial integer not null,
+        label text not null,
+        failure_tag text,
+        note text,
+        reviewer text,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_datasets (
+        id text primary key,
+        name text not null,
+        version text not null,
+        content_hash text not null,
+        artifact_uri text not null,
+        format text not null,
+        row_count integer not null,
+        size_bytes integer not null,
+        metadata_json text,
+        created_at text not null
+      );
+    `);
+    const existing = db.prepare("select version from schema_migrations where version = ?").get(SCHEMA_VERSION);
+    if (!existing) {
+      db.prepare("insert into schema_migrations(version, applied_at) values (?, ?)").run(SCHEMA_VERSION, this.clock());
+    }
+  }
+
+  private requireDb(): DatabaseSync {
+    if (!this.db) throw new Error("EvalStore is not initialized; call init()");
+    return this.db;
+  }
+
+  async saveSuiteSnapshot(record: SuiteSnapshotRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_suite_snapshots(suite_hash, suite_id, title, suite_kind, task_count, spec_json, created_at)
+      values (?, ?, ?, ?, ?, ?, ?)
+      on conflict(suite_hash) do nothing
+    `).run(
+      record.suiteHash,
+      record.suiteId,
+      record.title,
+      record.suiteKind,
+      record.taskCount,
+      JSON.stringify(record.spec),
+      record.createdAt,
+    );
+  }
+
+  async saveRun(record: StoredRunRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_runs(run_id, profile_id, suite_id, suite_hash, target_id, target_adapter, status, started_at, completed_at, manifest_json, summary_json, artifact_prefix)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(run_id) do update set
+        profile_id = excluded.profile_id,
+        suite_id = excluded.suite_id,
+        suite_hash = excluded.suite_hash,
+        target_id = excluded.target_id,
+        target_adapter = excluded.target_adapter,
+        status = excluded.status,
+        started_at = excluded.started_at,
+        completed_at = excluded.completed_at,
+        manifest_json = excluded.manifest_json,
+        summary_json = excluded.summary_json,
+        artifact_prefix = excluded.artifact_prefix
+    `).run(
+      record.runId,
+      record.profileId ?? null,
+      record.suiteId,
+      record.suiteHash ?? null,
+      record.targetId,
+      record.targetAdapter,
+      record.status,
+      record.startedAt,
+      record.completedAt ?? null,
+      JSON.stringify(record.manifest),
+      record.summary ? JSON.stringify(record.summary) : null,
+      record.artifactPrefix ?? null,
+    );
+  }
+
+  async saveTrial(trial: TrialResult): Promise<void> {
+    const db = this.requireDb();
+    const resultId = resultIdFor(trial.runId, trial.taskId, trial.trial);
+    db.prepare(`
+      insert into eval_results(result_id, run_id, task_id, task_title, trial, passed, score, status, failure_category, dimensions_json, grades_json, trial_json, created_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(result_id) do update set
+        passed = excluded.passed,
+        score = excluded.score,
+        status = excluded.status,
+        failure_category = excluded.failure_category,
+        dimensions_json = excluded.dimensions_json,
+        grades_json = excluded.grades_json,
+        trial_json = excluded.trial_json
+    `).run(
+      resultId,
+      trial.runId,
+      trial.taskId,
+      trial.taskTitle,
+      trial.trial,
+      trial.passed ? 1 : 0,
+      trial.score,
+      trial.status,
+      trial.failureCategory ?? null,
+      trial.dimensions ? JSON.stringify(trial.dimensions) : null,
+      JSON.stringify(trial.grades ?? []),
+      JSON.stringify(trial),
+      this.clock(),
+    );
+    const trajectory = trial.execution.trajectory;
+    if (trajectory && !Array.isArray(trajectory) && Array.isArray(trajectory.steps)) {
+      const toolSequence = trajectory.steps.flatMap((step) => (step.tool_calls ?? []).map((call) => call.function_name));
+      const toolErrors = trajectory.steps.reduce((count, step) => count + (step.observation?.results ?? []).filter((res) => {
+        const extra = row(res.extra);
+        return extra.status === "error" || extra.status === "denied";
+      }).length, 0);
+      const approvals = trajectory.steps.reduce((count, step) => count + (step.observation?.results ?? []).filter((res) => row(row(res.extra)).kind === "approval").length, 0);
+      db.prepare(`
+        insert into eval_traces(result_id, run_id, task_id, trial, schema_version, step_count, tool_sequence_json, tool_error_count, approval_count, trace_uri)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        on conflict(result_id) do update set
+          schema_version = excluded.schema_version,
+          step_count = excluded.step_count,
+          tool_sequence_json = excluded.tool_sequence_json,
+          tool_error_count = excluded.tool_error_count,
+          approval_count = excluded.approval_count,
+          trace_uri = excluded.trace_uri
+      `).run(
+        resultId,
+        trial.runId,
+        trial.taskId,
+        trial.trial,
+        trajectory.schema_version,
+        trajectory.steps.length,
+        JSON.stringify(toolSequence),
+        toolErrors,
+        approvals,
+        null,
+      );
+    }
+  }
+
+  async finalizeRun(runId: string, summary: RunSummary): Promise<void> {
+    this.requireDb().prepare(`
+      update eval_runs set status = ?, completed_at = ?, summary_json = ? where run_id = ?
+    `).run(summary.status, summary.completedAt, JSON.stringify(summary), runId);
+  }
+
+  async getRun(runId: string): Promise<StoredRunRecord | undefined> {
+    const value = this.requireDb().prepare("select * from eval_runs where run_id = ?").get(runId);
+    return value ? this.runFromRow(row(value)) : undefined;
+  }
+
+  async listRuns(filter: RunFilter = {}): Promise<StoredRunRecord[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.profileId) { clauses.push("profile_id = ?"); args.push(filter.profileId); }
+    if (filter.suiteId) { clauses.push("suite_id = ?"); args.push(filter.suiteId); }
+    if (filter.targetId) { clauses.push("target_id = ?"); args.push(filter.targetId); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 100));
+    const values = this.requireDb().prepare(`select * from eval_runs ${where} order by started_at desc limit ?`).all(...args, limit);
+    return values.map((value) => this.runFromRow(row(value)));
+  }
+
+  async getSummary(runId: string): Promise<RunSummary | undefined> {
+    const value = this.requireDb().prepare("select summary_json from eval_runs where run_id = ?").get(runId);
+    return parseJson<RunSummary | undefined>(row(value).summary_json, undefined);
+  }
+
+  async listTrials(runId: string): Promise<TrialResult[]> {
+    const values = this.requireDb().prepare("select trial_json from eval_results where run_id = ? order by task_id, trial").all(runId);
+    return values.map((value) => parseJson<TrialResult>(row(value).trial_json, {} as TrialResult));
+  }
+
+  async setBaseline(input: SetBaselineInput): Promise<BaselineRecord> {
+    const db = this.requireDb();
+    const createdAt = this.clock();
+    db.exec("begin");
+    try {
+      db.prepare("update eval_baselines set is_active = 0 where scope_key = ?").run(input.scopeKey);
+      const record: BaselineRecord = {
+        id: randomUUID(),
+        scopeKey: input.scopeKey,
+        ...(input.profileId ? { profileId: input.profileId } : {}),
+        suiteId: input.suiteId,
+        runId: input.runId,
+        label: input.label,
+        ...(input.note ? { note: input.note } : {}),
+        ...(input.approvedBy ? { approvedBy: input.approvedBy } : {}),
+        isActive: true,
+        createdAt,
+      };
+      db.prepare(`
+        insert into eval_baselines(id, scope_key, profile_id, suite_id, run_id, label, note, approved_by, is_active, created_at)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(record.id, record.scopeKey, record.profileId ?? null, record.suiteId, record.runId, record.label, record.note ?? null, record.approvedBy ?? null, 1, record.createdAt);
+      db.exec("commit");
+      return record;
+    } catch (error) {
+      db.exec("rollback");
+      throw error;
+    }
+  }
+
+  async getActiveBaseline(scopeKey: string): Promise<BaselineRecord | undefined> {
+    const value = this.requireDb().prepare("select * from eval_baselines where scope_key = ? and is_active = 1 order by created_at desc limit 1").get(scopeKey);
+    return value ? this.baselineFromRow(row(value)) : undefined;
+  }
+
+  async listBaselines(filter: BaselineFilter = {}): Promise<BaselineRecord[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.profileId) { clauses.push("profile_id = ?"); args.push(filter.profileId); }
+    if (filter.suiteId) { clauses.push("suite_id = ?"); args.push(filter.suiteId); }
+    if (filter.activeOnly) clauses.push("is_active = 1");
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const values = this.requireDb().prepare(`select * from eval_baselines ${where} order by created_at desc limit ?`).all(...args, filter.limit ?? 100);
+    return values.map((value) => this.baselineFromRow(row(value)));
+  }
+
+  async saveRegression(record: RegressionRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_regressions(id, baseline_run_id, candidate_run_id, task_id, dimension, classification, baseline_passed, baseline_attempts, candidate_passed, candidate_attempts, delta_pp, p_value, status, note, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(baseline_run_id, candidate_run_id, task_id, dimension) do update set
+        classification = excluded.classification,
+        baseline_passed = excluded.baseline_passed,
+        baseline_attempts = excluded.baseline_attempts,
+        candidate_passed = excluded.candidate_passed,
+        candidate_attempts = excluded.candidate_attempts,
+        delta_pp = excluded.delta_pp,
+        p_value = excluded.p_value,
+        status = excluded.status,
+        note = excluded.note,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.baselineRunId,
+      record.candidateRunId,
+      record.taskId,
+      record.dimension,
+      record.classification,
+      record.baselinePassed,
+      record.baselineAttempts,
+      record.candidatePassed,
+      record.candidateAttempts,
+      record.deltaPp,
+      record.pValue ?? null,
+      record.status,
+      record.note ?? null,
+      record.createdAt,
+      record.updatedAt,
+    );
+  }
+
+  async listRegressions(filter: RegressionFilter = {}): Promise<RegressionRecord[]> {
+    const clauses: string[] = [];
+    const args: string[] = [];
+    if (filter.baselineRunId) { clauses.push("baseline_run_id = ?"); args.push(filter.baselineRunId); }
+    if (filter.candidateRunId) { clauses.push("candidate_run_id = ?"); args.push(filter.candidateRunId); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const values = this.requireDb().prepare(`select * from eval_regressions ${where} order by created_at desc limit ?`).all(...args, filter.limit ?? 200);
+    return values.map((value) => this.regressionFromRow(row(value)));
+  }
+
+  async updateRegression(id: string, status: RegressionRecord["status"], note?: string): Promise<RegressionRecord | undefined> {
+    this.requireDb().prepare("update eval_regressions set status = ?, note = coalesce(?, note), updated_at = ? where id = ?").run(status, note ?? null, this.clock(), id);
+    const value = this.requireDb().prepare("select * from eval_regressions where id = ?").get(id);
+    return value ? this.regressionFromRow(row(value)) : undefined;
+  }
+
+  async saveAnnotation(input: SaveAnnotationInput): Promise<AnnotationRecord> {
+    const record: AnnotationRecord = {
+      id: randomUUID(),
+      resultId: input.resultId,
+      runId: input.runId,
+      taskId: input.taskId,
+      trial: input.trial,
+      label: input.label,
+      ...(input.failureTag ? { failureTag: input.failureTag } : {}),
+      ...(input.note ? { note: input.note } : {}),
+      ...(input.reviewer ? { reviewer: input.reviewer } : {}),
+      createdAt: this.clock(),
+      updatedAt: this.clock(),
+    };
+    this.requireDb().prepare(`
+      insert into eval_annotations(id, result_id, run_id, task_id, trial, label, failure_tag, note, reviewer, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(record.id, record.resultId, record.runId, record.taskId, record.trial, record.label, record.failureTag ?? null, record.note ?? null, record.reviewer ?? null, record.createdAt, record.updatedAt);
+    return record;
+  }
+
+  async listAnnotations(filter: AnnotationFilter = {}): Promise<AnnotationRecord[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.runId) { clauses.push("run_id = ?"); args.push(filter.runId); }
+    if (filter.taskId) { clauses.push("task_id = ?"); args.push(filter.taskId); }
+    if (filter.trial !== undefined) { clauses.push("trial = ?"); args.push(filter.trial); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const values = this.requireDb().prepare(`select * from eval_annotations ${where} order by created_at desc limit ?`).all(...args, filter.limit ?? 200);
+    return values.map((value) => this.annotationFromRow(row(value)));
+  }
+
+  async hygiene(filter: HygieneFilter = {}): Promise<TaskHygieneReport> {
+    const clauses: string[] = [];
+    const args: string[] = [];
+    if (filter.profileId) { clauses.push("r.profile_id = ?"); args.push(filter.profileId); }
+    if (filter.suiteId) { clauses.push("r.suite_id = ?"); args.push(filter.suiteId); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const values = this.requireDb().prepare(`
+      select r.profile_id, r.suite_id, e.task_id, e.run_id, e.passed
+      from eval_results e join eval_runs r on r.run_id = e.run_id
+      ${where}
+    `).all(...args);
+    const tasks = new Map<string, { runs: Set<string>; passed: number; total: number }>();
+    for (const value of values) {
+      const item = row(value);
+      const taskId = String(item.task_id);
+      const current = tasks.get(taskId) ?? { runs: new Set<string>(), passed: 0, total: 0 };
+      current.runs.add(String(item.run_id));
+      current.total += 1;
+      current.passed += Number(item.passed) > 0 ? 1 : 0;
+      tasks.set(taskId, current);
+    }
+    const flaky: TaskHygieneReport["flaky"] = [];
+    const chronicallyFailing: TaskHygieneReport["chronicallyFailing"] = [];
+    const saturated: TaskHygieneReport["saturated"] = [];
+    for (const [taskId, item] of tasks) {
+      const runs = item.runs.size;
+      if (runs < 2) continue;
+      const passRate = item.total > 0 ? item.passed / item.total : 0;
+      const variance = passRate * (1 - passRate);
+      if (variance >= 0.1) flaky.push({ taskId, runs, passRate, variance });
+      if (passRate <= 0.2) chronicallyFailing.push({ taskId, runs, passRate });
+      if (passRate >= 0.95) saturated.push({ taskId, runs, passRate });
+    }
+    return {
+      ...(filter.profileId ? { profileId: filter.profileId } : {}),
+      ...(filter.suiteId ? { suiteId: filter.suiteId } : {}),
+      flaky: flaky.sort((a, b) => b.variance - a.variance),
+      chronicallyFailing: chronicallyFailing.sort((a, b) => a.passRate - b.passRate),
+      saturated: saturated.sort((a, b) => a.passRate - b.passRate),
+    };
+  }
+
+  close(): void {
+    this.db?.close();
+    this.db = undefined;
+  }
+
+  private runFromRow(value: Record<string, unknown>): StoredRunRecord {
+    return {
+      runId: String(value.run_id),
+      ...(value.profile_id ? { profileId: String(value.profile_id) } : {}),
+      suiteId: String(value.suite_id),
+      ...(value.suite_hash ? { suiteHash: String(value.suite_hash) } : {}),
+      targetId: String(value.target_id),
+      targetAdapter: String(value.target_adapter),
+      status: String(value.status) as StoredRunRecord["status"],
+      startedAt: String(value.started_at),
+      ...(value.completed_at ? { completedAt: String(value.completed_at) } : {}),
+      manifest: parseJson(value.manifest_json, {} as StoredRunRecord["manifest"]),
+      ...(value.summary_json ? { summary: parseJson(value.summary_json, undefined as unknown as RunSummary) } : {}),
+      ...(value.artifact_prefix ? { artifactPrefix: String(value.artifact_prefix) } : {}),
+    };
+  }
+
+  private baselineFromRow(value: Record<string, unknown>): BaselineRecord {
+    return {
+      id: String(value.id),
+      scopeKey: String(value.scope_key),
+      ...(value.profile_id ? { profileId: String(value.profile_id) } : {}),
+      suiteId: String(value.suite_id),
+      runId: String(value.run_id),
+      label: String(value.label),
+      ...(value.note ? { note: String(value.note) } : {}),
+      ...(value.approved_by ? { approvedBy: String(value.approved_by) } : {}),
+      isActive: Number(value.is_active) > 0,
+      createdAt: String(value.created_at),
+    };
+  }
+
+  private regressionFromRow(value: Record<string, unknown>): RegressionRecord {
+    return {
+      id: String(value.id),
+      baselineRunId: String(value.baseline_run_id),
+      candidateRunId: String(value.candidate_run_id),
+      taskId: String(value.task_id),
+      dimension: String(value.dimension) as RegressionRecord["dimension"],
+      classification: String(value.classification) as RegressionRecord["classification"],
+      baselinePassed: Number(value.baseline_passed),
+      baselineAttempts: Number(value.baseline_attempts),
+      candidatePassed: Number(value.candidate_passed),
+      candidateAttempts: Number(value.candidate_attempts),
+      deltaPp: Number(value.delta_pp),
+      ...(value.p_value !== null && value.p_value !== undefined ? { pValue: Number(value.p_value) } : {}),
+      status: String(value.status) as RegressionRecord["status"],
+      ...(value.note ? { note: String(value.note) } : {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  private annotationFromRow(value: Record<string, unknown>): AnnotationRecord {
+    return {
+      id: String(value.id),
+      resultId: String(value.result_id),
+      runId: String(value.run_id),
+      taskId: String(value.task_id),
+      trial: Number(value.trial),
+      label: String(value.label) as AnnotationRecord["label"],
+      ...(value.failure_tag ? { failureTag: String(value.failure_tag) } : {}),
+      ...(value.note ? { note: String(value.note) } : {}),
+      ...(value.reviewer ? { reviewer: String(value.reviewer) } : {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+}
+
+export function defaultEvalStore(path?: string): SqliteEvalStore {
+  return new SqliteEvalStore({ path });
+}

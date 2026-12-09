@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Local-first run history: SQLite `EvalStore`, local `ArtifactStore`, idempotent `evals db import`, provenance hashes, grader dimensions, deterministic failure buckets, run budget guards, and baseline promotion (`evals baseline set/show/history`).
+- `evals run` flags `--max-cost-usd`, `--experiment`, `--tag-run`, `--db`, and `--no-db`.
+
+### Changed
+- `evals run` now persists runs to `.runtime/evals.db` and copies bundles to `results/runs/<runId>/` by default. Existing bundles import without being rewritten.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added
