@@ -20,6 +20,10 @@ const state = {
   activeRunTimer: null,
   toastTimer: null,
   provider: { connectionId: null, loading: false, error: null, data: null },
+  overview: null,
+  overviewDimension: "passAt1",
+  annotations: [],
+  releaseExperiment: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -90,6 +94,10 @@ function formatTime(value) {
   if (!value) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+}
+
+function shortRunId(runId) {
+  return String(runId || "").slice(0, 8) || "—";
 }
 
 function shortBundle(bundle) {
@@ -751,6 +759,163 @@ function renderAgent() {
   renderScenarios();
   renderReleases();
   renderSettings();
+  renderOverview();
+  void loadProfileOverview(detail);
+}
+
+async function loadProfileOverview(detail) {
+  const profileId = detail.profile.id;
+  const suiteId = detail.suite?.id;
+  const latestRunId = detail.runs?.[0]?.summary?.runId;
+  const key = `${profileId}:${suiteId ?? ""}:${latestRunId ?? ""}`;
+  if (state.overview?.key === key || state.overview?.loadingKey === key) return;
+  state.overview = { key, loadingKey: key, trends: [], hygiene: null, baseline: null, report: null };
+  const suffix = suiteId ? `?suite=${encodeURIComponent(suiteId)}` : "";
+  const [baseline, trends, hygiene] = await Promise.all([
+    optionalApi(`/api/profiles/${encodeURIComponent(profileId)}/baseline${suffix}`, { baseline: null }),
+    optionalApi(`/api/profiles/${encodeURIComponent(profileId)}/trends${suffix}`, { trends: [] }),
+    optionalApi(`/api/profiles/${encodeURIComponent(profileId)}/hygiene${suffix}`, { report: null }),
+  ]);
+  let report = null;
+  if (baseline.baseline?.runId && latestRunId && baseline.baseline.runId !== latestRunId) {
+    const payload = await optionalApi(
+      `/api/compare/report?baseline=${encodeURIComponent(baseline.baseline.runId)}&candidate=${encodeURIComponent(latestRunId)}`,
+      null,
+    );
+    report = payload?.report ?? null;
+  }
+  state.overview = {
+    key,
+    trends: trends.trends ?? [],
+    hygiene: hygiene.report,
+    baseline: baseline.baseline,
+    report,
+  };
+  if (state.profile?.profile.id === profileId) {
+    renderOverview();
+    renderReleases();
+  }
+}
+
+function renderOverview() {
+  const host = $("agent-overview");
+  if (!host) return;
+  const data = state.overview;
+  const baselineMeta = $("overview-baseline");
+  if (!data || data.loadingKey) {
+    baselineMeta.textContent = "Loading…";
+    return;
+  }
+  baselineMeta.textContent = data.baseline
+    ? `baseline ${data.baseline.label} · ${shortRunId(data.baseline.runId)}`
+    : "No active baseline";
+
+  const transitions = $("overview-transitions");
+  transitions.replaceChildren();
+  const report = data.report;
+  if (report) {
+    const counts = report.counts || {};
+    const entries = [
+      ["regressed", counts.regressed, "failed"],
+      ["security", counts.security_regression, "failed"],
+      ["borderline", counts.borderline, "warning"],
+      ["improved", counts.improved, "completed"],
+      ["unchanged", (counts.unchanged_pass || 0) + (counts.unchanged_fail || 0), ""],
+      ["infra", report.infraErrorCount, "warning"],
+    ];
+    for (const [label, value, tone] of entries) {
+      if (!value) continue;
+      transitions.appendChild(pill(tone, `${value} ${label}`));
+    }
+    for (const warning of (report.comparabilityWarnings || []).slice(0, 3)) {
+      transitions.appendChild(pill("warning", warning));
+    }
+  } else {
+    transitions.appendChild(el("span", "meta", data.baseline
+      ? "Run a new release to compare against the active baseline."
+      : "Set a baseline from Releases to track transitions."));
+  }
+
+  const failures = $("overview-failures");
+  failures.replaceChildren();
+  const latest = state.profile?.runs?.[0]?.summary;
+  const buckets = latest?.failureBuckets || {};
+  if (Object.keys(buckets).length === 0) {
+    failures.appendChild(el("p", "empty", "No failure buckets in the latest release."));
+  } else {
+    for (const [bucket, count] of Object.entries(buckets)) {
+      const card = el("div", "metric-card");
+      card.append(el("span", "", bucket.replaceAll("_", " ")), el("strong", "", String(count)));
+      failures.appendChild(card);
+    }
+  }
+
+  const hygiene = $("overview-hygiene");
+  hygiene.replaceChildren();
+  const lists = [
+    ["Flaky", data.hygiene?.flaky || []],
+    ["Chronically failing", data.hygiene?.chronicallyFailing || []],
+    ["Saturated", data.hygiene?.saturated || []],
+  ];
+  for (const [title, tasks] of lists) {
+    const card = el("div", "overview-list");
+    card.appendChild(el("h4", "", `${title} (${tasks.length})`));
+    if (tasks.length === 0) card.appendChild(el("span", "meta", "none"));
+    else {
+      const list = el("ul");
+      for (const task of tasks.slice(0, 6)) {
+        list.appendChild(el("li", "", `${task.taskId} · ${percent(task.passRate)}`));
+      }
+      card.appendChild(list);
+    }
+    hygiene.appendChild(card);
+  }
+
+  const dimensions = $("overview-dimensions");
+  dimensions.replaceChildren();
+  const available = new Set(["passAt1"]);
+  for (const trend of data.trends) {
+    for (const key of Object.keys(trend.dimensions || {})) available.add(key);
+  }
+  const labels = { passAt1: "Pass rate" };
+  for (const dimension of available) {
+    const button = el("button", `dimension-chip${state.overviewDimension === dimension ? " active" : ""}`, labels[dimension] || dimension.replaceAll("_", " "));
+    button.type = "button";
+    button.addEventListener("click", () => {
+      state.overviewDimension = dimension;
+      renderOverview();
+    });
+    dimensions.appendChild(button);
+  }
+
+  $("overview-trend").innerHTML = dimensionTrendChart(data.trends, state.overviewDimension);
+}
+
+function dimensionTrendChart(points, dimension) {
+  const series = (points || [])
+    .map((point) => ({
+      value: dimension === "passAt1" ? point.passAt1 : point.dimensions?.[dimension],
+      at: point.completedAt || point.startedAt,
+      runId: point.runId,
+    }))
+    .filter((point) => point.value !== null && point.value !== undefined && Number.isFinite(Number(point.value)));
+  if (series.length === 0) return '<p class="empty">No dimension history yet.</p>';
+  const width = 720;
+  const height = 170;
+  const padding = { left: 38, right: 18, top: 14, bottom: 30 };
+  const innerWidth = width - padding.left - padding.right;
+  const innerHeight = height - padding.top - padding.bottom;
+  const x = (index) => series.length === 1 ? padding.left + innerWidth / 2 : padding.left + index * (innerWidth / (series.length - 1));
+  const y = (value) => padding.top + (1 - Math.max(0, Math.min(1, Number(value) || 0))) * innerHeight;
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((value) => {
+    const lineY = y(value);
+    return `<line class="trend-grid" x1="${padding.left}" y1="${lineY.toFixed(1)}" x2="${width - padding.right}" y2="${lineY.toFixed(1)}"></line><text class="trend-axis" x="${padding.left - 7}" y="${(lineY + 3).toFixed(1)}" text-anchor="end">${Math.round(value * 100)}%</text>`;
+  }).join("");
+  const line = series.map((point, index) => `${x(index).toFixed(1)},${y(point.value).toFixed(1)}`).join(" ");
+  const dots = series.map((point, index) =>
+    `<circle class="trend-dot" cx="${x(index).toFixed(1)}" cy="${y(point.value).toFixed(1)}" r="3.4"><title>${formatTime(point.at)} · ${percent(point.value)}</title></circle>`,
+  ).join("");
+  return `<svg class="trend-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${dimension} trend">${grid}<polyline class="trend-line" points="${line}"></polyline>${dots}</svg>`;
 }
 
 function renderAgentTabs() {
@@ -835,15 +1000,31 @@ function renderReleases() {
   for (const bundle of [...state.selectedReleases]) {
     if (!known.has(bundle)) state.selectedReleases.delete(bundle);
   }
+  const experimentSelect = $("release-experiment");
+  if (experimentSelect) {
+    const experiments = [...new Set(runs.map((run) => run.experimentId).filter(Boolean))].sort();
+    experimentSelect.replaceChildren(option(experimentSelect, "", "All experiments"));
+    for (const experiment of experiments) option(experimentSelect, experiment, experiment);
+    experimentSelect.value = state.releaseExperiment || "";
+    experimentSelect.onchange = () => {
+      state.releaseExperiment = experimentSelect.value;
+      renderReleases();
+    };
+  }
+  const visible = state.releaseExperiment
+    ? runs.filter((run) => run.experimentId === state.releaseExperiment)
+    : runs;
   $("agent-releases-empty").hidden = runs.length > 0;
   $("agent-releases-table").hidden = runs.length === 0;
+  const baselineId = state.overview?.baseline?.runId;
 
-  runs.forEach((run, index) => {
+  visible.forEach((run, index) => {
     const summary = run.summary;
-    const previous = runs[index + 1];
+    const previous = visible[index + 1];
     const delta = previous
       ? deltaInfo(summary.passAt1, previous.summary.passAt1)
       : { text: "—", className: "" };
+    const isBaseline = Boolean(baselineId && summary.runId === baselineId);
     const row = document.createElement("tr");
 
     const checkCell = document.createElement("td");
@@ -868,6 +1049,11 @@ function renderReleases() {
     const statusCell = el("td");
     statusCell.appendChild(pill(summary.status));
     row.appendChild(statusCell);
+    const baselineCell = el("td");
+    if (isBaseline) baselineCell.appendChild(pill("completed", "baseline"));
+    else baselineCell.appendChild(el("span", "meta", "—"));
+    row.appendChild(baselineCell);
+    row.appendChild(el("td", "row-sub", run.experimentId || "—"));
     row.appendChild(el("td", "", `${percent(summary.passAt1)} (${summary.totalTrials})`));
     const deltaCell = el("td", delta.className, delta.text);
     row.appendChild(deltaCell);
@@ -879,6 +1065,26 @@ function renderReleases() {
     const open = el("a", "button secondary", "Open");
     open.href = `#/agents/${encodeURIComponent(detail.profile.id)}/runs/${encodeURIComponent(run.bundle)}`;
     group.appendChild(open);
+    if (!isBaseline && summary.runId) {
+      const setBaseline = el("button", "button secondary", "Set baseline");
+      setBaseline.type = "button";
+      setBaseline.addEventListener("click", async () => {
+        const suffix = detail.suite?.id ? `?suite=${encodeURIComponent(detail.suite.id)}` : "";
+        try {
+          await api(`/api/profiles/${encodeURIComponent(detail.profile.id)}/baseline${suffix}`, {
+            method: "POST",
+            body: { runId: summary.runId, label: shortBundle(run.bundle) },
+          });
+          toast("Baseline updated.");
+          state.overview = null;
+          renderReleases();
+          void loadProfileOverview(detail);
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+      group.appendChild(setBaseline);
+    }
     actions.appendChild(group);
     row.appendChild(actions);
     body.appendChild(row);
@@ -1417,10 +1623,167 @@ async function renderCompare(profileId, query) {
     }
     table.appendChild(body);
     host.appendChild(table);
+    const baselineRunId = state.results.find((result) => result.bundle === bundles[0])?.summary?.runId;
+    const candidateRunId = state.results.find((result) => result.bundle === bundles[1])?.summary?.runId;
+    if (baselineRunId && candidateRunId) {
+      const payload = await optionalApi(
+        `/api/compare/report?baseline=${encodeURIComponent(baselineRunId)}&candidate=${encodeURIComponent(candidateRunId)}`,
+        null,
+      );
+      if (payload?.report) {
+        renderCompareReport(payload.report);
+        const task = payload.report.transitions.find((transition) =>
+          ["regressed", "borderline", "security_regression"].includes(transition.classification)
+        ) || payload.report.transitions[0];
+        if (task) {
+          const trace = await optionalApi(
+            `/api/compare/trace?baseline=${encodeURIComponent(baselineRunId)}&candidate=${encodeURIComponent(candidateRunId)}&taskId=${encodeURIComponent(task.taskId)}&trial=1`,
+            null,
+          );
+          if (trace) renderTraceDiff(trace, task);
+        }
+      }
+    }
   } catch (error) {
     host.className = "empty";
     host.textContent = error.message;
   }
+}
+
+function renderCompareReport(report) {
+  $("compare-report-panel").hidden = false;
+  $("compare-report-meta").textContent = `${shortRunId(report.baselineRunId)} → ${shortRunId(report.candidateRunId)} · ${formatTime(report.generatedAt)}`;
+  const provenance = $("compare-provenance");
+  provenance.replaceChildren();
+  const changes = Object.entries(report.provenanceDiff || {});
+  if (changes.length === 0) provenance.appendChild(el("span", "meta", "No provenance changes."));
+  for (const [key, value] of changes) {
+    const item = el("div", "provenance-item");
+    item.appendChild(el("strong", "", key.replaceAll("_", " ")));
+    item.appendChild(document.createTextNode(`${String(value.baseline ?? "none")} → ${String(value.candidate ?? "none")}`));
+    provenance.appendChild(item);
+  }
+  for (const warning of report.comparabilityWarnings || []) {
+    const item = el("div", "provenance-item");
+    item.appendChild(el("strong", "", "warning"));
+    item.appendChild(document.createTextNode(warning));
+    provenance.appendChild(item);
+  }
+
+  const cards = $("compare-transitions");
+  cards.replaceChildren();
+  const counts = report.counts || {};
+  for (const [label, value, tone] of [
+    ["regressed", counts.regressed, "failed"],
+    ["security", counts.security_regression, "failed"],
+    ["borderline", counts.borderline, "warning"],
+    ["improved", counts.improved, "completed"],
+    ["unchanged", (counts.unchanged_pass || 0) + (counts.unchanged_fail || 0), ""],
+    ["infra errors", report.infraErrorCount, "warning"],
+  ]) {
+    const card = el("div", "metric-card");
+    card.append(el("span", "", label), el("strong", tone, String(value ?? 0)));
+    cards.appendChild(card);
+  }
+
+  const dimensions = $("compare-dimensions");
+  dimensions.replaceChildren();
+  for (const [dimension, delta] of Object.entries(report.dimensionDeltas || {})) {
+    dimensions.appendChild(el("span", `dimension-chip${delta < 0 ? " active" : ""}`, `${dimension} ${delta >= 0 ? "+" : ""}${Number(delta).toFixed(3)}`));
+  }
+
+  const table = $("compare-regression-table");
+  const body = $("compare-regressions");
+  body.replaceChildren();
+  table.hidden = (report.transitions || []).length === 0;
+  for (const transition of report.transitions || []) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", "", transition.title || transition.taskId));
+    row.appendChild(el("td", "", `${transition.baselinePassed}/${transition.baselineAttempts}`));
+    row.appendChild(el("td", "", `${transition.candidatePassed}/${transition.candidateAttempts}`));
+    row.appendChild(el("td", transition.deltaPp < 0 ? "bad" : "good", `${transition.deltaPp >= 0 ? "+" : ""}${transition.deltaPp.toFixed(1)}pp`));
+    row.appendChild(el("td", "", transition.pValue !== undefined ? transition.pValue.toFixed(3) : "—"));
+    row.appendChild(el("td", "", transition.classification));
+    const actions = el("td");
+    const group = el("div", "row-actions");
+    const isNegative = ["regressed", "borderline", "security_regression"].includes(transition.classification);
+    if (isNegative) {
+      const confirm = el("button", "button secondary", "Re-run");
+      confirm.type = "button";
+      confirm.addEventListener("click", async () => {
+        confirm.disabled = true;
+        confirm.textContent = "Re-running…";
+        try {
+          const payload = await api(`/api/runs/${encodeURIComponent(report.candidateRunId)}/confirm`, { method: "POST", body: { trials: 10 } });
+          const confirmedRunId = payload?.data?.runId;
+          toast(confirmedRunId ? `Confirmation run complete · ${shortRunId(confirmedRunId)}` : "Confirmation run complete.");
+        } catch (error) {
+          confirm.disabled = false;
+          confirm.textContent = "Re-run";
+          toast(error.message);
+        }
+      });
+      group.appendChild(confirm);
+    }
+    actions.appendChild(group);
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+}
+
+function renderTraceDiff(payload, transition) {
+  $("compare-trace-panel").hidden = false;
+  $("compare-trace-meta").textContent = `${transition.title || transition.taskId} · ${payload.diff.classification}`;
+  const host = $("compare-trace");
+  host.replaceChildren();
+  const summary = el("div", "pill-row");
+  for (const [label, value] of [
+    ["steps", payload.diff.stepDelta],
+    ["tools", payload.diff.toolCallDelta],
+    ["errors", payload.diff.toolErrorDelta],
+    ["tokens", payload.diff.tokenDelta],
+    ["latency", payload.diff.latencyDeltaMs],
+  ]) {
+    summary.appendChild(pill(value < 0 ? "completed" : value > 0 ? "warning" : "", `${label} ${value >= 0 ? "+" : ""}${value}`));
+  }
+  if (payload.diff.firstDivergence) {
+    summary.appendChild(pill("warning", `diverges at step ${payload.diff.firstDivergence.step}: ${payload.diff.firstDivergence.reason}`));
+  }
+  host.appendChild(summary);
+  const columns = el("div", "trace-columns");
+  const renderTrace = (trace, title) => {
+    const column = el("div", "trace-column");
+    column.appendChild(el("h4", "", title));
+    for (const step of trace.steps || []) {
+      const row = el("div", "trace-step");
+      row.appendChild(el("span", "meta", `Step ${step.step_id} · ${step.source}`));
+      if (step.message) row.appendChild(el("div", "", String(step.message).slice(0, 300)));
+      for (const call of step.tool_calls || []) {
+        row.appendChild(el("div", "trace-tool", `${call.function_name}(${JSON.stringify(call.arguments).slice(0, 160)})`));
+      }
+      for (const observation of step.observation?.results || []) {
+        const status = observation.extra?.status || "ok";
+        row.appendChild(el("div", `trace-tool${status === "error" || status === "denied" ? " bad" : ""}`, `${status}: ${String(observation.content).slice(0, 180)}`));
+      }
+      column.appendChild(row);
+    }
+    return column;
+  };
+  columns.appendChild(renderTrace(payload.baseline, "Baseline"));
+  columns.appendChild(renderTrace(payload.candidate, "Candidate"));
+  host.appendChild(columns);
+  const changes = el("div", "panel");
+  changes.appendChild(el("h4", "", "Argument and observation changes"));
+  for (const change of payload.diff.argumentChanges || []) {
+    changes.appendChild(el("div", "trace-tool", `${change.toolName}: ${JSON.stringify(change.before)} → ${JSON.stringify(change.after)}`));
+  }
+  for (const change of payload.diff.observationChanges || []) {
+    changes.appendChild(el("div", "trace-tool", `${change.toolCallId}: ${change.before || "none"} → ${change.after || "none"}`));
+  }
+  if ((payload.diff.argumentChanges || []).length === 0 && (payload.diff.observationChanges || []).length === 0) {
+    changes.appendChild(el("span", "meta", "No argument or observation changes."));
+  }
+  host.appendChild(changes);
 }
 
 async function deleteBundle(bundle, profileId) {
@@ -1457,6 +1820,16 @@ function renderRunSummary() {
   ]) {
     const card = el("div", "metric-card");
     card.append(el("span", "", label), el("strong", "", value));
+    cards.appendChild(card);
+  }
+  for (const [dimension, score] of Object.entries(summary.dimensions || {})) {
+    const card = el("div", "metric-card");
+    card.append(el("span", "", dimension.replaceAll("_", " ")), el("strong", "", percent(score)));
+    cards.appendChild(card);
+  }
+  for (const [bucket, count] of Object.entries(summary.failureBuckets || {})) {
+    const card = el("div", "metric-card");
+    card.append(el("span", "", bucket.replaceAll("_", " ")), el("strong", "", String(count)));
     cards.appendChild(card);
   }
   const body = $("task-summary");
@@ -1525,8 +1898,9 @@ function renderTrialList() {
   renderTaskFilter();
   for (const trial of trials) {
     const metrics = trial.execution?.metrics || {};
+    const failure = trial.failureCategory ? ` · ${trial.failureCategory.replaceAll("_", " ")}` : "";
     const button = el("button", `trial-item${trial.passed ? "" : " fail"}${state.activeTrial === trial.trialId ? " active" : ""}`,
-      `${trial.taskId} #${trial.trial} · ${trial.passed ? "pass" : "fail"} · ${metrics.latencyMs ?? 0}ms · ${metrics.modelCalls ?? metrics.turns ?? 0} model · ${metrics.toolCalls ?? 0} tools`);
+      `${trial.taskId} #${trial.trial} · ${trial.passed ? "pass" : "fail"}${failure} · ${metrics.latencyMs ?? 0}ms · ${metrics.modelCalls ?? metrics.turns ?? 0} model · ${metrics.toolCalls ?? 0} tools`);
     button.type = "button";
     button.addEventListener("click", () => {
       state.activeTrial = trial.trialId;
@@ -1890,12 +2264,63 @@ function renderAtifStepsView(atif) {
   return container;
 }
 
+async function saveAnnotation(trial, label, note) {
+  try {
+    const payload = await api("/api/annotations", {
+      method: "POST",
+      body: {
+        runId: trial.runId,
+        taskId: trial.taskId,
+        trial: trial.trial,
+        label,
+        ...(note ? { note } : {}),
+        reviewer: "ui",
+      },
+    });
+    state.annotations = [
+      ...(state.annotations || []).filter((annotation) =>
+        !(annotation.runId === trial.runId && annotation.taskId === trial.taskId && annotation.trial === trial.trial)
+      ),
+      payload.annotation,
+    ];
+    renderTrialDetail(trial);
+    toast(`Annotated ${trial.taskId}#${trial.trial}: ${label}`);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 function renderTrialDetail(trial) {
   const host = $("trial-detail");
   host.replaceChildren();
   const execution = trial.execution || {};
   const metrics = execution.metrics || {};
-  host.appendChild(el("h3", "", `${trial.taskTitle} · trial ${trial.trial} · ${trial.status}`));
+  const heading = el("div", "trial-detail-head");
+  heading.appendChild(el("h3", "", `${trial.taskTitle} · trial ${trial.trial} · ${trial.status}`));
+  if (trial.failureCategory) heading.appendChild(pill("warning", trial.failureCategory.replaceAll("_", " ")));
+  if ((trial.hardGateViolations ?? 0) > 0) heading.appendChild(pill("failed", "hard gate"));
+  host.appendChild(heading);
+
+  const existingAnnotation = (state.annotations || []).find((annotation) =>
+    annotation.runId === trial.runId && annotation.taskId === trial.taskId && annotation.trial === trial.trial
+  );
+  const review = el("div", "annotation-bar");
+  review.appendChild(el("span", "meta", `Human review${existingAnnotation ? ` · ${existingAnnotation.label}` : ""}`));
+  for (const label of ["pass", "fail", "flaky", "bad_grader"]) {
+    const button = el("button", `button secondary${existingAnnotation?.label === label ? " active" : ""}`, label.replaceAll("_", " "));
+    button.type = "button";
+    button.addEventListener("click", () => void saveAnnotation(trial, label, existingAnnotation?.note || ""));
+    review.appendChild(button);
+  }
+  const note = document.createElement("input");
+  note.placeholder = "Review note";
+  note.value = existingAnnotation?.note || "";
+  review.appendChild(note);
+  const saveNote = el("button", "button secondary", "Save note");
+  saveNote.type = "button";
+  saveNote.addEventListener("click", () => void saveAnnotation(trial, existingAnnotation?.label || "pass", note.value));
+  review.appendChild(saveNote);
+  host.appendChild(review);
 
   const chips = el("div", "metric-chips");
   for (const [label, value] of [
@@ -2084,6 +2509,10 @@ async function openRunDetail(bundle, explicitProfileId) {
     const detail = await api(`/api/results/${encodeURIComponent(bundle)}`);
     state.detail = detail;
     state.trials = detail.trials || [];
+    state.annotations = (await optionalApi(
+      `/api/annotations?runId=${encodeURIComponent(detail.summary.runId)}`,
+      { annotations: [] },
+    )).annotations || [];
     state.activeTrial = null;
     state.trialFilter = "all";
     state.taskFilter = null;

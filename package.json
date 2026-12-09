@@ -15,7 +15,7 @@
     "test": "pnpm -r build && vitest run",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test && pnpm validate:smoke && pnpm validate:templates && pnpm validate:regression",
-    "ui": "pnpm build && node ui/server.mjs",
+    "ui": "pnpm build && node packages/ui/server.mjs",
     "clean": "rm -rf packages/*/dist coverage",
     "validate:smoke": "node packages/cli/dist/cli.js validate suites/smoke/smoke.yaml",
     "validate:templates": "node packages/cli/dist/cli.js validate suites/templates/templates.yaml",

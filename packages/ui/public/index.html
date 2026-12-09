@@ -105,6 +105,21 @@
         <div id="agent-trend" class="trend-chart"></div>
       </section>
 
+      <section class="panel" id="agent-overview">
+        <div class="panel-head">
+          <h2>Baseline and hygiene</h2>
+          <span id="overview-baseline" class="meta">Loading…</span>
+        </div>
+        <div id="overview-transitions" class="pill-row"></div>
+        <div id="overview-failures" class="metric-grid"></div>
+        <div id="overview-hygiene" class="overview-lists"></div>
+        <div class="panel-head overview-dimension-head">
+          <h3>Dimensions</h3>
+          <div id="overview-dimensions" class="pill-row"></div>
+        </div>
+        <div id="overview-trend" class="trend-chart"></div>
+      </section>
+
       <div class="tabs" role="tablist">
         <button type="button" class="tab active" data-agent-tab="scenarios">Scenarios</button>
         <button type="button" class="tab" data-agent-tab="releases">Releases</button>
@@ -139,6 +154,9 @@
         <div class="panel-head">
           <h2>Releases</h2>
           <div class="actions">
+            <select id="release-experiment" class="inline-select" aria-label="Experiment filter">
+              <option value="">All experiments</option>
+            </select>
             <span id="release-selection" class="meta">0 selected</span>
             <button type="button" id="release-compare" class="button secondary" disabled>Compare</button>
           </div>
@@ -151,7 +169,7 @@
         <div id="agent-releases-table" class="table-wrap">
           <table class="data-table">
             <thead>
-              <tr><th class="check-col"></th><th>Release</th><th>Status</th><th>Result</th><th>Delta</th><th>Hard gates</th><th>Completed</th><th class="actions-col">Actions</th></tr>
+              <tr><th class="check-col"></th><th>Release</th><th>Status</th><th>Baseline</th><th>Experiment</th><th>Result</th><th>Delta</th><th>Hard gates</th><th>Completed</th><th class="actions-col">Actions</th></tr>
             </thead>
             <tbody id="agent-releases"></tbody>
           </table>
@@ -304,6 +322,28 @@
         <a class="button secondary" id="compare-back-button" href="#/agents">Back</a>
       </div>
       <section class="panel"><div id="compare-body" class="empty">No comparison selected.</div></section>
+      <section class="panel" id="compare-report-panel" hidden>
+        <div class="panel-head">
+          <h2>Behavioral report</h2>
+          <span id="compare-report-meta" class="meta"></span>
+        </div>
+        <div id="compare-provenance" class="provenance-diff"></div>
+        <div id="compare-transitions" class="metric-grid"></div>
+        <div id="compare-dimensions" class="pill-row"></div>
+        <div class="table-wrap" id="compare-regression-table" hidden>
+          <table class="data-table">
+            <thead><tr><th>Task</th><th>Baseline</th><th>Candidate</th><th>Delta</th><th>p</th><th>Class</th><th class="actions-col">Actions</th></tr></thead>
+            <tbody id="compare-regressions"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel" id="compare-trace-panel" hidden>
+        <div class="panel-head">
+          <h2>ATIF trace diff</h2>
+          <span id="compare-trace-meta" class="meta"></span>
+        </div>
+        <div id="compare-trace"></div>
+      </section>
     </section>
 
     <section id="view-not-found" class="view" hidden>

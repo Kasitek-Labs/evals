@@ -44,7 +44,7 @@ Validate suites offline against their reference solutions with `pnpm exec evals 
 
 Requires Node.js 24+ and pnpm.
 
-Start the local web UI:
+Start the local web UI from a clone:
 
 ```bash
 pnpm install
@@ -53,6 +53,17 @@ pnpm ui
 ```
 
 Open `http://127.0.0.1:4320` to connect an agent server, configure a model provider, open a profile, and run suites.
+
+Or install the CLI globally and scaffold a standalone workspace:
+
+```bash
+npm i -g @kasitek/evals-cli
+evals init my-evals
+cd my-evals
+evals ui
+```
+
+`evals ui` serves the packaged UI and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere.
 
 Or run from the CLI against a running agent server:
 

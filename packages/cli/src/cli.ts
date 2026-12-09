@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { readFile, readdir, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   normalizeToAtifTrajectory,
   type RegressionRecord,
@@ -94,7 +93,8 @@ function usage(): string {
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--json]
   evals health --target <file> [--json]
-  evals ui [--port 4320]
+  evals ui [--port 4320] [--data-dir DIR]
+  evals init [dir] [--json]
   evals prune [--days 30] [--dry-run]
 
 Environment: EVALS_* and target-specific variables.`;
@@ -646,20 +646,95 @@ async function healthCommand(parsed: Parsed): Promise<number> {
 }
 
 async function uiCommand(parsed: Parsed): Promise<number> {
-  const port = flag(parsed.flags, "port") ?? "4320";
-  const server = join(process.cwd(), "ui", "server.mjs");
-  const child = spawn(process.execPath, [server], {
-    stdio: "inherit",
-    env: { ...process.env, EVALS_UI_PORT: port },
+  const port = Number(flag(parsed.flags, "port") ?? "4320");
+  const root = resolve(flag(parsed.flags, "data-dir") ?? process.env.EVALS_DATA_DIR ?? process.cwd());
+  const { startUiServer } = await import("@kasitek/evals-ui");
+  const server = await startUiServer({
+    port,
+    host: "127.0.0.1",
+    root,
+    cliPath: fileURLToPath(import.meta.url),
   });
-  const stop = () => child.kill("SIGINT");
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
-  return await new Promise((resolve) => child.on("close", (code) => {
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
-    resolve(code ?? 1);
-  }));
+  const address = server.address();
+  console.log(`evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : port}`);
+  console.log(`data: ${root}`);
+  await new Promise<void>((done) => {
+    const stop = () => server.close(() => done());
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
+  return 0;
+}
+
+const INIT_TARGET = `id: fixture
+title: Fixture
+adapter: fixture
+`;
+
+const INIT_SUITE = `schemaVersion: "1.0"
+id: smoke
+title: Starter smoke suite
+suiteKind: capability
+tasks:
+  - id: hello
+    title: Say hello
+    turns:
+      - content: Say hello.
+    graders:
+      - type: text
+        op: contains
+        value: hello
+    referenceSolution:
+      finalOutput: hello
+`;
+
+const INIT_README = `# Evals workspace
+
+Run the local UI:
+
+\`\`\`bash
+evals ui
+\`\`\`
+
+Run the starter suite against the fixture target:
+
+\`\`\`bash
+evals run suites/smoke/smoke.yaml --target targets/fixture.yaml
+\`\`\`
+
+Connect a real agent server:
+
+\`\`\`bash
+evals connect http://127.0.0.1:3100 --api-key <key> --label "Local server"
+\`\`\`
+`;
+
+async function initCommand(parsed: Parsed): Promise<number> {
+  const root = resolve(parsed.positionals[0] ?? process.cwd());
+  for (const dir of ["suites/smoke", "profiles", "targets", "results", "datasets", ".runtime"]) {
+    await mkdir(join(root, dir), { recursive: true });
+  }
+  const files = [
+    { path: join(root, "targets", "fixture.yaml"), content: INIT_TARGET },
+    { path: join(root, "suites", "smoke", "smoke.yaml"), content: INIT_SUITE },
+    { path: join(root, "README.md"), content: INIT_README },
+  ];
+  let created = 0;
+  for (const file of files) {
+    try {
+      await writeFile(file.path, file.content, { encoding: "utf8", flag: "wx" });
+      created += 1;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: true, data: { root, created } }));
+  } else {
+    console.log(`initialized eval workspace at ${root} (${created} file(s) created)`);
+    console.log("next: evals ui");
+  }
+  return 0;
 }
 
 async function pruneCommand(parsed: Parsed): Promise<number> {
@@ -1068,6 +1143,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return healthCommand(parsed);
     case "ui":
       return uiCommand(parsed);
+    case "init":
+      return initCommand(parsed);
     case "prune":
       return pruneCommand(parsed);
     default:

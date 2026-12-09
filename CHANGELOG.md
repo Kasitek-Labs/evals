@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Transition-based regression reports with Wilson confidence intervals, exact Fisher tests, provenance diffs, comparability warnings, dimension deltas, failure-bucket shifts, and `infra_error` exclusion.
 - Regression triage (`evals regressions list/update`), higher-trial confirmation (`evals confirm`), human annotations (`evals annotate`), and eval hygiene (`evals hygiene`).
 - ATIF-v1.8 trace diff (`evals diff`) with LCS-aligned tool sequences, argument and observation changes, first divergence, metric deltas, and benign-alternate-path versus behavioral-regression classification.
+- Standalone `@kasitek/evals-ui` package: global `evals ui`, `evals init` workspace scaffolding, packaged/public assets separated from the data directory, SQLite auto-import, and baseline, trend, hygiene, regression, annotation, experiment, compare, trace-diff, and confirmation endpoints.
+- UI profile overview with baseline transitions, failure buckets, flaky-task warnings, and dimension trends; releases baseline badges, experiment filters, and baseline promotion; trial review labels; and a compare report with triage and side-by-side ATIF trace diff.
 - `evals run` flags `--max-cost-usd`, `--experiment`, `--tag-run`, `--db`, and `--no-db`.
 
 ### Changed

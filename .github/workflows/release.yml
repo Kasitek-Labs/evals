@@ -40,7 +40,7 @@ jobs:
       - name: Pack workspace tarballs
         run: |
           mkdir -p release-artifacts
-          for dir in packages/contracts packages/core packages/environments packages/targets packages/cli; do
+          for dir in packages/contracts packages/core packages/environments packages/targets packages/ui packages/cli; do
             (cd "$dir" && pnpm pack --pack-destination ../../release-artifacts)
           done
           (cd release-artifacts && sha256sum *.tgz > SHA256SUMS.txt)
@@ -73,7 +73,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          for pkg in packages/contracts packages/core packages/environments packages/targets packages/cli; do
+          for pkg in packages/contracts packages/core packages/environments packages/targets packages/ui packages/cli; do
             NAME=$(node -p "require('./${pkg}/package.json').name")
             VERSION=$(node -p "require('./${pkg}/package.json').version")
             if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then

@@ -67,7 +67,11 @@ A different tool path with no failed observation and a passing candidate is `ben
 
 ## UI
 
-`ui/server.mjs` is a localhost-only Node HTTP server. It reads suites, targets, and bundles from the workspace, and starts CLI runs as child processes. The browser never receives provider credentials.
+`packages/ui` ships `@kasitek/evals-ui`, a localhost-only Node HTTP server. `evals ui` imports it directly, so a global `npm i -g @kasitek/evals-cli` works outside a monorepo. Packaged code lives in the UI package; runtime data comes from `--data-dir`, `EVALS_DATA_DIR`, or the current directory.
+
+On startup the server initializes the SQLite store, auto-imports bundles from `results/`, and exposes baselines, trends, hygiene, regressions, annotations, experiment runs, regression reports, ATIF trace diffs, and confirmation re-runs. It starts CLI runs as child processes using the invoking CLI path. The browser never receives provider credentials.
+
+`evals init [dir]` scaffolds `suites/`, `profiles/`, `targets/`, `results/`, `datasets/`, and `.runtime/` with a starter smoke suite and fixture target.
 
 The UI is organized as pages rather than one long dashboard: Runs, Launch, Agents, Tasks, Targets, and Compare. Run detail has Summary, Trials, Config, and Artifacts tabs. The Launch page defaults to a task-file table, with a suite selector and a manual editor as alternates. Selecting one or many rows runs those tasks directly; selections are materialized as temporary suites under `.runtime/suites/`.
 

@@ -5,12 +5,12 @@ import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { normalizeToAtifTrajectory } from "@kasitek/evals-contracts";
+import * as core from "@kasitek/evals-core";
 
-const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const PUBLIC = join(ROOT, "ui", "public");
-const SUITES = join(ROOT, "suites");
-const TARGETS = join(ROOT, "targets");
-const RESULTS = join(ROOT, "results");
+const CODE_DIR = dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = join(CODE_DIR, "public");
+const DEFAULT_DATA_DIR = resolve(process.env.EVALS_DATA_DIR ?? process.cwd());
 const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
 const CONNECTION_HEALTH = new Map();
@@ -44,8 +44,7 @@ function parseData(text, extension) {
 
 async function validateSuiteForUi(suite) {
   try {
-    const module = await import(new URL("../packages/core/dist/index.js", import.meta.url).href);
-    module.validateSuite(suite);
+    core.validateSuite(suite);
   } catch (error) {
     if (error?.issues) {
       throw Object.assign(new Error(`Task validation failed: ${error.issues.map((issue) => `${issue.path} ${issue.message}`).join("; ")}`), { statusCode: 400 });
@@ -83,18 +82,44 @@ function send(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-let coreModulePromise;
-function coreModule() {
-  coreModulePromise ??= import(new URL("../packages/core/dist/index.js", import.meta.url).href);
-  return coreModulePromise;
+async function coreModule() {
+  return core;
 }
 
 function connectionsPath(root) {
   return join(root, ".runtime", "connections.json");
 }
 
+let cliScriptOverride = process.env.EVALS_CLI_PATH ?? null;
+
 function cliPath(root) {
-  return join(root, "packages", "cli", "dist", "cli.js");
+  return cliScriptOverride ?? process.env.EVALS_CLI_PATH ?? join(root, "packages", "cli", "dist", "cli.js");
+}
+
+function storePathFor(root) {
+  return join(root, ".runtime", "evals.db");
+}
+
+async function openEvalStore(root) {
+  const store = new core.SqliteEvalStore({ path: storePathFor(root) });
+  await store.init();
+  return store;
+}
+
+async function profileSuiteId(root, profileId) {
+  const detail = await profileDetailFor(root, profileId);
+  return detail.suite?.id ?? null;
+}
+
+async function resolveRunRef(store, resultsDir, ref) {
+  let record = await store.getRun(ref);
+  if (!record) {
+    const bundle = basename(ref) === ref ? join(resultsDir, ref) : ref;
+    const info = await stat(bundle).catch(() => undefined);
+    if (!info?.isDirectory()) return undefined;
+    record = await core.importBundle(store, bundle);
+  }
+  return { record, trials: await store.listTrials(record.runId) };
 }
 
 function spawnCli(root, args) {
@@ -411,8 +436,10 @@ function launchRunProcess(options) {
     throw Object.assign(new Error("agent connection or target is required"), { statusCode: 400 });
   }
   args.push("--trials", String(trials), "--concurrency", String(concurrency), "--out", out, "--json");
+  if (options.experimentId) args.push("--experiment", String(options.experimentId));
   for (const tag of Array.isArray(options.tags) ? options.tags : []) args.push("--tag", String(tag));
   for (const task of Array.isArray(options.tasks) ? options.tasks : []) args.push("--task", String(task));
+  for (const tag of Array.isArray(options.runTags) ? options.runTags : []) args.push("--tag-run", String(tag));
   const child = spawnCli(options.root, args);
   const run = {
     id,
@@ -446,34 +473,24 @@ function launchRunProcess(options) {
   return { id, run };
 }
 
-async function serveStatic(request, response) {
-  const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const path = url.pathname === "/" ? "/index.html" : url.pathname;
-  const file = join(PUBLIC, path);
-  if (!inside(PUBLIC, file)) {
-    response.writeHead(403);
-    response.end("forbidden");
-    return;
-  }
-  try {
-    const info = await stat(file);
-    if (!info.isFile()) throw new Error("not a file");
-    const content = await readFile(file);
-    const type = extname(file) === ".html" ? "text/html; charset=utf-8" : extname(file) === ".css" ? "text/css; charset=utf-8" : extname(file) === ".js" ? "text/javascript; charset=utf-8" : "application/octet-stream";
-    response.writeHead(200, { "content-type": type });
-    response.end(content);
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-  }
-}
-
 export function createUiServer(options = {}) {
-  const root = options.root ?? ROOT;
-  const publicDir = join(root, "ui", "public");
+  const root = resolve(options.root ?? DEFAULT_DATA_DIR);
+  const publicDir = options.publicDir ?? PUBLIC_DIR;
   const resultsDir = join(root, "results");
   const runs = options.runs ?? RUNS;
-  return http.createServer(async (request, response) => {
+  if (options.cliPath) cliScriptOverride = options.cliPath;
+  let storePromise;
+  const getStore = () => {
+    storePromise ??= (async () => {
+      const store = await openEvalStore(root);
+      if (options.autoImport !== false) {
+        await core.importBundles({ store, root: resultsDir }).catch(() => undefined);
+      }
+      return store;
+    })();
+    return storePromise;
+  };
+  const server = http.createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
@@ -638,10 +655,13 @@ export function createUiServer(options = {}) {
           tasks: taskIds,
           tags: Array.isArray(input.tags) ? input.tags : [],
           profileId,
+          ...(input.experiment ? { experimentId: String(input.experiment) } : {}),
+          ...(Array.isArray(input.runTags) ? { runTags: input.runTags } : {}),
         });
         return send(response, 202, { id: launched.id });
       }
-      if (url.pathname.startsWith("/api/profiles/") && request.method === "GET") {
+      if (url.pathname.startsWith("/api/profiles/") && request.method === "GET"
+        && !url.pathname.slice("/api/profiles/".length).includes("/")) {
         const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length));
         return send(response, 200, await profileDetailFor(root, profileId));
       }
@@ -793,6 +813,220 @@ export function createUiServer(options = {}) {
         return send(response, 200, { agents, connections: connections.map(core.publicConnection) });
       }
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
+
+      if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/baseline")) {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/baseline".length));
+        const store = await getStore();
+        const suiteId = url.searchParams.get("suite") ?? await profileSuiteId(root, profileId);
+        if (!suiteId) return send(response, 404, { error: "profile suite is not configured" });
+        const scopeKey = `profile:${profileId}::suite:${suiteId}`;
+        if (request.method === "GET") {
+          return send(response, 200, { baseline: await store.getActiveBaseline(scopeKey) ?? null });
+        }
+        if (request.method === "POST") {
+          const input = await body(request);
+          const runId = String(input.runId ?? "");
+          if (!runId) return send(response, 400, { error: "runId is required" });
+          const record = await store.getRun(runId);
+          if (!record) return send(response, 404, { error: "run not found" });
+          const baseline = await store.setBaseline({
+            scopeKey,
+            profileId,
+            suiteId,
+            runId,
+            label: String(input.label ?? runId.slice(0, 8)),
+            ...(input.note ? { note: String(input.note) } : {}),
+            ...(input.approvedBy ? { approvedBy: String(input.approvedBy) } : {}),
+          });
+          return send(response, 201, { baseline });
+        }
+      }
+
+      if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/trends") && request.method === "GET") {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/trends".length));
+        const suiteId = url.searchParams.get("suite") ?? await profileSuiteId(root, profileId);
+        const store = await getStore();
+        const records = (await store.listRuns({ profileId, ...(suiteId ? { suiteId } : {}), limit: 200 })).reverse();
+        const trends = records.map((record) => {
+          const summary = record.summary;
+          return {
+            runId: record.runId,
+            startedAt: record.startedAt,
+            completedAt: record.completedAt ?? null,
+            experimentId: record.manifest.experimentId ?? null,
+            tags: record.manifest.tags ?? [],
+            passAt1: summary?.passAt1 ?? null,
+            passAtK: summary?.passAtK ?? null,
+            meanScore: summary?.meanScore ?? null,
+            costUsd: summary?.costUsd ?? null,
+            latencyP50Ms: summary?.latencyP50Ms ?? null,
+            totalTokens: summary?.totalTokens ?? null,
+            infraErrorCount: summary?.infraErrorCount ?? 0,
+            dimensions: summary?.dimensions ?? {},
+            failureBuckets: summary?.failureBuckets ?? {},
+          };
+        });
+        return send(response, 200, { trends });
+      }
+
+      if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/hygiene") && request.method === "GET") {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/hygiene".length));
+        const suiteId = url.searchParams.get("suite") ?? await profileSuiteId(root, profileId);
+        const store = await getStore();
+        const report = await core.analyzeTaskHygiene(store, {
+          profileId,
+          ...(suiteId ? { suiteId } : {}),
+        });
+        return send(response, 200, { report });
+      }
+
+      if (url.pathname === "/api/regressions" && request.method === "GET") {
+        const store = await getStore();
+        const status = url.searchParams.get("status") ?? undefined;
+        const candidateRunId = url.searchParams.get("candidate") ?? undefined;
+        const baselineRunId = url.searchParams.get("baseline") ?? undefined;
+        const records = await store.listRegressions({
+          ...(status ? { status } : {}),
+          ...(candidateRunId ? { candidateRunId } : {}),
+          ...(baselineRunId ? { baselineRunId } : {}),
+          limit: 500,
+        });
+        return send(response, 200, { regressions: records });
+      }
+      if (url.pathname.startsWith("/api/regressions/") && request.method === "PATCH") {
+        const id = decodeURIComponent(url.pathname.slice("/api/regressions/".length));
+        const input = await body(request);
+        const status = String(input.status ?? "");
+        if (!["open", "confirmed", "waived", "resolved"].includes(status)) {
+          return send(response, 400, { error: "invalid regression status" });
+        }
+        const store = await getStore();
+        const record = await store.updateRegression(id, status, input.note ? String(input.note) : undefined);
+        if (!record) return send(response, 404, { error: "regression not found" });
+        return send(response, 200, { regression: record });
+      }
+
+      if (url.pathname === "/api/annotations" && request.method === "GET") {
+        const store = await getStore();
+        const records = await store.listAnnotations({
+          ...(url.searchParams.get("runId") ? { runId: url.searchParams.get("runId") } : {}),
+          ...(url.searchParams.get("taskId") ? { taskId: url.searchParams.get("taskId") } : {}),
+          ...(url.searchParams.get("trial") ? { trial: Number(url.searchParams.get("trial")) } : {}),
+          limit: 500,
+        });
+        return send(response, 200, { annotations: records });
+      }
+      if (url.pathname === "/api/annotations" && request.method === "POST") {
+        const input = await body(request);
+        const runId = String(input.runId ?? "");
+        const taskId = String(input.taskId ?? "");
+        const trial = Number(input.trial ?? 1);
+        const label = String(input.label ?? "");
+        if (!runId || !taskId || !["pass", "fail", "flaky", "bad_grader"].includes(label)) {
+          return send(response, 400, { error: "runId, taskId, and a valid label are required" });
+        }
+        const store = await getStore();
+        const trials = await store.listTrials(runId);
+        if (!trials.some((item) => item.taskId === taskId && item.trial === trial)) {
+          return send(response, 404, { error: "trial not found" });
+        }
+        const annotation = await store.saveAnnotation({
+          resultId: `${runId}:${taskId}:${trial}`,
+          runId,
+          taskId,
+          trial,
+          label,
+          ...(input.failureTag ? { failureTag: String(input.failureTag) } : {}),
+          ...(input.note ? { note: String(input.note) } : {}),
+          ...(input.reviewer ? { reviewer: String(input.reviewer) } : {}),
+        });
+        return send(response, 201, { annotation });
+      }
+
+      if (url.pathname === "/api/compare/report" && request.method === "GET") {
+        const baselineRef = url.searchParams.get("baseline") ?? "";
+        const candidateRef = url.searchParams.get("candidate") ?? "";
+        if (!baselineRef || !candidateRef) return send(response, 400, { error: "baseline and candidate are required" });
+        const store = await getStore();
+        const baseline = await resolveRunRef(store, resultsDir, baselineRef);
+        const candidate = await resolveRunRef(store, resultsDir, candidateRef);
+        if (!baseline || !candidate) return send(response, 404, { error: "run not found" });
+        const report = core.analyzeRegression(baseline, candidate);
+        const persisted = await core.persistRegressions(store, report);
+        return send(response, 200, { report, regressions: persisted.records });
+      }
+
+      if (url.pathname === "/api/compare/trace" && request.method === "GET") {
+        const baselineRef = url.searchParams.get("baseline") ?? "";
+        const candidateRef = url.searchParams.get("candidate") ?? "";
+        const taskId = url.searchParams.get("taskId") ?? "";
+        const trial = Number(url.searchParams.get("trial") ?? 1);
+        if (!baselineRef || !candidateRef || !taskId) {
+          return send(response, 400, { error: "baseline, candidate, and taskId are required" });
+        }
+        const store = await getStore();
+        const baseline = await resolveRunRef(store, resultsDir, baselineRef);
+        const candidate = await resolveRunRef(store, resultsDir, candidateRef);
+        if (!baseline || !candidate) return send(response, 404, { error: "run not found" });
+        const baselineTrial = baseline.trials.find((item) => item.taskId === taskId && item.trial === trial);
+        const candidateTrial = candidate.trials.find((item) => item.taskId === taskId && item.trial === trial);
+        if (!baselineTrial || !candidateTrial) return send(response, 404, { error: "trial not found" });
+        const normalize = (item) => normalizeToAtifTrajectory(item.execution.trajectory, {
+          agent: { name: item.targetId },
+          trajectoryId: `${item.runId}:${item.taskId}:${item.trial}`,
+          transcript: item.execution.transcript,
+          toolCalls: item.execution.toolCalls,
+          approvals: item.execution.approvals,
+          metrics: item.execution.metrics,
+        });
+        const baselineTrace = normalize(baselineTrial);
+        const candidateTrace = normalize(candidateTrial);
+        const diff = core.diffAtifTrajectories(baselineTrace, candidateTrace, {
+          taskId,
+          trial,
+          baselineRunId: baseline.record.runId,
+          candidateRunId: candidate.record.runId,
+          baselineMetrics: baselineTrial.execution.metrics,
+          candidateMetrics: candidateTrial.execution.metrics,
+          baselinePassed: baselineTrial.passed,
+          candidatePassed: candidateTrial.passed,
+        });
+        return send(response, 200, { diff, baseline: baselineTrace, candidate: candidateTrace });
+      }
+
+      if (url.pathname.startsWith("/api/experiments/") && request.method === "GET") {
+        const experimentId = decodeURIComponent(url.pathname.slice("/api/experiments/".length));
+        const store = await getStore();
+        const records = await store.listRuns({ experimentId, limit: 1000 });
+        return send(response, 200, {
+          experimentId,
+          runs: records.map((record) => ({
+            runId: record.runId,
+            startedAt: record.startedAt,
+            suiteId: record.suiteId,
+            targetId: record.targetId,
+            profileId: record.profileId ?? null,
+            passAt1: record.summary?.passAt1 ?? null,
+            meanScore: record.summary?.meanScore ?? null,
+            costUsd: record.summary?.costUsd ?? null,
+            tags: record.manifest.tags ?? [],
+          })),
+        });
+      }
+
+      if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/confirm") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runs/".length, -"/confirm".length));
+        const input = await body(request);
+        const trials = Math.max(1, Math.min(50, Number(input.trials ?? 10) || 10));
+        const result = await runCliJson(root, ["confirm", id, "--trials", String(trials), "--db", storePathFor(root), "--json"]);
+        if (result.code > 1) return send(response, 500, { error: result.stderr || "confirmation failed" });
+        try {
+          return send(response, result.code === 0 ? 200 : 409, JSON.parse(result.stdout));
+        } catch {
+          return send(response, 500, { error: result.stderr || "confirmation failed" });
+        }
+      }
+
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
       if (url.pathname.startsWith("/api/results/") && url.pathname.endsWith("/file") && request.method === "GET") {
         const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length, -"/file".length));
@@ -1013,6 +1247,8 @@ export function createUiServer(options = {}) {
           concurrency: input.concurrency ?? 4,
           tasks: Array.isArray(input.tasks) ? input.tasks : [],
           tags: Array.isArray(input.tags) ? input.tags : [],
+          ...(input.experiment ? { experimentId: String(input.experiment) } : {}),
+          ...(Array.isArray(input.runTags) ? { runTags: input.runTags } : {}),
         });
         return send(response, 202, { id: launched.id });
       }
@@ -1049,6 +1285,10 @@ export function createUiServer(options = {}) {
       send(response, error.statusCode ?? 500, { error: error instanceof Error ? error.message : String(error) });
     }
   });
+  server.on("close", () => {
+    storePromise?.then((store) => store.close()).catch(() => undefined);
+  });
+  return server;
 }
 
 async function listSuitesFor(root) {
@@ -1140,10 +1380,14 @@ async function listResultsFor(root) {
       const summary = await jsonFile(join(root, "results", entry.name, "summary.json"));
       let source;
       let runtime;
+      let experimentId;
+      let tags;
       try {
         const manifest = await jsonFile(join(root, "results", entry.name, "manifest.json"));
         source = manifest.source;
         runtime = manifest.runtime;
+        experimentId = manifest.experimentId;
+        tags = manifest.tags;
       } catch {
         // Optional for older bundles.
       }
@@ -1152,6 +1396,8 @@ async function listResultsFor(root) {
         summary,
         ...(source ? { source } : {}),
         ...(runtime ? { runtime } : {}),
+        ...(experimentId ? { experimentId } : {}),
+        ...(Array.isArray(tags) ? { tags } : {}),
         ...(links[entry.name]?.profileId ? { profileId: links[entry.name].profileId } : {}),
       });
     } catch {
@@ -1201,8 +1447,13 @@ async function serveStaticFor(publicDir, request, response) {
   }
 }
 
-export async function startUiServer({ port = Number(process.env.EVALS_UI_PORT ?? 4320), host = "127.0.0.1", root = ROOT } = {}) {
-  const server = createUiServer({ root });
+export async function startUiServer({
+  port = Number(process.env.EVALS_UI_PORT ?? 4320),
+  host = "127.0.0.1",
+  root = DEFAULT_DATA_DIR,
+  cliPath,
+} = {}) {
+  const server = createUiServer({ root, ...(cliPath ? { cliPath } : {}) });
   await new Promise((resolve) => server.listen(port, host, resolve));
   return server;
 }
@@ -1211,4 +1462,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const server = await startUiServer();
   const address = server.address();
   console.log(`evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : process.env.EVALS_UI_PORT ?? 4320}`);
+  console.log(`data: ${DEFAULT_DATA_DIR}`);
 }

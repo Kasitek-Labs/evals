@@ -1,9 +1,10 @@
 import { createServer } from "node:http";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { gradeTrial } from "../../packages/core/dist/index.js";
+import { gradeTrial, SqliteEvalStore } from "../../core/dist/index.js";
 import { createUiServer } from "../server.mjs";
 
 let server;
@@ -559,6 +560,137 @@ describe("Evals UI server", () => {
     expect(invalid.response.status).toBe(400);
     const invalidHealth = await json("/api/health?target=..%2F..%2Fetc");
     expect(invalidHealth.response.status).toBe(400);
+  });
+
+  it("exposes baselines, trends, hygiene, regressions, annotations, and trace diffs", async () => {
+    const run = await startRunWith({ suite: "suites/smoke/smoke.yaml", trials: 2, experiment: "ui-exp" });
+    const runId = run.summary.runId;
+    const taskId = run.summary.tasks[0].taskId;
+
+    const experiment = await json("/api/experiments/ui-exp");
+    expect(experiment.response.status).toBe(200);
+    expect(experiment.body.runs.some((item) => item.runId === runId)).toBe(true);
+
+    const baseline = await json("/api/profiles/faq-agent/baseline?suite=smoke", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ runId, label: "ui-base" }),
+    });
+    expect(baseline.response.status).toBe(201);
+    const baselineShow = await json("/api/profiles/faq-agent/baseline?suite=smoke");
+    expect(baselineShow.body.baseline.runId).toBe(runId);
+
+    const trends = await json("/api/profiles/faq-agent/trends?suite=smoke");
+    expect(trends.response.status).toBe(200);
+    expect(Array.isArray(trends.body.trends)).toBe(true);
+
+    const hygiene = await json("/api/profiles/faq-agent/hygiene?suite=smoke");
+    expect(hygiene.response.status).toBe(200);
+    expect(Array.isArray(hygiene.body.report.flaky)).toBe(true);
+
+    const annotation = await json("/api/annotations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ runId, taskId, trial: 1, label: "pass", note: "looks good" }),
+    });
+    expect(annotation.response.status).toBe(201);
+    const annotations = await json(`/api/annotations?runId=${encodeURIComponent(runId)}`);
+    expect(annotations.body.annotations.length).toBeGreaterThan(0);
+
+    const report = await json(`/api/compare/report?baseline=${encodeURIComponent(runId)}&candidate=${encodeURIComponent(runId)}`);
+    expect(report.response.status).toBe(200);
+    expect(report.body.report.transitions.length).toBeGreaterThan(0);
+    expect(report.body.report.transitions[0].classification).toBe("unchanged_pass");
+
+    const trace = await json(`/api/compare/trace?baseline=${encodeURIComponent(runId)}&candidate=${encodeURIComponent(runId)}&taskId=${encodeURIComponent(taskId)}&trial=1`);
+    expect(trace.response.status).toBe(200);
+    expect(trace.body.diff.classification).toBe("identical");
+
+    const store = new SqliteEvalStore({ path: join(process.cwd(), ".runtime", "evals.db") });
+    await store.init();
+    try {
+      const regressionId = `ui-test-${Date.now()}`;
+      await store.saveRegression({
+        id: regressionId,
+        baselineRunId: runId,
+        candidateRunId: runId,
+        taskId,
+        dimension: "overall",
+        classification: "regressed",
+        baselinePassed: 2,
+        baselineAttempts: 2,
+        candidatePassed: 1,
+        candidateAttempts: 2,
+        deltaPp: -50,
+        pValue: 0.5,
+        status: "open",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      const listed = await json("/api/regressions?status=open");
+      expect(listed.body.regressions.some((item) => item.id === regressionId)).toBe(true);
+      const updated = await json(`/api/regressions/${encodeURIComponent(regressionId)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status: "waived", note: "known flake" }),
+      });
+      expect(updated.body.regression.status).toBe("waived");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("runs from a standalone data directory", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
+    await mkdir(join(dir, "suites"), { recursive: true });
+    await mkdir(join(dir, "targets"), { recursive: true });
+    await writeFile(join(dir, "targets", "fixture.yaml"), await readFile(join(process.cwd(), "targets", "fixture.yaml")));
+    await writeFile(join(dir, "suites", "smoke.yaml"), `schemaVersion: "1.0"
+id: standalone
+title: Standalone
+suiteKind: capability
+tasks:
+  - id: hello
+    title: Hello
+    turns:
+      - content: Say hello.
+    graders:
+      - type: text
+        op: contains
+        value: hello
+    referenceSolution:
+      finalOutput: hello
+`);
+    const standalone = createUiServer({
+      root: dir,
+      cliPath: join(process.cwd(), "packages", "cli", "dist", "cli.js"),
+    });
+    await new Promise((resolve) => standalone.listen(0, "127.0.0.1", resolve));
+    const address = standalone.address();
+    const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const suites = await (await fetch(`${base}/api/suites`)).json();
+      expect(suites.suites).toHaveLength(1);
+      const created = await fetch(`${base}/api/runs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ suite: "suites/smoke.yaml", target: "targets/fixture.yaml", trials: 1 }),
+      });
+      expect(created.status).toBe(202);
+      const { id } = await created.json();
+      let status;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        status = await (await fetch(`${base}/api/runs/${id}`)).json();
+        if (status.summary) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(status.summary.passAt1).toBe(1);
+      const results = await (await fetch(`${base}/api/results`)).json();
+      expect(results.results).toHaveLength(1);
+    } finally {
+      await new Promise((resolve) => standalone.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("compares selected bundles and deletes a run", async () => {
