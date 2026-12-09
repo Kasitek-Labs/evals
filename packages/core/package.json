@@ -12,9 +12,11 @@
     "dist"
   ],
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
     "@kasitek/evals-contracts": "workspace:*",
     "ajv": "^8.17.1",
     "json-source-map": "^0.6.1",
+    "pg": "^8.23.1",
     "yaml": "^2.8.1"
   },
   "scripts": {
@@ -33,5 +35,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

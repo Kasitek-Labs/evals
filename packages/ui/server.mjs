@@ -101,9 +101,7 @@ function storePathFor(root) {
 }
 
 async function openEvalStore(root) {
-  const store = new core.SqliteEvalStore({ path: storePathFor(root) });
-  await store.init();
-  return store;
+  return core.createEvalStore({ path: storePathFor(root) });
 }
 
 async function profileSuiteId(root, profileId) {
@@ -490,7 +488,19 @@ export function createUiServer(options = {}) {
     })();
     return storePromise;
   };
+  let artifactStorePromise;
+  const getArtifactStore = () => {
+    artifactStorePromise ??= core.createArtifactStore({ root: resultsDir });
+    return artifactStorePromise;
+  };
   const server = http.createServer(async (request, response) => {
+    const authToken = process.env.EVALS_UI_TOKEN;
+    const authUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (authToken && authUrl.pathname.startsWith("/api/") && !authUrl.pathname.startsWith("/api/health")
+      && request.headers.authorization !== `Bearer ${authToken}`
+      && authUrl.searchParams.get("token") !== authToken) {
+      return send(response, 401, { error: "unauthorized" });
+    }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
@@ -1027,6 +1037,86 @@ export function createUiServer(options = {}) {
         }
       }
 
+      if (url.pathname === "/api/store/runs" && request.method === "GET") {
+        const store = await getStore();
+        const records = await store.listRuns({ limit: 500 });
+        return send(response, 200, { runs: records });
+      }
+
+      if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/artifacts") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runs/".length, -"/artifacts".length));
+        const artifacts = await getArtifactStore();
+        const keys = await artifacts.list(`runs/${id}`);
+        return send(response, 200, {
+          runId: id,
+          files: keys.map((key) => key.startsWith(`runs/${id}/`) ? key.slice(`runs/${id}/`.length) : key),
+        });
+      }
+
+      if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/artifact") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runs/".length, -"/artifact".length));
+        const file = url.searchParams.get("path") ?? "";
+        if (!file || file.includes("..")) return send(response, 400, { error: "invalid artifact path" });
+        const artifacts = await getArtifactStore();
+        const bytes = await artifacts.get(`runs/${id}/${file}`);
+        const type = extname(file) === ".json" || extname(file) === ".jsonl"
+          ? "application/json; charset=utf-8"
+          : [".txt", ".md", ".yaml", ".yml", ".log", ".csv", ".sha256"].includes(extname(file))
+            ? "text/plain; charset=utf-8"
+            : "application/octet-stream";
+        response.writeHead(200, { "content-type": type });
+        response.end(Buffer.from(bytes));
+        return;
+      }
+
+      if (url.pathname === "/api/datasets" && request.method === "GET") {
+        const store = await getStore();
+        return send(response, 200, { datasets: await store.listDatasets() });
+      }
+      if (url.pathname === "/api/datasets" && request.method === "POST") {
+        const input = await body(request);
+        const name = String(input.name ?? "");
+        const version = String(input.version ?? "");
+        const format = String(input.format ?? "jsonl");
+        if (!name || !version || !["jsonl", "yaml", "files"].includes(format)) {
+          return send(response, 400, { error: "name, version, and format (jsonl|yaml|files) are required" });
+        }
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        const dataset = await core.registerDataset(store, artifacts, {
+          name,
+          version,
+          format,
+          content: String(input.content ?? ""),
+          ...(input.filename ? { filename: String(input.filename) } : {}),
+          ...(input.rowCount !== undefined ? { rowCount: Number(input.rowCount) } : {}),
+          ...(input.metadata && typeof input.metadata === "object" ? { metadata: input.metadata } : {}),
+        });
+        return send(response, 201, { dataset });
+      }
+      if (url.pathname.startsWith("/api/datasets/") && url.pathname.endsWith("/download") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/datasets/".length, -"/download".length));
+        const store = await getStore();
+        const record = (await store.listDatasets()).find((item) => item.id === id);
+        if (!record) return send(response, 404, { error: "dataset not found" });
+        let key = record.artifactUri;
+        if (key.startsWith("local:")) key = key.slice("local:".length);
+        else if (key.startsWith("s3://")) {
+          const rest = key.slice("s3://".length);
+          key = rest.slice(rest.indexOf("/") + 1);
+          const prefix = String(process.env.EVALS_S3_PREFIX ?? "").replace(/^\/+|\/+$/g, "");
+          if (prefix && key.startsWith(`${prefix}/`)) key = key.slice(prefix.length + 1);
+        }
+        const artifacts = await getArtifactStore();
+        const bytes = await artifacts.get(key);
+        response.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-disposition": `attachment; filename="${basename(key)}"`,
+        });
+        response.end(Buffer.from(bytes));
+        return;
+      }
+
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
         const input = await body(request);
         const connectionId = String(input.connectionId ?? "");
@@ -1327,6 +1417,9 @@ export function createUiServer(options = {}) {
         if (!run) return send(response, 404, { error: "run not found" });
         run.child.kill("SIGINT");
         return send(response, 202, { id, status: "stopping" });
+      }
+      if (url.pathname === "/api/health" && request.method === "GET" && !url.searchParams.get("target")) {
+        return send(response, 200, { ok: true, data: { ok: true } });
       }
       if (url.pathname === "/api/health" && request.method === "GET") {
         const target = url.searchParams.get("target") ?? "";

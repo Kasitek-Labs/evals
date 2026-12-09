@@ -1,6 +1,7 @@
 import type {
   AnnotationRecord,
   BaselineRecord,
+  DatasetRecord,
   RegressionRecord,
   RunSummary,
   StoredRunRecord,
@@ -86,7 +87,9 @@ export interface EvalStore {
   saveAnnotation(input: SaveAnnotationInput): Promise<AnnotationRecord>;
   listAnnotations(filter?: AnnotationFilter): Promise<AnnotationRecord[]>;
   hygiene(filter?: HygieneFilter): Promise<TaskHygieneReport>;
-  close(): void;
+  saveDataset(record: DatasetRecord): Promise<void>;
+  listDatasets(): Promise<DatasetRecord[]>;
+  close(): void | Promise<void>;
 }
 
 export function resultIdFor(runId: string, taskId: string, trial: number): string {

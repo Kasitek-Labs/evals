@@ -28,6 +28,10 @@ export class LocalArtifactStore implements ArtifactStore {
     return path;
   }
 
+  uri(key: string): string {
+    return `local:${safeKey(key)}`;
+  }
+
   async put(key: string, content: Uint8Array | string): Promise<StoredArtifact> {
     const path = this.pathFor(key);
     const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : Buffer.from(content);
