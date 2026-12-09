@@ -15,6 +15,7 @@ export * from "./artifacts/types.js";
 export * from "./artifacts/local.js";
 export * from "./import.js";
 export * from "./regression.js";
+export * from "./trace-diff.js";
 export * from "./compare.js";
 export * from "./agent-server.js";
 export * from "./connections.js";

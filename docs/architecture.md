@@ -45,6 +45,12 @@ A drop is `regressed` when the result is statistically significant, or when only
 
 Negative transitions are stored in `eval_regressions` with an `open` triage status. `evals regressions update` moves them to `confirmed`, `waived`, or `resolved`. `evals hygiene` flags flaky tasks (pass/fail oscillation within or across runs), chronically failing tasks, and saturated tasks.
 
+## Trace diff
+
+`evals diff <baseline> <candidate> --task <id>` normalizes both trials to ATIF-v1.8 and compares them. It reports step, tool-call, tool-error, token, latency, and cost deltas; LCS-aligns tool sequences; lists added/removed calls plus argument and observation changes; and calls out the earliest divergence.
+
+A different tool path with no failed observation and a passing candidate is `benign_alternate_path`. A candidate that fails after the baseline passed, or an observation that moves from `ok` to `error`/`denied`, is a `behavioral_regression`. Identical trajectories report `identical`.
+
 ## Failure model
 
 - **Agent failure:** the target returns a completed or failed execution; deterministic graders decide pass/fail.

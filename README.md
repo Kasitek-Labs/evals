@@ -62,6 +62,7 @@ pnpm exec evals run suites/templates/templates.yaml --connection <connection-id>
 pnpm exec evals inspect results/<bundle> --failed
 pnpm exec evals compare results/<bundle-a> results/<bundle-b>
 pnpm exec evals regressions list --status open
+pnpm exec evals diff results/<bundle-a> results/<bundle-b> --task <task-id>
 pnpm exec evals hygiene
 pnpm exec evals db import results
 pnpm exec evals baseline set results/<bundle> --label v0.1.0
