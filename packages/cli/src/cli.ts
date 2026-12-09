@@ -13,15 +13,15 @@ import {
 } from "@kasitek/evals-contracts";
 import {
   EvalRunner,
-  LocalArtifactStore,
   RunBundleReader,
-  SqliteEvalStore,
   analyzeRegression,
   analyzeTaskHygiene,
   applyAgentProfile,
   captureFromSession,
   compareSummaries,
   connectAgentServer,
+  createArtifactStore,
+  createEvalStore,
   diffAtifTrajectories,
   gradeTrial,
   importBundle,
@@ -38,6 +38,7 @@ import {
   startOAuthConnection,
   stopManagedRuntime,
   tasksToConfirm,
+  type EvalStore,
   type RegressionRun,
   type RunProgressEvent,
 } from "@kasitek/evals-core";
@@ -95,7 +96,7 @@ function usage(): string {
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--json]
   evals health --target <file> [--json]
-  evals ui [--port 4320] [--data-dir DIR]
+  evals ui [--port 4320] [--host 127.0.0.1] [--data-dir DIR]
   evals init [dir] [--json]
   evals prune [--days 30] [--dry-run]
 
@@ -408,9 +409,9 @@ async function runCommand(parsed: Parsed): Promise<number> {
     throw new CliError("--max-cost-usd must be a non-negative number", 2);
   }
   const persist = !has(parsed.flags, "no-db");
-  const store = persist ? new SqliteEvalStore({ path: flag(parsed.flags, "db") }) : undefined;
+  const store = persist ? await createEvalStore({ path: flag(parsed.flags, "db") }) : undefined;
   const artifactStore = persist
-    ? new LocalArtifactStore(process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results"))
+    ? await createArtifactStore({ root: process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results") })
     : undefined;
   const controller = new AbortController();
   const onSignal = () => controller.abort();
@@ -539,13 +540,14 @@ async function inspectCommand(parsed: Parsed): Promise<number> {
   return filtered.some((trial) => !trial.passed) && has(parsed.flags, "failed") ? 1 : 0;
 }
 
-async function openStore(flags: Flags): Promise<SqliteEvalStore> {
-  const store = new SqliteEvalStore({ path: has(flags, "no-db") ? ":memory:" : flag(flags, "db") });
-  await store.init();
-  return store;
+async function openStore(flags: Flags): Promise<EvalStore> {
+  return createEvalStore({
+    path: has(flags, "no-db") ? ":memory:" : flag(flags, "db"),
+    forceLocal: has(flags, "no-db"),
+  });
 }
 
-async function loadRegressionRun(store: SqliteEvalStore, ref: string): Promise<RegressionRun> {
+async function loadRegressionRun(store: EvalStore, ref: string): Promise<RegressionRun> {
   let record = await store.getRun(ref);
   if (!record) {
     const info = await stat(ref).catch(() => undefined);
@@ -649,11 +651,12 @@ async function healthCommand(parsed: Parsed): Promise<number> {
 
 async function uiCommand(parsed: Parsed): Promise<number> {
   const port = Number(flag(parsed.flags, "port") ?? "4320");
+  const host = flag(parsed.flags, "host") ?? "127.0.0.1";
   const root = resolve(flag(parsed.flags, "data-dir") ?? process.env.EVALS_DATA_DIR ?? process.cwd());
   const { startUiServer } = await import("@kasitek/evals-ui");
   const server = await startUiServer({
     port,
-    host: "127.0.0.1",
+    host,
     root,
     cliPath: fileURLToPath(import.meta.url),
   });
@@ -965,7 +968,9 @@ async function confirmCommand(parsed: Parsed): Promise<number> {
       targetAdapter: createTargetRegistry().create(target),
       environmentResolver: createEnvironmentRegistry(),
       store,
-      artifactStore: new LocalArtifactStore(process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results")),
+      artifactStore: await createArtifactStore({
+        root: process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results"),
+      }),
       k: Math.floor(trialCount),
       taskIds,
       ...(candidate.record.profileId ? { profileId: candidate.record.profileId } : {}),
@@ -1042,14 +1047,14 @@ async function dbCommand(parsed: Parsed): Promise<number> {
   const subcommand = parsed.positionals[0];
   if (subcommand !== "import") throw new CliError("db requires a subcommand: import", 2);
   const root = parsed.positionals[1] ?? join(process.cwd(), "results");
-  const store = new SqliteEvalStore({ path: flag(parsed.flags, "db") });
+  const store = await openStore(parsed.flags);
+  const location = (store as { path?: string }).path ?? process.env.EVALS_DATABASE_URL ?? "database";
   try {
-    await store.init();
     const result = await importBundles({ store, root });
     if (jsonMode(parsed.flags)) {
-      console.log(JSON.stringify({ ok: true, data: { ...result, db: store.path } }));
+      console.log(JSON.stringify({ ok: true, data: { ...result, db: location } }));
     } else {
-      console.log(`imported ${result.imported} bundle(s), skipped ${result.skipped} · ${store.path}`);
+      console.log(`imported ${result.imported} bundle(s), skipped ${result.skipped} · ${location}`);
     }
     return result.skipped > 0 && result.imported === 0 ? 1 : 0;
   } finally {
@@ -1069,9 +1074,8 @@ function printBaseline(record: {
 
 async function baselineCommand(parsed: Parsed): Promise<number> {
   const subcommand = parsed.positionals[0];
-  const store = new SqliteEvalStore({ path: flag(parsed.flags, "db") });
+  const store = await openStore(parsed.flags);
   try {
-    await store.init();
     if (subcommand === "set") {
       const target = parsed.positionals[1];
       if (!target) throw new CliError("baseline set requires <runIdOrBundle>", 2);

@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+**/dist
+coverage
+.runtime
+.audit
+results/*
+!results/README.md
+.git
+.github
+*.tsbuildinfo
+.DS_Store

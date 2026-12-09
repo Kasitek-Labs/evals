@@ -640,6 +640,45 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("enforces a hosted API token while keeping health open", async () => {
+    const previous = process.env.EVALS_UI_TOKEN;
+    process.env.EVALS_UI_TOKEN = "test-token";
+    try {
+      const unauthorized = await json("/api/suites");
+      expect(unauthorized.response.status).toBe(401);
+      const authorized = await json("/api/suites", {
+        headers: { authorization: "Bearer test-token" },
+      });
+      expect(authorized.response.status).toBe(200);
+      const health = await json("/api/health");
+      expect(health.response.status).toBe(200);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_UI_TOKEN;
+      else process.env.EVALS_UI_TOKEN = previous;
+    }
+  });
+
+  it("registers and downloads datasets", async () => {
+    const created = await json("/api/datasets", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "ui dataset",
+        version: "1",
+        format: "jsonl",
+        content: "{\"q\":\"refund\"}\n",
+      }),
+    });
+    expect(created.response.status).toBe(201);
+    expect(created.body.dataset.rowCount).toBe(1);
+    const listed = await json("/api/datasets");
+    expect(listed.body.datasets.some((item) => item.id === created.body.dataset.id)).toBe(true);
+    const downloaded = await fetch(`${baseUrl}/api/datasets/${encodeURIComponent(created.body.dataset.id)}/download`);
+    expect(downloaded.status).toBe(200);
+    expect(await downloaded.text()).toContain("refund");
+    await rm(join(process.cwd(), "results", "datasets", "ui-dataset"), { recursive: true, force: true });
+  });
+
   it("captures a failed trial as a regression case", async () => {
     const store = new SqliteEvalStore({ path: join(process.cwd(), ".runtime", "evals.db") });
     await store.init();

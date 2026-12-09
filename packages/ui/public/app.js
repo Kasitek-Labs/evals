@@ -54,12 +54,32 @@ function toggleTheme() {
   } catch {}
 }
 
+function authToken() {
+  try {
+    return localStorage.getItem("evals-token") || "";
+  } catch {
+    return "";
+  }
+}
+
 async function api(path, options = {}) {
+  const token = authToken();
   const response = await fetch(path, {
-    headers: { "content-type": "application/json", ...(options.headers || {}) },
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
     ...options,
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   });
+  if (response.status === 401 && !token) {
+    const entered = window.prompt("Evals API token");
+    if (entered) {
+      localStorage.setItem("evals-token", entered);
+      return api(path, options);
+    }
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   return payload;
@@ -2493,7 +2513,10 @@ async function viewArtifact(bundle, file) {
   body.replaceChildren(el("p", "empty", "Loading…"));
   state.artifactPreviewText = "";
   try {
-    const response = await fetch(`/api/results/${encodeURIComponent(bundle)}/file?path=${encodeURIComponent(file.path)}`);
+    const token = authToken();
+    const response = await fetch(`/api/results/${encodeURIComponent(bundle)}/file?path=${encodeURIComponent(file.path)}`, {
+      ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const text = await response.text();
     if (text.includes("\u0000")) {

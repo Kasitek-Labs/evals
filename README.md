@@ -65,6 +65,28 @@ evals ui
 
 `evals ui` serves the packaged UI and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere.
 
+## Self-hosted mode
+
+The same packages run against local SQLite/filesystem or hosted Postgres and S3-compatible storage. A Docker Compose path is included:
+
+```bash
+EVALS_UI_TOKEN="$(openssl rand -hex 24)" docker compose up --build
+```
+
+Open `http://127.0.0.1:4320`. The browser prompts for the API token on first use. The Compose stack starts the UI, Postgres, MinIO, and a bucket initializer.
+
+Hosted adapters activate automatically:
+
+| Variable | Effect |
+|---|---|
+| `EVALS_DATABASE_URL` or `DATABASE_URL` | Uses `PostgresEvalStore` with the same tables and migrations as SQLite. |
+| `EVALS_S3_BUCKET` | Uses `S3ArtifactStore` for run bundles and datasets. |
+| `EVALS_S3_ENDPOINT`, `EVALS_S3_REGION`, `EVALS_S3_ACCESS_KEY_ID`, `EVALS_S3_SECRET_ACCESS_KEY`, `EVALS_S3_FORCE_PATH_STYLE`, `EVALS_S3_PREFIX` | Point at AWS S3, Cloudflare R2, MinIO, or Garage. |
+| `EVALS_UI_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Terminate TLS at a reverse proxy in production. |
+| `EVALS_DATA_DIR` | Runtime data root for suites, profiles, targets, results, datasets, and `.runtime`. |
+
+Run `evals db import results` with the same environment to index existing bundles into Postgres. Artifacts can be listed and downloaded through `GET /api/runs/:id/artifacts` and `GET /api/runs/:id/artifact?path=...`, and datasets through `GET/POST /api/datasets` and `GET /api/datasets/:id/download`.
+
 Or run from the CLI against a running agent server:
 
 ```bash

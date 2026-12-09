@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type {
   AnnotationRecord,
   BaselineRecord,
+  DatasetRecord,
   RegressionRecord,
   RunSummary,
   StoredRunRecord,
@@ -536,6 +537,44 @@ export class SqliteEvalStore implements EvalStore {
       chronicallyFailing: chronicallyFailing.sort((a, b) => a.passRate - b.passRate),
       saturated: saturated.sort((a, b) => a.passRate - b.passRate),
     };
+  }
+
+  async saveDataset(record: DatasetRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_datasets(id, name, version, content_hash, artifact_uri, format, row_count, size_bytes, metadata_json, created_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do nothing
+    `).run(
+      record.id,
+      record.name,
+      record.version,
+      record.contentHash,
+      record.artifactUri,
+      record.format,
+      record.rowCount,
+      record.sizeBytes,
+      record.metadata ? JSON.stringify(record.metadata) : null,
+      record.createdAt,
+    );
+  }
+
+  async listDatasets(): Promise<DatasetRecord[]> {
+    const values = this.requireDb().prepare("select * from eval_datasets order by created_at desc").all();
+    return values.map((value) => {
+      const item = row(value);
+      return {
+        id: String(item.id),
+        name: String(item.name),
+        version: String(item.version),
+        contentHash: String(item.content_hash),
+        artifactUri: String(item.artifact_uri),
+        format: String(item.format) as DatasetRecord["format"],
+        rowCount: Number(item.row_count),
+        sizeBytes: Number(item.size_bytes),
+        ...(item.metadata_json ? { metadata: parseJson<DatasetRecord["metadata"]>(item.metadata_json, {}) } : {}),
+        createdAt: String(item.created_at),
+      };
+    });
   }
 
   close(): void {

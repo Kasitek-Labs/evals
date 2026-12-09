@@ -10,4 +10,5 @@ export interface ArtifactStore {
   get(key: string): Promise<Uint8Array>;
   list(prefix?: string): Promise<string[]>;
   remove(key: string): Promise<void>;
+  uri(key: string): string;
 }

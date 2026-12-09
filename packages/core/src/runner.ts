@@ -139,7 +139,7 @@ export class EvalRunner {
         status: "running",
         startedAt,
         manifest,
-        artifactPrefix: options.artifactStore ? `local:runs/${runId}` : bundleDir,
+        artifactPrefix: options.artifactStore ? options.artifactStore.uri(`runs/${runId}`) : bundleDir,
       });
     }
     const writer = await RunBundleWriter.create({
