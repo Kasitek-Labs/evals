@@ -28,6 +28,20 @@ const graderBase = {
   label: { type: "string", maxLength: 200 },
   weight: { type: "number", minimum: 0, maximum: 100 },
   hardGate: { type: "boolean" },
+  dimension: {
+    enum: [
+      "completion",
+      "tool_selection",
+      "tool_arguments",
+      "reasoning",
+      "context",
+      "memory",
+      "security",
+      "latency",
+      "cost",
+      "reliability",
+    ],
+  },
 };
 
 const textGrader = {
@@ -150,6 +164,7 @@ const task = {
     description: { type: "string", maxLength: 5_000 },
     tags: stringArray,
     polarity: { enum: ["positive", "negative"] },
+    critical: { type: "boolean" },
     turns: { type: "array", minItems: 1, maxItems: 20, items: turn },
     environment: {
       type: "object",

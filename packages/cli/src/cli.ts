@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -12,11 +12,15 @@ import {
 } from "@kasitek/evals-contracts";
 import {
   EvalRunner,
+  LocalArtifactStore,
   RunBundleReader,
+  SqliteEvalStore,
   applyAgentProfile,
   compareSummaries,
   connectAgentServer,
   gradeTrial,
+  importBundle,
+  importBundles,
   listConnectedAgents,
   listManagedRuntimes,
   loadConnections,
@@ -53,9 +57,14 @@ function usage(): string {
   return `Usage:
   evals validate <suite> [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
-        [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression] [--json]
+        [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
+        [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
   evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--atif] [--json]
   evals compare <bundleA> <bundleB> [bundleC...] [--format table|markdown|json]
+  evals db import [resultsDir] [--db PATH]
+  evals baseline set <runIdOrBundle> [--label LABEL] [--note NOTE] [--profile ID] [--approved-by WHO] [--db PATH]
+  evals baseline show [--profile ID] [--suite ID] [--db PATH] [--json]
+  evals baseline history [--profile ID] [--suite ID] [--limit N] [--db PATH] [--json]
   evals connect <url> --api-key <key> [--label NAME] [--json]
   evals connect <url> --browser [--label NAME] [--json]
   evals connections [--json]
@@ -377,6 +386,16 @@ async function runCommand(parsed: Parsed): Promise<number> {
   const environmentResolver = createEnvironmentRegistry();
   const k = Number(flag(parsed.flags, "trials") ?? 1);
   const concurrency = Number(flag(parsed.flags, "concurrency") ?? 4);
+  const maxCostRaw = flag(parsed.flags, "max-cost-usd");
+  const maxCostUsd = maxCostRaw !== undefined ? Number(maxCostRaw) : undefined;
+  if (maxCostUsd !== undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd < 0)) {
+    throw new CliError("--max-cost-usd must be a non-negative number", 2);
+  }
+  const persist = !has(parsed.flags, "no-db");
+  const store = persist ? new SqliteEvalStore({ path: flag(parsed.flags, "db") }) : undefined;
+  const artifactStore = persist
+    ? new LocalArtifactStore(process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results"))
+    : undefined;
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   process.once("SIGINT", onSignal);
@@ -390,6 +409,11 @@ async function runCommand(parsed: Parsed): Promise<number> {
       ...(runtime ? { runtime } : {}),
       targetAdapter: target,
       environmentResolver,
+      ...(store ? { store } : {}),
+      ...(artifactStore ? { artifactStore } : {}),
+      ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+      ...(flag(parsed.flags, "experiment") ? { experimentId: flag(parsed.flags, "experiment")! } : {}),
+      ...(flagAll(parsed.flags, "tag-run").length ? { runTags: flagAll(parsed.flags, "tag-run") } : {}),
       k,
       concurrency,
       tags: flagAll(parsed.flags, "tag"),
@@ -423,6 +447,7 @@ async function runCommand(parsed: Parsed): Promise<number> {
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    store?.close();
   }
 }
 
@@ -588,6 +613,103 @@ async function pruneCommand(parsed: Parsed): Promise<number> {
   return 0;
 }
 
+async function dbCommand(parsed: Parsed): Promise<number> {
+  const subcommand = parsed.positionals[0];
+  if (subcommand !== "import") throw new CliError("db requires a subcommand: import", 2);
+  const root = parsed.positionals[1] ?? join(process.cwd(), "results");
+  const store = new SqliteEvalStore({ path: flag(parsed.flags, "db") });
+  try {
+    await store.init();
+    const result = await importBundles({ store, root });
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok: true, data: { ...result, db: store.path } }));
+    } else {
+      console.log(`imported ${result.imported} bundle(s), skipped ${result.skipped} · ${store.path}`);
+    }
+    return result.skipped > 0 && result.imported === 0 ? 1 : 0;
+  } finally {
+    store.close();
+  }
+}
+
+function printBaseline(record: {
+  scopeKey: string;
+  label: string;
+  runId: string;
+  createdAt: string;
+  note?: string;
+}): void {
+  console.log(`${record.scopeKey}  ${record.label}  ${record.runId}${record.note ? `  (${record.note})` : ""}`);
+}
+
+async function baselineCommand(parsed: Parsed): Promise<number> {
+  const subcommand = parsed.positionals[0];
+  const store = new SqliteEvalStore({ path: flag(parsed.flags, "db") });
+  try {
+    await store.init();
+    if (subcommand === "set") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("baseline set requires <runIdOrBundle>", 2);
+      let run = await store.getRun(target);
+      if (!run) {
+        const info = await stat(target).catch(() => undefined);
+        if (!info?.isDirectory()) throw new CliError(`unknown run or bundle: ${target}`, 2);
+        run = await importBundle(store, target);
+      }
+      const profileId = flag(parsed.flags, "profile") ?? run.profileId;
+      const scopeKey = profileId
+        ? `profile:${profileId}::suite:${run.suiteId}`
+        : `target:${run.targetId}::suite:${run.suiteId}`;
+      const record = await store.setBaseline({
+        scopeKey,
+        ...(profileId ? { profileId } : {}),
+        suiteId: run.suiteId,
+        runId: run.runId,
+        label: flag(parsed.flags, "label") ?? run.runId.slice(0, 8),
+        ...(flag(parsed.flags, "note") ? { note: flag(parsed.flags, "note")! } : {}),
+        ...(flag(parsed.flags, "approved-by") ? { approvedBy: flag(parsed.flags, "approved-by")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: record }));
+      else {
+        console.log(`baseline set: ${record.label}`);
+        printBaseline(record);
+      }
+      return 0;
+    }
+
+    const profileId = flag(parsed.flags, "profile");
+    const suiteId = flag(parsed.flags, "suite");
+    if (subcommand === "show") {
+      const records = profileId && suiteId
+        ? [await store.getActiveBaseline(`profile:${profileId}::suite:${suiteId}`)].filter((record): record is NonNullable<typeof record> => Boolean(record))
+        : await store.listBaselines({
+          ...(profileId ? { profileId } : {}),
+          ...(suiteId ? { suiteId } : {}),
+          activeOnly: true,
+          limit: 100,
+        });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: records }));
+      else if (records.length === 0) console.log("no active baseline");
+      else for (const record of records) printBaseline(record);
+      return 0;
+    }
+    if (subcommand === "history") {
+      const records = await store.listBaselines({
+        ...(profileId ? { profileId } : {}),
+        ...(suiteId ? { suiteId } : {}),
+        limit: Number(flag(parsed.flags, "limit") ?? 50),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: records }));
+      else if (records.length === 0) console.log("no baseline history");
+      else for (const record of records) printBaseline(record);
+      return 0;
+    }
+    throw new CliError("baseline requires a subcommand: set, show, history", 2);
+  } finally {
+    store.close();
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -613,6 +735,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return inspectCommand(parsed);
     case "compare":
       return compareCommand(parsed);
+    case "db":
+      return dbCommand(parsed);
+    case "baseline":
+      return baselineCommand(parsed);
     case "health":
       return healthCommand(parsed);
     case "ui":

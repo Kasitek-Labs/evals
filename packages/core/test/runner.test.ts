@@ -12,6 +12,8 @@ import type {
 } from "@kasitek/evals-contracts";
 import { EvalRunner } from "../src/runner.js";
 import { RunBundleReader } from "../src/bundle.js";
+import { LocalArtifactStore } from "../src/artifacts/local.js";
+import { SqliteEvalStore } from "../src/store/sqlite.js";
 
 const suite: SuiteSpec = {
   schemaVersion: "1.0",
@@ -149,5 +151,104 @@ describe("EvalRunner", () => {
     expect(result.summary.status).toBe("cancelled");
     const reader = await RunBundleReader.open(outDir);
     expect((await reader.verify()).ok).toBe(true);
+  });
+
+  it("persists trials, dimensions, and artifacts to local stores", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "evals-runner-"));
+    const dataDir = await mkdtemp(join(tmpdir(), "evals-runner-data-"));
+    const store = new SqliteEvalStore({ path: join(dataDir, "evals.db") });
+    const artifactStore = new LocalArtifactStore(join(dataDir, "results"));
+    try {
+      const result = await new EvalRunner().run({
+        suite: {
+          ...suite,
+          tasks: [{
+            ...suite.tasks[0]!,
+            graders: [{ type: "text", op: "contains", value: "ok", dimension: "reasoning" }],
+          }],
+        },
+        suitePath: "memory.yaml",
+        target,
+        targetAdapter: adapter(),
+        environmentResolver,
+        store,
+        artifactStore,
+        k: 1,
+        outDir,
+        maxCostUsd: 1,
+        experimentId: "experiment-1",
+        runTags: ["nightly"],
+      });
+      const run = await store.getRun(result.runId);
+      expect(run?.suiteHash).toHaveLength(64);
+      expect(run?.manifest.experimentId).toBe("experiment-1");
+      expect(run?.manifest.tags).toEqual(["nightly"]);
+      expect(run?.artifactPrefix).toBe(`local:runs/${result.runId}`);
+      const trials = await store.listTrials(result.runId);
+      expect(trials).toHaveLength(1);
+      expect(trials[0]?.dimensions?.reasoning).toBe(1);
+      expect(result.summary.dimensions?.reasoning).toBe(1);
+      const artifacts = await artifactStore.list(`runs/${result.runId}`);
+      expect(artifacts).toContain(`runs/${result.runId}/manifest.json`);
+      expect(artifacts).toContain(`runs/${result.runId}/summary.json`);
+      expect(artifacts).toContain(`runs/${result.runId}/trials.jsonl`);
+      expect(artifacts).toContain(`runs/${result.runId}/checksums.sha256`);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("aborts queued trials when the cost budget is exceeded", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "evals-runner-"));
+    const result = await new EvalRunner().run({
+      suite: {
+        ...suite,
+        tasks: [
+          suite.tasks[0]!,
+          suite.tasks[1]!,
+          { ...suite.tasks[0]!, id: "three", title: "Three" },
+        ],
+      },
+      suitePath: "memory.yaml",
+      target,
+      targetAdapter: {
+        ...adapter(),
+        async runTrial() {
+          return {
+            ...execution("ok"),
+            metrics: { latencyMs: 1, turns: 1, toolCalls: 0, costUsd: 0.02 },
+          };
+        },
+      },
+      environmentResolver,
+      k: 1,
+      concurrency: 1,
+      maxCostUsd: 0.03,
+      outDir,
+    });
+    expect(result.summary.status).toBe("cancelled");
+    expect(result.summary.totalTrials).toBe(2);
+    const reader = await RunBundleReader.open(outDir);
+    expect((await reader.summary()).status).toBe("cancelled");
+  });
+
+  it("buckets failing tool calls deterministically", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "evals-runner-"));
+    const result = await new EvalRunner().run({
+      suite: {
+        ...suite,
+        tasks: [{
+          ...suite.tasks[0]!,
+          graders: [{ type: "tool_calls", op: "must_call", name: "write_file" }],
+        }],
+      },
+      suitePath: "memory.yaml",
+      target,
+      targetAdapter: adapter("ok"),
+      environmentResolver,
+      k: 1,
+      outDir,
+    });
+    expect(result.summary.failureBuckets?.tool_missing).toBe(1);
   });
 });

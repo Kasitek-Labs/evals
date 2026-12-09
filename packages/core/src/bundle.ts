@@ -95,7 +95,7 @@ export class RunBundleWriter {
       lines.push(`${sha256(bytes)}  ${file}`);
     }
     await writeFile(join(this.dir, CHECKSUMS), `${lines.join("\n")}\n`, "utf8");
-    return files;
+    return [...files, CHECKSUMS];
   }
 }
 

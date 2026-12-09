@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SqliteEvalStore } from "@kasitek/evals-core";
 import { main } from "../src/cli.js";
 
 const logs: string[] = [];
@@ -58,12 +59,46 @@ describe("evals CLI", () => {
     const { suite, target, dir } = await writeFixtures();
     const first = join(dir, "run-a");
     const second = join(dir, "run-b");
-    expect(await main(["run", suite, "--target", target, "--trials", "1", "--out", first])).toBe(0);
-    expect(await main(["run", suite, "--target", target, "--trials", "1", "--out", second])).toBe(0);
+    expect(await main(["run", suite, "--target", target, "--trials", "1", "--out", first, "--no-db"])).toBe(0);
+    expect(await main(["run", suite, "--target", target, "--trials", "1", "--out", second, "--no-db"])).toBe(0);
     expect(await main(["inspect", first])).toBe(0);
     expect(logs.join("\n")).toContain("100%");
     expect(await main(["compare", first, second])).toBe(0);
     expect(logs.join("\n")).toContain("| hello |");
+  });
+
+  it("persists runs and artifacts locally by default", async () => {
+    const { suite, target, dir } = await writeFixtures();
+    const db = join(dir, "evals.db");
+    const previous = process.env.EVALS_RESULTS_DIR;
+    process.env.EVALS_RESULTS_DIR = join(dir, "results");
+    try {
+      expect(await main([
+        "run", suite,
+        "--target", target,
+        "--trials", "1",
+        "--out", join(dir, "run"),
+        "--db", db,
+        "--experiment", "exp-1",
+        "--tag-run", "nightly",
+        "--max-cost-usd", "1",
+      ])).toBe(0);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_RESULTS_DIR;
+      else process.env.EVALS_RESULTS_DIR = previous;
+    }
+    const store = new SqliteEvalStore({ path: db });
+    try {
+      await store.init();
+      const runs = await store.listRuns({ suiteId: "cli-smoke" });
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.manifest.experimentId).toBe("exp-1");
+      expect(runs[0]?.manifest.tags).toEqual(["nightly"]);
+      expect(runs[0]?.manifest.maxCostUsd).toBe(1);
+      expect(await store.listTrials(runs[0]!.runId)).toHaveLength(1);
+    } finally {
+      store.close();
+    }
   });
 
   it("checks target health and reports usage errors", async () => {

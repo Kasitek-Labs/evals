@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   EnvironmentHandle,
@@ -16,6 +17,11 @@ import { RunBundleWriter } from "./bundle.js";
 import { gradeTrial } from "./grader.js";
 import { redactValue } from "./redaction.js";
 import { summarizeRun } from "./stats.js";
+import { trialDimensions } from "./dimensions.js";
+import { classifyTrialFailure } from "./failure.js";
+import { provenanceFor, suiteHash as hashSuite } from "./provenance.js";
+import type { ArtifactStore } from "./artifacts/types.js";
+import type { EvalStore } from "./store/types.js";
 
 export interface EnvironmentResolver {
   prepare(context: EnvironmentPrepareContext): Promise<EnvironmentHandle>;
@@ -29,6 +35,12 @@ export interface RunOptions {
   runtime?: import("@kasitek/evals-contracts").RunRuntimeMetadata;
   targetAdapter: TargetAdapter;
   environmentResolver: EnvironmentResolver;
+  store?: EvalStore;
+  artifactStore?: ArtifactStore;
+  experimentId?: string;
+  runTags?: string[];
+  maxCostUsd?: number;
+  profileId?: string;
   k?: number;
   concurrency?: number;
   tags?: string[];
@@ -84,6 +96,7 @@ export class EvalRunner {
     const k = Math.max(1, Math.floor(options.k ?? 1));
     const concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
     const bundleDir = bundleDirFor(options, runId);
+    const provenance = provenanceFor(options.suite, options.target);
     const manifest: RunManifest = {
       schemaVersion: "1.0",
       runId,
@@ -97,7 +110,38 @@ export class EvalRunner {
       ...(gitSha() ? { gitSha: gitSha()! } : {}),
       environment: { node: process.version, platform: process.platform },
       redaction: { applied: true, envKeys: Object.keys(options.target.env ?? {}).filter((key) => /KEY|TOKEN|SECRET|PASSWORD|COOKIE/i.test(key)) },
+      suiteHash: provenance.suiteHash,
+      evaluatorVersion: provenance.evaluatorVersion,
+      ...(provenance.promptHash ? { promptHash: provenance.promptHash } : {}),
+      ...(provenance.toolsHash ? { toolsHash: provenance.toolsHash } : {}),
+      ...(options.experimentId ? { experimentId: options.experimentId } : {}),
+      ...(options.runTags?.length ? { tags: options.runTags } : {}),
+      ...(options.maxCostUsd !== undefined ? { maxCostUsd: options.maxCostUsd } : {}),
     };
+    await options.store?.init();
+    if (options.store) {
+      await options.store.saveSuiteSnapshot({
+        suiteHash: hashSuite(options.suite),
+        suiteId: options.suite.id,
+        title: options.suite.title,
+        suiteKind: options.suite.suiteKind,
+        taskCount: options.suite.tasks.length,
+        spec: options.suite,
+        createdAt: startedAt,
+      });
+      await options.store.saveRun({
+        runId,
+        ...(options.profileId ?? options.runtime?.agent?.profileId ? { profileId: options.profileId ?? options.runtime?.agent?.profileId } : {}),
+        suiteId: options.suite.id,
+        suiteHash: hashSuite(options.suite),
+        targetId: options.target.id,
+        targetAdapter: options.target.adapter,
+        status: "running",
+        startedAt,
+        manifest,
+        artifactPrefix: options.artifactStore ? `local:runs/${runId}` : bundleDir,
+      });
+    }
     const writer = await RunBundleWriter.create({
       dir: bundleDir,
       manifest,
@@ -107,10 +151,19 @@ export class EvalRunner {
     const jobs = tasks.flatMap((task) => Array.from({ length: k }, (_, index) => ({ task, trial: index + 1 })));
     let cursor = 0;
     let aborted = false;
+    let budgetExceeded = false;
     options.onProgress?.({ type: "eval.started", runId, bundleDir, tasks: tasks.length, trials: jobs.length });
 
     const runOne = async (job: { task: TaskSpec; trial: number }): Promise<TrialResult | undefined> => {
       if (options.signal?.aborted) return undefined;
+      if (options.maxCostUsd !== undefined) {
+        const spent = trials.reduce((sum, trial) => sum + (trial.execution.metrics.costUsd ?? 0), 0);
+        if (spent >= options.maxCostUsd) {
+          budgetExceeded = true;
+          aborted = true;
+          return undefined;
+        }
+      }
       const trialStartedAt = new Date().toISOString();
       let environment: EnvironmentHandle | undefined;
       let execution: TrialResult["execution"] | undefined;
@@ -185,8 +238,18 @@ export class EvalRunner {
         hardGateViolations: graded.hardGateViolations,
         ...(execution.error ? { error: execution.error } : {}),
       };
+      trial.dimensions = trialDimensions(graded.results);
+      trial.failureCategory = classifyTrialFailure(trial, job.task);
       await writer.appendTrial(trial);
+      await options.store?.saveTrial(trial);
       trials.push(trial);
+      if (options.maxCostUsd !== undefined) {
+        const spent = trials.reduce((sum, item) => sum + (item.execution.metrics.costUsd ?? 0), 0);
+        if (spent >= options.maxCostUsd) {
+          budgetExceeded = true;
+          aborted = true;
+        }
+      }
       options.onProgress?.({ type: "trial.done", runId, trial });
       return trial;
     };
@@ -221,9 +284,15 @@ export class EvalRunner {
         startedAt,
         completedAt,
       });
-      if (options.signal?.aborted) summary.status = "cancelled";
+      if (options.signal?.aborted || budgetExceeded) summary.status = "cancelled";
       await writer.writeSummary(summary);
-      await writer.finalize();
+      const files = await writer.finalize();
+      await options.store?.finalizeRun(runId, summary);
+      if (options.artifactStore) {
+        for (const file of files) {
+          await options.artifactStore.put(`runs/${runId}/${file}`, await readFile(join(bundleDir, file)));
+        }
+      }
       options.onProgress?.({ type: "eval.done", runId, summary });
     }
     if (failure) throw failure;

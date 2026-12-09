@@ -56,6 +56,7 @@ timeoutMs: 60000
       target,
       "--out",
       out,
+      "--no-db",
     ], { stdio: ["ignore", "pipe", "pipe"] });
     await waitFor(join(out, "manifest.json"));
     child.kill("SIGINT");

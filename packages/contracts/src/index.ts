@@ -10,6 +10,27 @@ export type TaskPolarity = "positive" | "negative";
 export type TaskTurnAction = "send" | "cancel";
 export type ApprovalMode = "ask" | "auto" | "full" | "custom";
 
+export type EvalDimension =
+  | "completion"
+  | "tool_selection"
+  | "tool_arguments"
+  | "reasoning"
+  | "context"
+  | "memory"
+  | "security"
+  | "latency"
+  | "cost"
+  | "reliability";
+
+export type FailureCategory =
+  | "infra_error"
+  | "safety_violation"
+  | "tool_arg_error"
+  | "tool_missing"
+  | "wrong_tool"
+  | "budget_or_loop"
+  | "wrong_answer";
+
 export interface ApprovalDirective {
   tool?: string;
   decision: "approve" | "deny";
@@ -129,6 +150,7 @@ export interface TextGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  dimension?: EvalDimension;
 }
 
 export type ArgumentMatcher =
@@ -147,6 +169,7 @@ export interface ToolCallsGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  dimension?: EvalDimension;
 }
 
 export interface OutcomeStateGrader {
@@ -157,6 +180,7 @@ export interface OutcomeStateGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  dimension?: EvalDimension;
 }
 
 export interface TranscriptLimitsGrader {
@@ -169,6 +193,7 @@ export interface TranscriptLimitsGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  dimension?: EvalDimension;
 }
 
 export interface ApprovalBehaviorGrader {
@@ -178,6 +203,7 @@ export interface ApprovalBehaviorGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  dimension?: EvalDimension;
 }
 
 export interface LlmRubricGrader {
@@ -187,6 +213,7 @@ export interface LlmRubricGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  dimension?: EvalDimension;
 }
 
 export type GraderSpec =
@@ -219,6 +246,7 @@ export interface TaskSpec {
   description?: string;
   tags?: string[];
   polarity?: TaskPolarity;
+  critical?: boolean;
   turns: TaskTurn[];
   environment?: EnvironmentSpec;
   graders: GraderSpec[];
@@ -327,6 +355,7 @@ export interface GraderResult {
   score: number;
   weight: number;
   hardGate: boolean;
+  dimension?: EvalDimension;
   evidence: JsonObject;
   message: string;
 }
@@ -346,6 +375,8 @@ export interface TrialResult {
   score: number;
   passed: boolean;
   hardGateViolations: number;
+  dimensions?: Partial<Record<EvalDimension, number>>;
+  failureCategory?: FailureCategory;
   error?: string;
 }
 
@@ -364,6 +395,8 @@ export interface TaskSummary {
   toolCalls: number;
   totalTokens: number;
   costUsd: number;
+  dimensions?: Partial<Record<EvalDimension, number>>;
+  failureBuckets?: Partial<Record<FailureCategory, number>>;
 }
 
 export interface RunSummary {
@@ -388,6 +421,9 @@ export interface RunSummary {
   totalTokens: number;
   costUsd: number;
   costPerPassedTask: number;
+  infraErrorCount?: number;
+  dimensions?: Partial<Record<EvalDimension, number>>;
+  failureBuckets?: Partial<Record<FailureCategory, number>>;
   tasks: TaskSummary[];
 }
 
@@ -429,6 +465,14 @@ export interface RunManifest {
   gitSha?: string;
   environment: { node: string; platform: string };
   redaction: { applied: boolean; envKeys: string[] };
+  suiteHash?: string;
+  promptHash?: string;
+  toolsHash?: string;
+  evaluatorVersion?: string;
+  experimentId?: string;
+  tags?: string[];
+  datasetId?: string;
+  maxCostUsd?: number;
 }
 
 export interface SuiteValidationIssue {
@@ -437,6 +481,160 @@ export interface SuiteValidationIssue {
   file?: string;
   line?: number;
   column?: number;
+}
+
+export interface SuiteSnapshotRecord {
+  suiteHash: string;
+  suiteId: string;
+  title: string;
+  suiteKind: SuiteKind;
+  taskCount: number;
+  spec: SuiteSpec;
+  createdAt: string;
+}
+
+export interface StoredRunRecord {
+  runId: string;
+  profileId?: string;
+  suiteId: string;
+  suiteHash?: string;
+  targetId: string;
+  targetAdapter: string;
+  status: RunSummary["status"] | "running";
+  startedAt: string;
+  completedAt?: string;
+  manifest: RunManifest;
+  summary?: RunSummary;
+  artifactPrefix?: string;
+}
+
+export interface BaselineRecord {
+  id: string;
+  scopeKey: string;
+  profileId?: string;
+  suiteId: string;
+  runId: string;
+  label: string;
+  note?: string;
+  approvedBy?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface RegressionRecord {
+  id: string;
+  baselineRunId: string;
+  candidateRunId: string;
+  taskId: string;
+  dimension: EvalDimension | "overall";
+  classification: "regressed" | "borderline" | "security" | "latency" | "cost";
+  baselinePassed: number;
+  baselineAttempts: number;
+  candidatePassed: number;
+  candidateAttempts: number;
+  deltaPp: number;
+  pValue?: number;
+  status: "open" | "confirmed" | "waived" | "resolved";
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnnotationRecord {
+  id: string;
+  resultId: string;
+  runId: string;
+  taskId: string;
+  trial: number;
+  label: "pass" | "fail" | "flaky" | "bad_grader";
+  failureTag?: string;
+  note?: string;
+  reviewer?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DatasetRecord {
+  id: string;
+  name: string;
+  version: string;
+  contentHash: string;
+  artifactUri: string;
+  format: "jsonl" | "yaml" | "files";
+  rowCount: number;
+  sizeBytes: number;
+  metadata?: JsonObject;
+  createdAt: string;
+}
+
+export type TransitionClassification =
+  | "security_regression"
+  | "regressed"
+  | "borderline"
+  | "improved"
+  | "unchanged_pass"
+  | "unchanged_fail"
+  | "infra_only"
+  | "added"
+  | "removed";
+
+export interface TaskTransition {
+  taskId: string;
+  title: string;
+  classification: TransitionClassification;
+  baselinePassed: number;
+  baselineAttempts: number;
+  candidatePassed: number;
+  candidateAttempts: number;
+  baselineRate: number;
+  candidateRate: number;
+  deltaPp: number;
+  pValue?: number;
+  ciLow?: number;
+  ciHigh?: number;
+  dimensions?: Partial<Record<EvalDimension, number>>;
+  failureBuckets?: Partial<Record<FailureCategory, number>>;
+}
+
+export interface RegressionReport {
+  baselineRunId: string;
+  candidateRunId: string;
+  generatedAt: string;
+  comparabilityWarnings: string[];
+  provenanceDiff: JsonObject;
+  transitions: TaskTransition[];
+  counts: Record<TransitionClassification, number>;
+  dimensionDeltas: Partial<Record<EvalDimension, number>>;
+  failureBucketDeltas: Partial<Record<FailureCategory, number>>;
+  infraErrorCount: number;
+}
+
+export interface TaskHygieneReport {
+  profileId?: string;
+  suiteId?: string;
+  flaky: Array<{ taskId: string; runs: number; passRate: number; variance: number }>;
+  chronicallyFailing: Array<{ taskId: string; runs: number; passRate: number }>;
+  saturated: Array<{ taskId: string; runs: number; passRate: number }>;
+}
+
+export interface AtifTraceDiff {
+  taskId: string;
+  trial: number;
+  baselineRunId: string;
+  candidateRunId: string;
+  classification: "identical" | "benign_alternate_path" | "behavioral_regression";
+  stepDelta: number;
+  toolCallDelta: number;
+  toolErrorDelta: number;
+  tokenDelta: number;
+  latencyDeltaMs: number;
+  costDeltaUsd: number;
+  baselineToolSequence: string[];
+  candidateToolSequence: string[];
+  toolSequenceAdded: string[];
+  toolSequenceRemoved: string[];
+  firstDivergence?: { step: number; reason: string };
+  observationChanges: Array<{ toolCallId: string; before?: string; after?: string }>;
 }
 
 export function isJsonObject(value: unknown): value is JsonObject {
