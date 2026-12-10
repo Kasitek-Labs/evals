@@ -466,6 +466,15 @@ async function useConnection(connection) {
   }
 }
 
+function showApiKeyForm() {
+  $("connection-key-field").hidden = false;
+  $("connection-submit").hidden = false;
+  const toggle = $("connection-key-toggle");
+  toggle.hidden = true;
+  toggle.setAttribute("aria-expanded", "true");
+  $("connection-key").focus();
+}
+
 function renderConnectSheet() {
   const list = $("server-list");
   if (!list) return;
@@ -538,7 +547,7 @@ function renderConnectSheet() {
           $("connection-url").value = connection.baseUrl;
           $("connection-panel").hidden = false;
           $("server-connect-toggle")?.setAttribute("aria-expanded", "true");
-          $("connection-key").focus();
+          showApiKeyForm();
           toast(translateServerError(updated?.health?.error) || "The server is still offline.");
         }
       });
@@ -2955,6 +2964,7 @@ function bind() {
     $("server-connect-toggle").setAttribute("aria-expanded", String(!panel.hidden));
     if (!panel.hidden) $("connection-url").focus();
   });
+  $("connection-key-toggle").addEventListener("click", () => showApiKeyForm());
   $("connections-refresh").addEventListener("click", async () => {
     try {
       await loadBase({ freshHealth: true });

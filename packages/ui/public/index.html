@@ -400,13 +400,12 @@
 
     <section class="panel" id="connection-panel" hidden>
       <form id="connection-form">
-        <div class="form-grid">
-          <label class="field">Server URL<input id="connection-url" placeholder="https://your-server.example.com" autocomplete="off"></label>
-          <label class="field">API key<input id="connection-key" type="password" placeholder="sk_..." autocomplete="off"></label>
-        </div>
+        <label class="field">Server URL<input id="connection-url" placeholder="https://your-server.example.com" autocomplete="off"></label>
+        <label class="field" id="connection-key-field" hidden>API key<input id="connection-key" type="password" placeholder="sk_..." autocomplete="off"></label>
         <div class="actions">
           <button type="button" id="connection-oauth" class="button primary">Sign in with browser</button>
-          <button type="submit" class="button secondary">Connect with API key</button>
+          <button type="button" id="connection-key-toggle" class="button secondary" aria-expanded="false" aria-controls="connection-key-field">Connect with API key</button>
+          <button type="submit" id="connection-submit" class="button secondary" hidden>Connect</button>
           <span id="connection-status" class="field-hint"></span>
         </div>
       </form>

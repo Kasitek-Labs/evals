@@ -517,3 +517,4 @@ td.bad { color: var(--bad); }
 .menu-item { border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; text-align: left; padding: 7px 9px; border-radius: 6px; cursor: pointer; }
 .menu-item:hover { background: var(--hover); }
 #server-empty { padding: 6px 0 0; }
+#connection-key-field[hidden], #connection-submit[hidden], #connection-key-toggle[hidden] { display: none; }
