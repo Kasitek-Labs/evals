@@ -236,6 +236,13 @@ export class AgentServerClient {
     return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
   }
 
+  async tools(): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request("/v1/tools");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.tools) ? value.tools : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
   async createTool(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/tools", {
       method: "POST",

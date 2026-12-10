@@ -1,0 +1,252 @@
+import { createHash } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { StoredAgentProfile } from "@kasitek/evals-contracts";
+import { LocalArtifactStore } from "../src/artifacts/local.js";
+import type { AgentServerClient } from "../src/agent-server.js";
+import { deployStoredProfile, preflightProfileDeploy } from "../src/profile-deploy.js";
+import { SqliteEvalStore } from "../src/store/sqlite.js";
+
+const DOC = "# Refund policy\n\n30 days.\n";
+
+class FakeClient {
+  agentsList: Array<Record<string, unknown>> = [];
+  toolRows: Array<Record<string, unknown>> = [{ id: "tool-1", name: "search_knowledge" }];
+  bases: Array<Record<string, unknown>> = [];
+  configs: Array<Record<string, unknown>> = [];
+  uploads: Array<{ kbId: string; filename: string; text: string }> = [];
+  createdAgents = 0;
+  createdVersions = 0;
+
+  async health() { return { ok: true, status: "ok" }; }
+  async identity() { return { tenantId: "tenant-1", principalId: "eval", role: "admin" as const, grants: [] }; }
+  async knowledgeBases() { return this.bases; }
+  async createKnowledgeBase(name: string) {
+    const kb = { id: `kb-${name}`, name };
+    this.bases.push(kb);
+    return kb;
+  }
+  async createKnowledgeUploadSession(_kbId: string, input: { filename: string }) {
+    return { id: `up-${input.filename}` };
+  }
+  async uploadKnowledgeBytes(kbId: string, _sessionId: string, bytes: Uint8Array) {
+    this.uploads.push({ kbId, filename: "refund-policy.md", text: Buffer.from(bytes).toString("utf8") });
+  }
+  async completeKnowledgeUpload() { return {}; }
+  async knowledgeDocuments() { return []; }
+  async knowledgeJobs() { return []; }
+  async tools() { return this.toolRows; }
+  async agents() { return this.agentsList; }
+  async agent(id: string) {
+    const agent = this.agentsList.find((item) => item.id === id);
+    return {
+      versions: [{
+        id: "ver-1",
+        version: 1,
+        config: { metadata: { evalProfileHash: "hash-1" } },
+      }],
+      ...(agent ?? {}),
+    };
+  }
+  async createAgent(name: string, config: Record<string, unknown>) {
+    this.createdAgents += 1;
+    this.configs.push(config);
+    this.agentsList.push({ id: "agent-1", name, latestVersion: 1, latestVersionId: "ver-1", deploymentId: "dep-1" });
+    return { id: "agent-1", versionId: "ver-1", version: 1 };
+  }
+  async createVersion(agentId: string, config: Record<string, unknown>) {
+    this.createdVersions += 1;
+    this.configs.push(config);
+    return { id: "ver-2", version: 2 };
+  }
+  async deploy() { return { id: "dep-new" }; }
+}
+
+function storedProfile(overrides: Partial<StoredAgentProfile> = {}): StoredAgentProfile {
+  const sha = createHash("sha256").update(DOC).digest("hex");
+  return {
+    id: "faq-agent",
+    revision: 1,
+    contentHash: "hash-1",
+    title: "FAQ Agent",
+    agent: {
+      name: "Eval · FAQ Agent",
+      instructions: "Answer from the policy library.",
+      model: { model: "openrouter/free" },
+      tools: [{ name: "search", arguments: {} }],
+      knowledgeBases: [{
+        name: "Eval FAQ policies",
+        documents: [{
+          name: "refund-policy.md",
+          sha256: sha,
+          sizeBytes: Buffer.byteLength(DOC),
+          mimeType: "text/markdown",
+          artifactKey: `documents/${sha}/refund-policy.md`,
+        }],
+      }],
+    },
+    credentials: [{ name: "search_api_key", label: "Search API key", required: true, target: "agent.tools[search].credentials.apiKey" }],
+    requires: { features: ["knowledge_bases", "tools"], toolRefs: ["search_knowledge"] },
+    source: "import",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+async function setup(profile = storedProfile()) {
+  const dir = await mkdtemp(join(tmpdir(), "evals-deploy-"));
+  const store = new SqliteEvalStore({ path: join(dir, "evals.db") });
+  await store.init();
+  const artifacts = new LocalArtifactStore(join(dir, "results"));
+  await artifacts.put(`documents/${createHash("sha256").update(DOC).digest("hex")}/refund-policy.md`, DOC);
+  await store.saveAgentProfile(profile);
+  const connection = {
+    id: "conn-1",
+    label: "Local Docker server",
+    baseUrl: "http://127.0.0.1:35961/",
+    apiKey: "bootstrap-key",
+    authType: "apiKey" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  return { dir, store, artifacts, connection };
+}
+
+describe("stored profile deploy", () => {
+  it("passes preflight when features, tool refs, documents, and slots are satisfied", async () => {
+    const { store, artifacts, connection } = await setup();
+    try {
+      const client = new FakeClient() as unknown as AgentServerClient;
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      const preflight = await preflightProfileDeploy({
+        stored,
+        connection,
+        artifacts,
+        credentials: { search_api_key: "sentinel-secret" },
+        client,
+      });
+      expect(preflight.ok).toBe(true);
+      expect(preflight.checks.map((check) => check.name)).toEqual([
+        "server",
+        "identity",
+        "feature:knowledge_bases",
+        "feature:tools",
+        "toolRefs",
+        "credential:search_api_key",
+        "documents:Eval FAQ policies",
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("fails preflight on a missing slot and tool ref, mutating nothing on the server", async () => {
+    const profile = storedProfile({
+      requires: { features: ["knowledge_bases"], toolRefs: ["missing_tool"] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const fake = new FakeClient();
+      const client = fake as unknown as AgentServerClient;
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      const preflight = await preflightProfileDeploy({ stored, connection, artifacts, credentials: {}, client });
+      expect(preflight.ok).toBe(false);
+      expect(preflight.checks.find((c) => c.name === "toolRefs")?.detail).toContain("missing_tool");
+      expect(preflight.checks.find((c) => c.name === "credential:search_api_key")?.ok).toBe(false);
+
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      await expect(deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        credentials: {},
+        connectionsPath,
+        client,
+      })).rejects.toThrow(/preflight failed/);
+      expect(fake.createdAgents).toBe(0);
+      expect(fake.configs).toHaveLength(0);
+      const failed = await store.listProfileDeployments({ status: "failed" });
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.agentId).toBe("");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("deploys with slot substitution and records the deployment without persisting the secret", async () => {
+    const { store, artifacts, connection } = await setup();
+    try {
+      const fake = new FakeClient();
+      const client = fake as unknown as AgentServerClient;
+      // Point the default connection lookup at a temp connections file.
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      const deployed = await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        credentials: { search_api_key: "sentinel-secret" },
+        connectionsPath,
+        client,
+      });
+      expect(deployed.deployment.status).toBe("deployed");
+      expect(deployed.deployment.agentId).toBe("agent-1");
+      expect(deployed.result.createdAgent).toBe(true);
+      expect(fake.uploads[0]?.text).toBe(DOC);
+      const sentConfig = fake.configs[0] as { tools: Array<{ credentials?: { apiKey?: string } }> };
+      expect(sentConfig.tools[0]?.credentials?.apiKey).toBe("sentinel-secret");
+
+      const records = await store.listProfileDeployments({ profileId: "faq-agent" });
+      expect(records).toHaveLength(1);
+      expect(records[0]?.status).toBe("deployed");
+      expect(JSON.stringify(records)).not.toContain("sentinel-secret");
+      expect(JSON.stringify(await store.getAgentProfile("faq-agent"))).not.toContain("sentinel-secret");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("redeploying the same hash reuses the existing agent version", async () => {
+    const { store, artifacts, connection } = await setup();
+    try {
+      const fake = new FakeClient();
+      fake.agentsList = [{
+        id: "agent-9",
+        name: "Eval · FAQ Agent",
+        latestVersion: 1,
+        latestVersionId: "ver-1",
+        deploymentId: "dep-existing",
+      }];
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      const deployed = await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        credentials: { search_api_key: "sentinel-secret" },
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(deployed.result.createdAgent).toBe(false);
+      expect(deployed.result.createdVersion).toBe(false);
+      expect(deployed.result.agentId).toBe("agent-9");
+      expect(fake.createdAgents).toBe(0);
+      expect(fake.createdVersions).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+});

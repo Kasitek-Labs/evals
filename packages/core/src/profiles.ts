@@ -156,6 +156,25 @@ async function waitForKnowledge(client: AgentServerClient, kbId: string, timeout
   if (lastPending) throw new Error(`knowledge base ${kbId} did not finish indexing within ${Math.round(timeoutMs / 1000)}s`);
 }
 
+export async function uploadKnowledgeDocuments(
+  client: AgentServerClient,
+  kbId: string,
+  documents: Array<{ filename: string; bytes: Uint8Array }>,
+): Promise<void> {
+  for (const document of documents) {
+    const upload = await client.createKnowledgeUploadSession(kbId, {
+      filename: document.filename,
+      mimeType: mimeType(document.filename),
+      sizeBytes: document.bytes.byteLength,
+    });
+    const sessionId = text(upload.id) || text(upload.uploadSession && typeof upload.uploadSession === "object" ? (upload.uploadSession as Record<string, unknown>).id : undefined);
+    if (!sessionId) throw new Error(`agent server did not return an upload session for ${document.filename}`);
+    await client.uploadKnowledgeBytes(kbId, sessionId, document.bytes);
+    await client.completeKnowledgeUpload(kbId, sessionId);
+  }
+  await waitForKnowledge(client, kbId);
+}
+
 async function ensureKnowledgeBase(
   client: AgentServerClient,
   profilePath: string,
@@ -168,19 +187,11 @@ async function ensureKnowledgeBase(
   if (spec.documents?.length) {
     const documents = await expandDocuments(profilePath, spec.documents);
     if (documents.length === 0) throw new Error(`no documents matched for knowledge base ${spec.name}`);
-    for (const path of documents) {
-      const bytes = await readFile(path);
-      const upload = await client.createKnowledgeUploadSession(id, {
-        filename: basename(path),
-        mimeType: mimeType(path),
-        sizeBytes: bytes.byteLength,
-      });
-      const sessionId = text(upload.id);
-      if (!sessionId) throw new Error(`agent server did not return an upload session for ${basename(path)}`);
-      await client.uploadKnowledgeBytes(id, sessionId, bytes);
-      await client.completeKnowledgeUpload(id, sessionId);
-    }
-    await waitForKnowledge(client, id);
+    await uploadKnowledgeDocuments(
+      client,
+      id,
+      await Promise.all(documents.map(async (path) => ({ filename: basename(path), bytes: new Uint8Array(await readFile(path)) }))),
+    );
   }
   return { id, name: spec.name };
 }
@@ -198,23 +209,14 @@ function latestConfig(detail: Record<string, unknown>): { versionId?: string; ve
   };
 }
 
-export async function applyAgentProfile(options: {
+export async function deployAgentProfile(options: {
+  client: AgentServerClient;
   connectionId: string;
-  profilePath: string;
-  connectionsPath?: string;
-  timeoutMs?: number;
+  profile: AgentProfile;
+  hash: string;
+  knowledgeBaseIds: string[];
 }): Promise<ProfileApplicationResult> {
-  const connection = await getConnection(options.connectionId, options.connectionsPath);
-  if (!connection) throw new Error("connection not found");
-  const raw = JSON.parse(await readFile(options.profilePath, "utf8"));
-  const profile = validateAgentProfile(raw);
-  const hash = profileHash(profile);
-  const client = new AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
-  const knowledgeBaseIds: string[] = [];
-  for (const spec of profile.agent.knowledgeBases ?? []) {
-    const kb = await ensureKnowledgeBase(client, options.profilePath, spec);
-    knowledgeBaseIds.push(kb.id);
-  }
+  const { client, profile, hash, knowledgeBaseIds } = options;
   const config: Record<string, unknown> = {
     instructions: profile.agent.instructions,
     model: profile.agent.model,
@@ -240,7 +242,7 @@ export async function applyAgentProfile(options: {
     if (!versionId) throw new Error("agent server did not return a version id");
     const deployed = await client.deploy(agentId, versionId);
     return {
-      connectionId: connection.id,
+      connectionId: options.connectionId,
       profileId: profile.id,
       profileHash: hash,
       agentId,
@@ -258,7 +260,7 @@ export async function applyAgentProfile(options: {
   if (latestHash === hash) {
     const deploymentId = existing.deploymentId ?? text((await client.deploy(existing.id, latest.versionId)).id);
     return {
-      connectionId: connection.id,
+      connectionId: options.connectionId,
       profileId: profile.id,
       profileHash: hash,
       agentId: existing.id,
@@ -275,7 +277,7 @@ export async function applyAgentProfile(options: {
   if (!versionId) throw new Error("agent server did not return a version id");
   const deployed = await client.deploy(existing.id, versionId);
   return {
-    connectionId: connection.id,
+    connectionId: options.connectionId,
     profileId: profile.id,
     profileHash: hash,
     agentId: existing.id,
@@ -286,4 +288,24 @@ export async function applyAgentProfile(options: {
     createdAgent: false,
     createdVersion: true,
   };
+}
+
+export async function applyAgentProfile(options: {
+  connectionId: string;
+  profilePath: string;
+  connectionsPath?: string;
+  timeoutMs?: number;
+}): Promise<ProfileApplicationResult> {
+  const connection = await getConnection(options.connectionId, options.connectionsPath);
+  if (!connection) throw new Error("connection not found");
+  const raw = JSON.parse(await readFile(options.profilePath, "utf8"));
+  const profile = validateAgentProfile(raw);
+  const hash = profileHash(profile);
+  const client = new AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+  const knowledgeBaseIds: string[] = [];
+  for (const spec of profile.agent.knowledgeBases ?? []) {
+    const kb = await ensureKnowledgeBase(client, options.profilePath, spec);
+    knowledgeBaseIds.push(kb.id);
+  }
+  return deployAgentProfile({ client, connectionId: connection.id, profile, hash, knowledgeBaseIds });
 }
