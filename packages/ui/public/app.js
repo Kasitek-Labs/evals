@@ -2906,7 +2906,7 @@ function renderBuilderMcpConnections() {
     host.appendChild(el("p", "field-hint", "None yet — add in Settings."));
   }
   for (const conn of connections) {
-    const label = el("label", "builder-tool-config-row");
+    const label = el("label", "builder-check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = draft.agent.mcpConnectionConfigIds.includes(conn.id);
@@ -2919,12 +2919,12 @@ function renderBuilderMcpConnections() {
       state.builderDirty = true;
       renderBuilderPreview();
     });
-    label.append(box, el("span", "", `${conn.name} — ${conn.serverUrl}${conn.hasToken ? " · token saved" : ""}`));
+    label.append(box, el("span", "builder-check-main", conn.name), el("span", "builder-check-sub", `${conn.serverUrl}${conn.hasToken ? " · token saved" : " · no key"}`));
     host.appendChild(label);
   }
   for (const id of draft.agent.mcpConnectionConfigIds) {
     if (connections.some((conn) => conn.id === id)) continue;
-    const label = el("label", "builder-tool-config-row");
+    const label = el("label", "builder-check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = true;
@@ -2950,10 +2950,11 @@ function renderBuilderMcpCatalogue() {
     const id = String(entry.id || "");
     if (!id) continue;
     const status = statusByCatalogue.get(id);
-    const label = el("label", "builder-tool-config-row");
+    const label = el("label", "builder-check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = draft.agent.mcpCatalogueIds.includes(id);
+    box.disabled = status !== "connected" && !box.checked;
     box.addEventListener("change", () => {
       if (box.checked) {
         if (!draft.agent.mcpCatalogueIds.includes(id)) draft.agent.mcpCatalogueIds.push(id);
@@ -2963,13 +2964,13 @@ function renderBuilderMcpCatalogue() {
       state.builderDirty = true;
       renderBuilderPreview();
     });
-    const statusText = status ? ` · current server: ${status}` : " · not connected on current server";
-    label.append(box, el("span", "", `${entry.name || id} (${entry.auth || "oauth"})${statusText}`));
+    const statusText = status || "not connected";
+    label.append(box, el("span", "builder-check-main", `${entry.name || id} (OAuth)`), el("span", "builder-check-sub", statusText));
     host.appendChild(label);
   }
   for (const id of draft.agent.mcpCatalogueIds) {
     if (entries.some((entry) => String(entry.id || "") === id)) continue;
-    const label = el("label", "builder-tool-config-row");
+    const label = el("label", "builder-check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = true;
@@ -3029,7 +3030,7 @@ function renderBuilderToolConfigs() {
     host.appendChild(el("p", "field-hint", "None yet — add in Settings."));
   }
   for (const tool of tools) {
-    const label = el("label", "builder-tool-config-row");
+    const label = el("label", "builder-check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = draft.agent.toolConfigIds.includes(tool.id);
@@ -3043,12 +3044,12 @@ function renderBuilderToolConfigs() {
       renderBuilderPreview();
     });
     const credText = tool.hasCredentials ? ` \u00b7 credentials: ${tool.credentialNames.join(", ")}` : "";
-    label.append(box, el("span", "", `${tool.name} (${tool.kind})${tool.description ? ` \u2014 ${tool.description}` : ""}${credText}`));
+    label.append(box, el("span", "builder-check-main", `${tool.name} (${tool.kind})`), el("span", "builder-check-sub", `${tool.description || ""}${credText}`));
     host.appendChild(label);
   }
   for (const id of draft.agent.toolConfigIds) {
     if (tools.some((tool) => tool.id === id)) continue;
-    const label = el("label", "builder-tool-config-row");
+    const label = el("label", "builder-check-row");
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = true;

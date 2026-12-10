@@ -129,7 +129,7 @@
           <div class="panel-head"><h2>Tools &amp; credentials</h2></div>
           <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="system_health" autocomplete="off"></label>
           <div class="field"><span>Web access</span>
-            <label><input type="checkbox" id="builder-web-access"> Allow live web search and page reading</label>
+            <label class="check-row"><input type="checkbox" id="builder-web-access"> <span>Allow live web search and page reading</span></label>
             <label class="field">Web search provider<select id="builder-web-provider">
               <option value="">Server default</option>
               <option value="tavily">Tavily</option>
@@ -138,10 +138,10 @@
             </select></label>
             <p class="field-hint" id="builder-web-hint"></p>
           </div>
-          <div class="field"><span>MCP servers</span><div id="builder-mcp-connections"></div></div>
-          <div class="field"><span>MCP catalogue (OAuth)</span><div id="builder-mcp-catalogue"></div></div>
           <div class="field"><span>Catalog tools</span><div id="builder-tool-configs"></div></div>
           <p class="field-hint">From Settings. Secrets stay there.</p>
+          <div class="field"><span>MCP servers</span><div id="builder-mcp-connections"></div></div>
+          <div class="field"><span>MCP catalogue (OAuth)</span><div id="builder-mcp-catalogue"></div></div>
           <div id="builder-legacy-tools" hidden>
             <label class="field">Custom tools (JSON array)<textarea id="builder-tools-json" rows="4" spellcheck="false"></textarea></label>
             <div id="builder-slots"></div>
