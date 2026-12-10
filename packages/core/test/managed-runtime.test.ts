@@ -41,6 +41,8 @@ describe("managed agent-server runtime", () => {
     expect(record.status).toBe("failed");
     const override = await readFile(record.overrideFile, "utf8");
     expect(override).toContain("SERVER_PRINCIPAL_ROLE: admin");
+    expect(override).toContain("1.1.1.1");
+    expect(override).toContain("8.8.8.8");
     expect(calls.some((call) => call.includes("-p") && call.includes("up"))).toBe(true);
     expect(calls.some((call) => call.includes("api") && call.includes("knowledge-worker"))).toBe(true);
   });
