@@ -3310,7 +3310,7 @@ function renderBuilderPreview() {
   host.appendChild(identity);
 
   const tools = previewSection("Tools & credentials", "tools");
-  previewRow(tools, "Built-in tools", $("builder-builtins")?.value || "—");
+  previewRow(tools, "Built-in tools", $("builder-builtin-health")?.checked ? "system_health" : "—");
   const catalogIds = draft.agent?.toolConfigIds || [];
   const catalogNames = catalogIds.map((id) => (state.vaultTools || []).find((tool) => tool.id === id)?.name || id);
   previewRow(tools, "Catalog tools", catalogNames.length ? catalogNames.join(", ") : "None selected");
@@ -3487,7 +3487,8 @@ function renderBuilder() {
   populateBuilderProviders();
   $("builder-instructions").value = draft.agent?.instructions || "";
   $("builder-description").value = draft.description || "";
-  $("builder-builtins").value = (draft.agent?.builtinTools || []).join(", ");
+  const healthBox = $("builder-builtin-health");
+  if (healthBox) healthBox.checked = (draft.agent?.builtinTools || []).includes("system_health");
   $("builder-tools-json").value = draft.agent?.tools?.length ? JSON.stringify(draft.agent.tools, null, 2) : "";
   $("builder-limits").value = draft.agent?.limits ? JSON.stringify(draft.agent.limits, null, 2) : "";
   $("builder-session").value = draft.agent?.sessionPolicy ? JSON.stringify(draft.agent.sessionPolicy, null, 2) : "";
@@ -3546,7 +3547,7 @@ function collectBuilderDraft() {
   if ((toolConfigIds.length > 0 || mcpConnectionConfigIds.length > 0 || mcpCatalogueIds.length > 0) && !features.includes("tools")) features.push("tools");
   const webOn = $("builder-web-access")?.checked === true;
   const webSearchProvider = webOn ? ($("builder-web-provider")?.value || undefined) : undefined;
-  const builtinTools = $("builder-builtins").value.split(",").map((value) => value.trim()).filter((value) => value && value !== "web_search" && value !== "web_fetch");
+  const builtinTools = $("builder-builtin-health")?.checked ? ["system_health"] : [];
   if (webOn) builtinTools.push("web_search", "web_fetch");
   const toolRefs = $("builder-toolrefs").value.split(",").map((value) => value.trim()).filter(Boolean);
   return {
