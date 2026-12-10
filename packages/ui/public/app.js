@@ -4403,6 +4403,7 @@ function deriveMcpName(serverUrl) {
 }
 
 function openMcpForm() {
+  $("settings-mcp-name").value = "";
   $("settings-mcp-url").value = "";
   $("settings-mcp-token").value = "";
   $("settings-mcp-risk").checked = false;
@@ -4413,7 +4414,7 @@ function openMcpForm() {
 async function saveMcpForm() {
   const serverUrl = $("settings-mcp-url").value.trim();
   const token = $("settings-mcp-token").value;
-  const baseName = deriveMcpName(serverUrl);
+  const baseName = $("settings-mcp-name").value.trim() || deriveMcpName(serverUrl);
   try {
     let saved = null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
