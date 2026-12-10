@@ -19,7 +19,7 @@ export interface AgentProfile {
   agent: {
     name: string;
     instructions: string;
-    model: { model: string };
+    model: { model: string; provider?: string };
     builtinTools?: string[];
     tools?: Record<string, unknown>[];
     knowledgeBases?: AgentProfileKnowledge[];

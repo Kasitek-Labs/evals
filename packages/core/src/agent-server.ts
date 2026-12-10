@@ -243,6 +243,32 @@ export class AgentServerClient {
     return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
   }
 
+  async models(): Promise<{ provider: string | null; current: string | null; models: Array<{ id: string; name?: string; free?: boolean; contextLength?: number }> }> {
+    const { payload } = await this.request("/v1/models");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.models) ? value.models : [];
+    return {
+      provider: typeof value.provider === "string" ? value.provider : null,
+      current: typeof value.current === "string" ? value.current : null,
+      models: rows
+        .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object" && typeof (row as Record<string, unknown>).id === "string")
+        .map((row) => ({
+          id: String(row.id),
+          ...(typeof row.name === "string" ? { name: row.name } : {}),
+          ...(row.free === true ? { free: true } : {}),
+          ...(typeof row.contextLength === "number" ? { contextLength: row.contextLength } : {}),
+        })),
+    };
+  }
+
+  async providerConfig(): Promise<{ provider: Record<string, unknown> | null; presets: Array<Record<string, unknown>> }> {
+    const { payload } = await this.request("/v1/providers");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const presets = Array.isArray(value.presets) ? value.presets.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object") : [];
+    const provider = value.provider && typeof value.provider === "object" ? value.provider as Record<string, unknown> : null;
+    return { provider, presets };
+  }
+
   async createTool(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/tools", {
       method: "POST",

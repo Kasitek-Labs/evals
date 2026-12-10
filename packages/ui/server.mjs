@@ -833,6 +833,18 @@ export function createUiServer(options = {}) {
         });
         return send(response, 200, result);
       }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/models") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/models".length));
+        const core = await coreModule();
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        const client = new core.AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+        try {
+          return send(response, 200, await client.models());
+        } catch (error) {
+          return send(response, 502, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/provider")) {
         const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/provider".length));
         const core = await coreModule();

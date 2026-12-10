@@ -28,6 +28,12 @@ const state = {
   builder: null,
   builderSavedId: "",
   builderDirty: false,
+  builderChoice: "",
+  builderStep: "basics",
+  providerPresets: [],
+  serverProvider: null,
+  serverModels: [],
+  serverModelsProvider: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1905,8 +1911,42 @@ function renderTraceDiff(payload, transition) {
   host.appendChild(changes);
 }
 
+function confirmAction({ title = "Are you sure?", message = "", confirmLabel = "OK", cancelLabel = "Cancel", kicker = "Confirm" } = {}) {
+  return new Promise((resolve) => {
+    const dialog = $("confirm-dialog");
+    $("confirm-kicker").textContent = kicker;
+    $("confirm-title").textContent = title;
+    $("confirm-message").textContent = message;
+    const cancel = $("confirm-cancel");
+    const ok = $("confirm-ok");
+    cancel.textContent = cancelLabel;
+    ok.textContent = confirmLabel;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dialog.oncancel = null;
+      closeDialog("confirm-dialog");
+      resolve(value);
+    };
+    cancel.onclick = () => finish(false);
+    $("confirm-x").onclick = () => finish(false);
+    ok.onclick = () => finish(true);
+    dialog.oncancel = (event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    openDialog("confirm-dialog");
+  });
+}
+
 async function deleteBundle(bundle, profileId) {
-  if (!window.confirm(`Delete run bundle ${bundle}?`)) return;
+  const confirmed = await confirmAction({
+    title: "Delete release?",
+    message: `Delete run bundle ${bundle}? This cannot be undone.`,
+    confirmLabel: "Delete",
+  });
+  if (!confirmed) return;
   try {
     await api(`/api/results/${encodeURIComponent(bundle)}`, { method: "DELETE" });
     state.selectedReleases.delete(bundle);
@@ -2833,6 +2873,7 @@ function renderBuilderSlots() {
   if (draft.credentials.length === 0) {
     host.appendChild(el("p", "field-hint", "No credential slots declared. Tools that need secrets declare a slot here; values are only asked for at deploy time."));
   }
+  renderBuilderPreview();
 }
 
 function renderBuilderKnowledge() {
@@ -2935,6 +2976,233 @@ function renderBuilderKnowledge() {
   if (draft.agent.knowledgeBases.length === 0) {
     host.appendChild(el("p", "field-hint", "No knowledge bases yet. Add one to attach documents the agent can ground answers in."));
   }
+  renderBuilderPreview();
+}
+
+function slugifyProfileId(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+
+function setBuilderStep(step, focus = true) {
+  state.builderStep = step;
+  for (const section of document.querySelectorAll(".builder-step")) {
+    section.hidden = section.dataset.step !== step;
+  }
+  for (const button of document.querySelectorAll("[data-builder-step]")) {
+    const active = button.dataset.builderStep === step;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  }
+  if (focus) {
+    const section = document.querySelector(`.builder-step[data-step="${step}"]`);
+    section?.querySelector("input, textarea, select")?.focus();
+  }
+}
+
+function previewSection(title, step) {
+  const section = el("div", "builder-preview-section");
+  const head = el("div", "builder-preview-head");
+  head.appendChild(el("strong", "", title));
+  const edit = el("button", "button secondary builder-preview-edit", "Edit");
+  edit.type = "button";
+  edit.addEventListener("click", () => {
+    setBuilderStep(step);
+    closeDialog("builder-preview-dialog");
+  });
+  head.appendChild(edit);
+  section.appendChild(head);
+  return section;
+}
+
+function previewRow(section, label, value) {
+  const row = el("div", "builder-preview-row");
+  row.appendChild(el("span", "builder-preview-label", label));
+  row.appendChild(el("span", "builder-preview-value", value || "—"));
+  section.appendChild(row);
+  return row;
+}
+
+function previewField(section, label, input) {
+  const row = el("div", "builder-preview-row");
+  row.appendChild(el("span", "builder-preview-label", label));
+  row.appendChild(input);
+  section.appendChild(row);
+  return row;
+}
+
+function renderBuilderPreview() {
+  const host = $("builder-preview-body");
+  const draft = state.builder;
+  if (!host || !draft) return;
+  host.replaceChildren();
+  $("builder-preview-revision").textContent = state.builderSavedId ? `revision ${draft.revision ?? "—"}` : "unsaved";
+
+  // Identity — Agent/Model/Instructions are editable right in the preview.
+  const identity = previewSection("Identity", "basics");
+  const derivedId = () => state.builderSavedId || slugifyProfileId($("builder-agent-name")?.value || "") || draft.id || "—";
+  const agentInput = document.createElement("input");
+  agentInput.value = $("builder-agent-name")?.value || "";
+  agentInput.placeholder = "Agent name";
+  agentInput.addEventListener("input", () => {
+    $("builder-agent-name").value = agentInput.value;
+    state.builderDirty = true;
+    idValue.textContent = derivedId();
+  });
+  const modelInput = document.createElement("select");
+  fillModelSelect(modelInput, currentBuilderModelId());
+  modelInput.addEventListener("change", () => {
+    setBuilderModelValue(modelInput.value);
+    state.builderDirty = true;
+  });
+  const instructionsInput = document.createElement("textarea");
+  instructionsInput.rows = 4;
+  instructionsInput.value = $("builder-instructions")?.value || "";
+  instructionsInput.addEventListener("input", () => {
+    $("builder-instructions").value = instructionsInput.value;
+    state.builderDirty = true;
+  });
+  const idRow = previewRow(identity, "Profile ID", derivedId());
+  const idValue = idRow.querySelector(".builder-preview-value");
+  previewField(identity, "Agent name", agentInput);
+  previewRow(identity, "Provider", $("builder-provider")?.value || "—");
+  previewField(identity, "Model", modelInput);
+  previewField(identity, "Instructions", instructionsInput);
+  previewRow(identity, "Description", $("builder-description")?.value || "—");
+  host.appendChild(identity);
+
+  const tools = previewSection("Tools & credentials", "tools");
+  previewRow(tools, "Built-in tools", $("builder-builtins")?.value || "—");
+  let customCount = "—";
+  try {
+    const parsedTools = JSON.parse($("builder-tools-json")?.value || "[]");
+    customCount = Array.isArray(parsedTools) ? `${parsedTools.length} custom tool(s)` : "Not an array";
+  } catch {
+    customCount = "Invalid JSON";
+  }
+  previewRow(tools, "Custom tools", customCount);
+  const slots = draft.credentials || [];
+  previewRow(tools, "Credential slots", slots.length ? slots.map((slot) => `${slot.label || slot.name}${slot.required ? " (required)" : ""}`).join(", ") : "None declared");
+  host.appendChild(tools);
+
+  const knowledge = previewSection("Knowledge", "knowledge");
+  const bases = draft.agent?.knowledgeBases || [];
+  if (bases.length === 0) previewRow(knowledge, "Knowledge bases", "None yet");
+  for (const kb of bases) {
+    previewRow(knowledge, kb.name || "Unnamed knowledge base", (kb.documents || []).map((doc) => doc.name).join(", ") || "No documents");
+  }
+  host.appendChild(knowledge);
+
+  const options = previewSection("Options", "options");
+  previewRow(options, "Eval suite", $("builder-eval-suite")?.value || "—");
+  const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
+  previewRow(options, "Required features", features.join(", ") || "None");
+  previewRow(options, "Tool refs", $("builder-toolrefs")?.value || "—");
+  previewRow(options, "Limits", $("builder-limits")?.value.trim() ? "Set" : "Not set");
+  previewRow(options, "Session policy", $("builder-session")?.value.trim() ? "Set" : "Not set");
+  host.appendChild(options);
+}
+
+async function refreshBuilderProviders() {
+  const fallback = [
+    { id: "openrouter", name: "OpenRouter" },
+    { id: "openai", name: "OpenAI" },
+    { id: "anthropic", name: "Anthropic" },
+    { id: "custom", name: "Custom OpenAI-compatible" },
+  ];
+  const current = currentConnection();
+  if (!current) {
+    state.providerPresets = fallback;
+    state.serverProvider = null;
+    state.serverModels = [];
+    state.serverModelsProvider = null;
+    return;
+  }
+  try {
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/provider`);
+    state.providerPresets = Array.isArray(payload.presets) && payload.presets.length > 0 ? payload.presets : fallback;
+    state.serverProvider = payload.provider || null;
+    try {
+      const modelsPayload = await api(`/api/connections/${encodeURIComponent(current.id)}/models`);
+      state.serverModels = modelsPayload.models || [];
+      state.serverModelsProvider = modelsPayload.provider || null;
+    } catch {
+      state.serverModels = [];
+      state.serverModelsProvider = null;
+    }
+  } catch {
+    state.providerPresets = fallback;
+    state.serverProvider = null;
+    state.serverModels = [];
+    state.serverModelsProvider = null;
+  }
+}
+
+function populateBuilderProviders() {
+  const select = $("builder-provider");
+  if (!select) return;
+  const wanted = state.builder?.agent?.model?.provider || state.serverProvider?.provider || "";
+  select.replaceChildren(option(select, "", "Choose a provider"));
+  for (const preset of state.providerPresets || []) {
+    option(select, String(preset.id), String(preset.name || preset.id));
+  }
+  select.value = wanted && [...select.options].some((item) => item.value === wanted) ? wanted : "";
+  populateBuilderModels();
+}
+
+function builderModelOptions() {
+  const provider = $("builder-provider")?.value || "";
+  const canBrowse = Boolean(provider && state.serverModelsProvider && provider === state.serverModelsProvider && (state.serverModels || []).length > 0);
+  if (!canBrowse) return [];
+  return state.serverModels.map((model) => ({
+    value: model.id,
+    label: model.name && model.name !== model.id ? `${model.name} (${model.id})${model.free ? " · free" : ""}` : `${model.id}${model.free ? " · free" : ""}`,
+  }));
+}
+
+function fillModelSelect(select, currentId) {
+  const provider = $("builder-provider")?.value || "";
+  const options = builderModelOptions();
+  select.replaceChildren();
+  if (options.length === 0) {
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = provider ? `No models loaded for ${provider}` : "Select a provider first";
+    select.appendChild(placeholder);
+    select.value = "";
+    return;
+  }
+  for (const model of options) option(select, model.value, model.label);
+  select.value = options.some((model) => model.value === currentId) ? currentId : "";
+}
+
+function currentBuilderModelId() {
+  return $("builder-model")?.value || "";
+}
+
+function setBuilderModelValue(modelId) {
+  const select = $("builder-model");
+  if (!select) return;
+  select.value = [...select.options].some((item) => item.value === modelId) ? modelId : "";
+}
+
+function populateBuilderModels() {
+  const select = $("builder-model");
+  if (!select) return;
+  fillModelSelect(select, state.builder?.agent?.model?.model || "");
+  const provider = $("builder-provider")?.value || "";
+  const hint = $("builder-model-hint");
+  if (hint) {
+    hint.textContent = builderModelOptions().length > 0
+      ? `Models available from ${provider} on this server.`
+      : provider
+        ? `No models loaded for ${provider} — configure it on the server (Settings → Model provider) to pick a model.`
+        : "Pick a provider first — models are listed from the provider configured on this server.";
+  }
 }
 
 function renderBuilder() {
@@ -2946,11 +3214,8 @@ function renderBuilder() {
   $("builder-sub").textContent = savedId
     ? `Revision ${draft.revision ?? "—"} · ${String(draft.contentHash || "").slice(0, 12)} · stored in evals`
     : "Create a stored agent profile, then deploy it to a server when ready.";
-  $("builder-id").value = draft.id || "";
-  $("builder-id").disabled = Boolean(savedId);
-  $("builder-title-input").value = draft.title || "";
   $("builder-agent-name").value = draft.agent?.name || "";
-  $("builder-model").value = draft.agent?.model?.model || "";
+  populateBuilderProviders();
   $("builder-instructions").value = draft.agent?.instructions || "";
   $("builder-description").value = draft.description || "";
   $("builder-builtins").value = (draft.agent?.builtinTools || []).join(", ");
@@ -2962,10 +3227,23 @@ function renderBuilder() {
     box.checked = (draft.requires?.features || []).includes(box.value);
   }
   $("builder-toolrefs").value = (draft.requires?.toolRefs || []).join(", ");
+  const choosing = !savedId && state.builderChoice !== "manual";
+  $("builder-chooser").hidden = !choosing;
+  $("builder-preview-btn").hidden = choosing;
+  $("builder-form").hidden = choosing;
+  $("builder-import-label").hidden = choosing;
+  $("builder-validate").hidden = choosing;
+  $("builder-save").hidden = choosing;
+  $("builder-export").hidden = !savedId;
   $("builder-export").disabled = !savedId;
+  $("builder-deploy").hidden = !savedId;
   $("builder-deploy").disabled = !savedId;
   renderBuilderSlots();
   renderBuilderKnowledge();
+  $("builder-layout").hidden = choosing;
+  $("builder-steps").hidden = choosing;
+  setBuilderStep(state.builderStep || "basics", false);
+  renderBuilderPreview();
 }
 
 function collectBuilderDraft() {
@@ -2991,13 +3269,16 @@ function collectBuilderDraft() {
   const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
   const toolRefs = $("builder-toolrefs").value.split(",").map((value) => value.trim()).filter(Boolean);
   return {
-    id: $("builder-id").value.trim(),
-    title: $("builder-title-input").value.trim(),
+    id: state.builderSavedId || slugifyProfileId($("builder-agent-name").value),
+    title: draft.title?.trim() ? draft.title.trim() : $("builder-agent-name").value.trim(),
     description: $("builder-description").value.trim() || undefined,
     agent: {
       name: $("builder-agent-name").value.trim(),
       instructions: $("builder-instructions").value,
-      model: { model: $("builder-model").value.trim() },
+      model: {
+        model: currentBuilderModelId(),
+        ...($("builder-provider")?.value ? { provider: $("builder-provider").value } : {}),
+      },
       builtinTools: $("builder-builtins").value.split(",").map((value) => value.trim()).filter(Boolean),
       ...(tools !== undefined ? { tools } : {}),
       knowledgeBases: draft.agent.knowledgeBases || [],
@@ -3012,6 +3293,9 @@ function collectBuilderDraft() {
 
 async function openProfileBuilder(id) {
   state.builderDirty = false;
+  state.builderChoice = "";
+  state.builderStep = "basics";
+  state.builderIdTouched = false;
   if (id) {
     try {
       const payload = await api(`/api/agent-profiles/${encodeURIComponent(id)}`);
@@ -3026,6 +3310,7 @@ async function openProfileBuilder(id) {
     state.builder = emptyBuilderDraft();
     state.builderSavedId = "";
   }
+  await refreshBuilderProviders().catch(() => undefined);
   renderBuilder();
   void refreshDeployStateLine();
 }
@@ -3242,7 +3527,13 @@ async function route() {
   const { segments, query } = parseRoute();
   const root = segments[0] || "agents";
   if (state.builderDirty && root !== "profiles") {
-    if (!window.confirm("Discard unsaved profile changes?")) {
+    const discard = await confirmAction({
+      title: "Discard changes?",
+      message: "You have unsaved profile changes. Discard them and leave this page?",
+      confirmLabel: "Discard",
+      kicker: "Unsaved changes",
+    });
+    if (!discard) {
       location.hash = state.builderSavedId
         ? `#/profiles/${encodeURIComponent(state.builderSavedId)}/edit`
         : "#/profiles/new";
@@ -3312,7 +3603,13 @@ function bind() {
       toast(translateServerError(error.message));
     }
   });
-  $("builder-form")?.addEventListener("input", () => { state.builderDirty = true; });
+  for (const button of document.querySelectorAll("[data-builder-step]")) {
+    button.addEventListener("click", () => setBuilderStep(button.dataset.builderStep));
+  }
+  $("builder-form")?.addEventListener("input", () => {
+    state.builderDirty = true;
+    renderBuilderPreview();
+  });
   $("builder-add-slot")?.addEventListener("click", () => {
     if (!state.builder) return;
     state.builder.credentials = state.builder.credentials || [];
@@ -3326,6 +3623,14 @@ function bind() {
     state.builder.agent.knowledgeBases.push({ name: "", documents: [] });
     state.builderDirty = true;
     renderBuilderKnowledge();
+  });
+  $("builder-choice-manual")?.addEventListener("click", () => {
+    state.builderChoice = "manual";
+    renderBuilder();
+  });
+  $("builder-choice-import")?.addEventListener("click", () => {
+    state.builderChoice = "import";
+    $("builder-import-file").click();
   });
   $("builder-deploy")?.addEventListener("click", () => void openDeployDialog(state.builderSavedId));
   $("deploy-server")?.addEventListener("change", () => {
@@ -3342,6 +3647,15 @@ function bind() {
     toggle.setAttribute("aria-expanded", String(!logs.hidden));
     if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
   });
+  $("builder-preview-btn")?.addEventListener("click", () => {
+    renderBuilderPreview();
+    openDialog("builder-preview-dialog");
+  });
+  $("builder-provider")?.addEventListener("change", () => {
+    populateBuilderModels();
+    renderBuilderPreview();
+  });
+  $("builder-model")?.addEventListener("change", () => renderBuilderPreview());
   $("builder-validate")?.addEventListener("click", async () => {
     try {
       const draft = collectBuilderDraft();

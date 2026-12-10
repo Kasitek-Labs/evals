@@ -20,7 +20,12 @@ class FakeClient {
   createdAgents = 0;
   createdVersions = 0;
 
+  providerConfigResult: { provider: Record<string, unknown> | null; presets: Array<Record<string, unknown>> } = {
+    provider: { provider: "openrouter", hasApiKey: true, model: "openrouter/free" },
+    presets: [{ id: "openrouter", name: "OpenRouter" }],
+  };
   async health() { return { ok: true, status: "ok" }; }
+  async providerConfig() { return this.providerConfigResult; }
   async identity() { return { tenantId: "tenant-1", principalId: "eval", role: "admin" as const, grants: [] }; }
   async knowledgeBases() { return this.bases; }
   async createKnowledgeBase(name: string) {
@@ -74,7 +79,7 @@ function storedProfile(overrides: Partial<StoredAgentProfile> = {}): StoredAgent
     agent: {
       name: "Eval · FAQ Agent",
       instructions: "Answer from the policy library.",
-      model: { model: "openrouter/free" },
+      model: { model: "openrouter/free", provider: "openrouter" },
       tools: [{ name: "search", arguments: {} }],
       knowledgeBases: [{
         name: "Eval FAQ policies",
@@ -132,6 +137,7 @@ describe("stored profile deploy", () => {
       expect(preflight.checks.map((check) => check.name)).toEqual([
         "server",
         "identity",
+        "provider",
         "feature:knowledge_bases",
         "feature:tools",
         "toolRefs",
@@ -283,6 +289,36 @@ describe("stored profile deploy", () => {
       expect((await store.listProfileDeployments({ connectionId: "conn-2" })).map((r) => r.agentId)).toEqual(["agent-1"]);
       expect(await store.listProfileDeployments({ profileId: "faq-agent", limit: 1 })).toHaveLength(1);
       expect(JSON.stringify(all)).not.toContain("sentinel-secret");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("fails preflight when no provider is configured or the provider mismatches", async () => {
+    const { store, artifacts, connection } = await setup();
+    try {
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      const unconfigured = new FakeClient();
+      unconfigured.providerConfigResult = { provider: null, presets: [] };
+      const missing = await preflightProfileDeploy({
+        stored,
+        connection,
+        artifacts,
+        credentials: { search_api_key: "x" },
+        client: unconfigured as unknown as AgentServerClient,
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.checks.find((c) => c.name === "provider")?.detail).toContain("no model provider configured");
+
+      const mismatched = await preflightProfileDeploy({
+        stored: { ...stored, agent: { ...stored.agent, model: { ...stored.agent.model, provider: "anthropic" } } },
+        connection,
+        artifacts,
+        credentials: { search_api_key: "x" },
+        client: new FakeClient() as unknown as AgentServerClient,
+      });
+      expect(mismatched.ok).toBe(false);
+      expect(mismatched.checks.find((c) => c.name === "provider")?.detail).toContain("provider mismatch");
     } finally {
       store.close();
     }

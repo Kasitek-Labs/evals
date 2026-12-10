@@ -600,7 +600,7 @@ export type AgentProfileSource = "manual" | "import" | "file" | "export";
 export interface StoredAgentConfig {
   name: string;
   instructions: string;
-  model: { model: string };
+  model: { model: string; provider?: string };
   builtinTools?: string[];
   tools?: JsonObject[];
   knowledgeBases?: StoredKnowledgeBase[];

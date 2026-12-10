@@ -132,6 +132,28 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     push("identity", false, errorMessage(error));
   }
 
+  try {
+    const { provider: configured, presets } = await client.providerConfig();
+    const wanted = stored.agent.model.provider;
+    if (!configured) {
+      push("provider", false, "no model provider configured on this server — configure one in Settings → Model provider");
+    } else if (wanted && String(configured.provider) !== wanted) {
+      push("provider", false, `provider mismatch: profile wants ${wanted}, server is configured for ${String(configured.provider)}`);
+    } else {
+      const preset = presets.find((item) => String(item.id) === String(configured.provider));
+      const keyOk = configured.hasApiKey !== false || preset?.apiKeyOptional === true;
+      push(
+        "provider",
+        keyOk,
+        keyOk
+          ? `provider ${String(configured.provider)} configured${configured.model ? ` · default model ${String(configured.model)}` : ""}`
+          : `provider ${String(configured.provider)} has no API key saved — add one in Settings → Model provider`,
+      );
+    }
+  } catch (error) {
+    push("provider", false, errorMessage(error));
+  }
+
   for (const feature of stored.requires?.features ?? []) {
     try {
       if (feature === "knowledge_bases") {

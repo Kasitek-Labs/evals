@@ -823,6 +823,8 @@ describe("Evals UI server", () => {
       if (url.pathname.includes("/upload-sessions")) return send(200, {});
       if (url.pathname.endsWith("/documents")) return send(200, { documents: [] });
       if (url.pathname.endsWith("/jobs")) return send(200, { jobs: [] });
+      if (url.pathname === "/v1/providers") return send(200, { provider: { provider: "openrouter", hasApiKey: true, model: "openrouter/free" }, presets: [{ id: "openrouter", name: "OpenRouter" }] });
+      if (url.pathname === "/v1/models") return send(200, { provider: "openrouter", current: "openrouter/free", models: [{ id: "openrouter/free", name: "OpenRouter Free", free: true }, { id: "acme/test-1" }] });
       if (url.pathname === "/v1/tools") return send(200, { tools: [{ id: "tool-1", name: "search_knowledge" }] });
       if (url.pathname === "/v1/agents" && request.method === "GET") return send(200, { agents: [] });
       if (url.pathname === "/v1/agents" && request.method === "POST") {
@@ -842,6 +844,10 @@ describe("Evals UI server", () => {
       });
       expect(connected.response.status).toBe(201);
       const connectionId = connected.body.connection.id;
+
+      const models = await json(`/api/connections/${connectionId}/models`);
+      expect(models.response.status).toBe(200);
+      expect(models.body.models.map((model) => model.id)).toEqual(["openrouter/free", "acme/test-1"]);
 
       const upload = await fetch(`${baseUrl}/api/agent-profiles/new/documents?filename=note.md`, {
         method: "POST",

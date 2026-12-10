@@ -85,9 +85,10 @@
           <p class="sub" id="builder-sub">Create a stored agent profile, then deploy it to a server when ready.</p>
         </div>
         <div class="actions">
-          <label class="button secondary" for="builder-import-file">Import bundle</label>
+          <label class="button secondary" id="builder-import-label" for="builder-import-file">Import bundle</label>
           <input id="builder-import-file" type="file" accept=".zip,.json" hidden>
           <button type="button" id="builder-export" class="button secondary" disabled>Export bundle</button>
+          <button type="button" id="builder-preview-btn" class="button secondary">Preview</button>
           <button type="button" id="builder-validate" class="button secondary">Validate</button>
           <button type="button" id="builder-save" class="button secondary">Save profile</button>
           <button type="button" id="builder-deploy" class="button primary" disabled>Deploy…</button>
@@ -96,19 +97,34 @@
       <p id="builder-status" class="field-hint" hidden></p>
       <p id="builder-deploy-state" class="field-hint" hidden></p>
       <div id="builder-deployments"></div>
+      <div id="builder-chooser" class="panel" hidden>
+        <div class="panel-head"><h2>How do you want to start?</h2></div>
+        <div class="builder-choice-grid">
+          <button type="button" id="builder-choice-manual" class="button primary builder-choice">Create manually<span class="choice-sub">Blank profile — name, instructions, tools, knowledge</span></button>
+          <button type="button" id="builder-choice-import" class="button secondary builder-choice">Import a bundle<span class="choice-sub">.zip or profile JSON — documents included</span></button>
+        </div>
+      </div>
+            <nav class="builder-steps" id="builder-steps" aria-label="Profile sections" hidden>
+        <button type="button" class="button secondary" data-builder-step="basics">1 · Basics</button>
+        <button type="button" class="button secondary" data-builder-step="tools">2 · Tools &amp; credentials</button>
+        <button type="button" class="button secondary" data-builder-step="knowledge">3 · Knowledge</button>
+        <button type="button" class="button secondary" data-builder-step="options">4 · Options</button>
+      </nav>
+      <div id="builder-layout" class="builder-layout" hidden>
       <form id="builder-form">
-        <section class="panel">
+        <section class="panel builder-step" data-step="basics">
           <div class="panel-head"><h2>Basics</h2></div>
-          <div class="form-grid three">
-            <label class="field">Profile ID<input id="builder-id" placeholder="faq-agent" autocomplete="off"></label>
-            <label class="field">Title<input id="builder-title-input" autocomplete="off"></label>
-            <label class="field">Agent name<input id="builder-agent-name" autocomplete="off"></label>
+          <label class="field">Agent name<input id="builder-agent-name" autocomplete="off"></label>
+          <p class="field-hint">Profile ID and display title are generated from the agent name.</p>
+          <div class="form-grid">
+            <label class="field">Provider<select id="builder-provider"><option value="">Choose a provider</option></select></label>
+            <label class="field">Model<select id="builder-model"></select></label>
           </div>
-          <label class="field">Model<input id="builder-model" placeholder="openrouter/free" autocomplete="off"></label>
+          <p class="field-hint" id="builder-model-hint"></p>
           <label class="field">Instructions<textarea id="builder-instructions" rows="5"></textarea></label>
           <label class="field">Description<input id="builder-description" autocomplete="off"></label>
         </section>
-        <section class="panel">
+        <section class="panel builder-step" data-step="tools">
           <div class="panel-head"><h2>Tools &amp; credentials</h2></div>
           <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="web_search, code_execution" autocomplete="off"></label>
           <label class="field">Custom tools (JSON array)<textarea id="builder-tools-json" rows="4" spellcheck="false"></textarea></label>
@@ -116,11 +132,11 @@
           <button type="button" id="builder-add-slot" class="button secondary">Add credential slot</button>
           <p class="field-hint">Slots declare where a secret is needed. Values are only asked for at deploy time and are never stored in the profile or exports.</p>
         </section>
-        <section class="panel">
+        <section class="panel builder-step" data-step="knowledge">
           <div class="panel-head"><h2>Knowledge</h2><button type="button" id="builder-add-kb" class="button secondary">Add knowledge base</button></div>
           <div id="builder-kbs"></div>
         </section>
-        <section class="panel">
+        <section class="panel builder-step" data-step="options">
           <div class="panel-head"><h2>Options &amp; requirements</h2></div>
           <div class="form-grid">
             <label class="field">Limits (JSON)<textarea id="builder-limits" rows="3" spellcheck="false"></textarea></label>
@@ -137,6 +153,7 @@
           <label class="field">Required tool refs (comma separated)<input id="builder-toolrefs" autocomplete="off"></label>
         </section>
       </form>
+      </div>
     </section>
 
     <section id="view-agent" class="view" hidden>
@@ -512,6 +529,38 @@
         </button>
         <div class="runtime-start-track"><div id="deploy-bar" class="runtime-start-bar"></div></div>
         <pre id="deploy-logs" class="log" hidden></pre>
+      </div>
+    </section>
+  </dialog>
+
+  
+  <dialog id="builder-preview-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <p class="kicker">Agent profile</p>
+        <h2>Preview</h2>
+        <p class="sub"><span id="builder-preview-revision" class="meta"></span></p>
+      </div>
+      <button type="button" class="sheet-close" data-close-dialog="builder-preview-dialog" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <div id="builder-preview-body"></div>
+    </section>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <p class="kicker" id="confirm-kicker">Confirm</p>
+        <h2 id="confirm-title">Are you sure?</h2>
+      </div>
+      <button type="button" class="sheet-close" id="confirm-x" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <p id="confirm-message" class="sub"></p>
+      <div class="actions">
+        <button type="button" id="confirm-cancel" class="button secondary">Cancel</button>
+        <button type="button" id="confirm-ok" class="button primary">OK</button>
       </div>
     </section>
   </dialog>
