@@ -665,39 +665,29 @@
       </form>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>MCP servers</h2><button type="button" id="mcp-add" class="button primary">+ Add MCP server</button></div>
-      <p class="sub">OAuth servers connect on the agent server.</p>
+      <div class="panel-head"><h2>MCP servers</h2><button type="button" id="mcp-add" class="button primary">+ Add with API key</button></div>
+      <p class="sub">OAuth or API key</p>
+      <div id="settings-mcp-catalogue"></div>
       <div id="settings-mcp-connections"></div>
       <form id="vault-mcp-form" hidden>
-        <div class="form-grid">
-          <label class="field">Name<input id="settings-mcp-name" autocomplete="off" placeholder="Linear (API key)"></label>
-          <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp"></label>
-        </div>
-        <div class="form-grid">
-          <label class="field">Transport<select id="settings-mcp-transport">
-            <option value="streamable_http">streamable_http</option>
-            <option value="sse">sse</option>
-          </select></label>
-          <label class="field">Auth<select id="settings-mcp-auth">
-            <option value="none">none</option>
-            <option value="bearer">bearer token</option>
-          </select></label>
-        </div>
-        <div class="form-grid">
-          <label class="field">Bearer token<input id="settings-mcp-token" type="password" autocomplete="off"></label>
-          <label class="field">Risk<select id="settings-mcp-risk">
-            <option value="">default</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-          </select></label>
-        </div>
-        <label class="field">Tools to include (comma separated, optional)<input id="settings-mcp-include" autocomplete="off" placeholder="Leave blank for all tools"></label>
+        <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp"></label>
+        <label class="field">API key (optional)<input id="settings-mcp-token" type="password" autocomplete="off"></label>
         <p id="settings-mcp-status" class="field-hint" hidden></p>
         <div class="actions">
-          <button type="button" id="settings-mcp-test" class="button secondary">Connect &amp; test</button>
           <button type="button" id="settings-mcp-cancel" class="button secondary">Cancel</button>
-          <button type="submit" id="settings-mcp-save" class="button primary">Save MCP server</button>
+          <button type="submit" id="settings-mcp-save" class="button primary">Connect</button>
+        </div>
+      </form>
+      <form id="vault-mcp-setup-form" hidden>
+        <p class="sub" id="settings-mcp-setup-title"></p>
+        <div class="form-grid">
+          <label class="field">Client ID<input id="settings-mcp-client-id" autocomplete="off"></label>
+          <label class="field">Client secret<input id="settings-mcp-client-secret" type="password" autocomplete="off"></label>
+        </div>
+        <p id="settings-mcp-setup-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-mcp-setup-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-mcp-setup-save" class="button primary">Connect &amp; authorize</button>
         </div>
       </form>
     </section>

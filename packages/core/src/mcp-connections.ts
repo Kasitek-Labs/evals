@@ -108,7 +108,8 @@ export async function createMcpConnectionConfig(
   if (!MCP_AUTH_TYPES.includes(authType)) {
     throw new Error(`MCP auth type must be one of: ${MCP_AUTH_TYPES.join(", ")} (OAuth connections are managed on the agent server)`);
   }
-  const transport = (input.transport?.trim() || "streamable_http").toLowerCase();
+  const cleanedUrl = cleanServerUrl(input.serverUrl);
+  const transport = (input.transport?.trim() || (cleanedUrl.toLowerCase().endsWith("/sse") ? "sse" : "streamable_http")).toLowerCase();
   if (!MCP_TRANSPORTS.includes(transport)) {
     throw new Error(`MCP transport must be one of: ${MCP_TRANSPORTS.join(", ")}`);
   }
@@ -116,7 +117,7 @@ export async function createMcpConnectionConfig(
   const record: StoredMcpConnectionConfig = {
     id: randomUUID(),
     name,
-    serverUrl: cleanServerUrl(input.serverUrl),
+    serverUrl: cleanedUrl,
     transport,
     authType,
     catalogueId: input.catalogueId?.trim() ?? "",

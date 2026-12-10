@@ -340,6 +340,14 @@ export class AgentServerClient {
     return value.connection && typeof value.connection === "object" ? value.connection as Record<string, unknown> : value;
   }
 
+  async startMcpOAuth(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/oauth/start`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
   async mcpConnectionTools(id: string): Promise<Array<Record<string, unknown>>> {
     const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/tools`);
     const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};

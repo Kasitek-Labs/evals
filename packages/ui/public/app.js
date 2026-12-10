@@ -47,6 +47,7 @@ const state = {
   serverMcpConnections: [],
   webProviderEditing: "tavily",
   mcpEditingId: "",
+  mcpSetupEntry: null,
   serverModels: [],
   serverModelsProvider: null,
 };
@@ -4228,35 +4229,110 @@ function mcpSettingsStatus(message, warn = false) {
   element.classList.toggle("warn", warn);
 }
 
+function renderSettingsMcpCatalogue() {
+  const host = $("settings-mcp-catalogue");
+  if (!host) return;
+  host.replaceChildren();
+  const entries = state.serverMcpCatalogue || [];
+  if (entries.length === 0) {
+    host.appendChild(el("p", "field-hint", "Connect a server to see the catalogue."));
+    return;
+  }
+  const statusByCatalogue = new Map((state.serverMcpConnections || []).map((conn) => [conn.catalogue_id || conn.catalogueId, conn.status]));
+  for (const entry of entries) {
+    const id = String(entry.id || "");
+    if (!id) continue;
+    const status = statusByCatalogue.get(id);
+    const row = el("div", "settings-provider-row");
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", `${entry.name || id}${entry.requiresSetup ? " · Setup required" : ""}`));
+    main.appendChild(el("span", "row-sub", `${entry.description || entry.serverUrl || ""} · OAuth`));
+    row.appendChild(main);
+    const actions = el("div", "row-actions");
+    if (status === "connected") {
+      actions.appendChild(el("span", "meta", "Connected"));
+    } else {
+      const connect = el("button", "button secondary", entry.requiresSetup ? "Set up" : "Connect");
+      connect.type = "button";
+      connect.addEventListener("click", () => {
+        if (entry.requiresSetup) openMcpSetupForm(entry);
+        else void connectMcpCatalogue(entry);
+      });
+      actions.appendChild(connect);
+    }
+    row.appendChild(actions);
+    host.appendChild(row);
+  }
+}
+
+async function connectMcpCatalogue(entry, credentials) {
+  const current = currentConnection();
+  if (!current) {
+    mcpSettingsStatus("No server connected — connect a server first.", true);
+    return;
+  }
+  try {
+    mcpSettingsStatus(`Connecting ${entry.name || entry.id}…`);
+    const result = await api(`/api/connections/${encodeURIComponent(current.id)}/mcp/catalogue/${encodeURIComponent(entry.id)}/connect`, {
+      method: "POST",
+      body: credentials || {},
+    });
+    if (result.status === "connected" || result.connection?.status === "connected") {
+      mcpSettingsStatus(`${entry.name || entry.id}: connected.`);
+      toast(`${entry.name || entry.id} connected.`);
+    } else if (result.authorizationUrl) {
+      window.open(result.authorizationUrl, "_blank", "noopener");
+      mcpSettingsStatus(`Waiting for authorization…`);
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await refreshServerMcp();
+        renderSettingsMcpCatalogue();
+        renderBuilderMcpCatalogue();
+        const conn = (state.serverMcpConnections || []).find((item) => (item.catalogue_id || item.catalogueId) === entry.id);
+        if (conn?.status === "connected") {
+          mcpSettingsStatus(`${entry.name || entry.id}: connected.`);
+          toast(`${entry.name || entry.id} connected.`);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    } else {
+      mcpSettingsStatus(`${entry.name || entry.id}: ${result.status || "started"}.`);
+    }
+    await refreshServerMcp();
+    renderSettingsMcpCatalogue();
+    renderBuilderMcpCatalogue();
+  } catch (error) {
+    mcpSettingsStatus(error.message, true);
+  }
+}
+
+function openMcpSetupForm(entry) {
+  state.mcpSetupEntry = entry;
+  $("settings-mcp-setup-title").textContent = entry.name || entry.id;
+  $("settings-mcp-client-id").value = "";
+  $("settings-mcp-client-secret").value = "";
+  $("vault-mcp-setup-form").hidden = false;
+  $("settings-mcp-client-id").focus();
+}
+
 function renderSettingsMcpConnections() {
   const host = $("settings-mcp-connections");
   if (!host) return;
   host.replaceChildren();
   const list = state.vaultMcpConnections || [];
-  if (list.length === 0) {
-    host.appendChild(el("p", "empty", "No MCP servers configured yet. Add one to pick it in profiles."));
-    return;
-  }
   for (const conn of list) {
     const row = el("div", "settings-provider-row");
     const main = el("div", "server-main");
     main.appendChild(el("div", "row-title", conn.name));
-    const includeText = conn.includeTools?.length ? ` · tools: ${conn.includeTools.join(", ")}` : " · all tools";
-    main.appendChild(el("span", "row-sub", `${conn.serverUrl} · ${conn.transport} · ${conn.authType}${conn.hasToken ? ` · ${conn.maskedToken || "token saved"}` : ""}${includeText}`));
+    main.appendChild(el("span", "row-sub", `${conn.serverUrl}${conn.hasToken ? ` · ${conn.maskedToken || "key saved"}` : " · no key"}`));
     row.appendChild(main);
     const actions = el("div", "row-actions");
-    const test = el("button", "button secondary", "Connect & test");
-    test.type = "button";
-    test.addEventListener("click", () => void testMcpConnection(conn));
-    const edit = el("button", "button secondary", "Edit");
-    edit.type = "button";
-    edit.addEventListener("click", () => openMcpForm(conn));
     const remove = el("button", "button secondary", "Delete");
     remove.type = "button";
     remove.addEventListener("click", async () => {
       const confirmed = await confirmAction({
         title: "Delete MCP server?",
-        message: `Delete MCP connection ${conn.name}? Profiles referencing it will fail preflight until updated. Servers already connected keep their copy.`,
+        message: `Delete ${conn.name}? Profiles using it will fail preflight.`,
         confirmLabel: "Delete",
       });
       if (!confirmed) return;
@@ -4270,64 +4346,70 @@ function renderSettingsMcpConnections() {
         mcpSettingsStatus(error.message, true);
       }
     });
-    actions.append(test, edit, remove);
+    actions.appendChild(remove);
     row.appendChild(actions);
     host.appendChild(row);
   }
 }
 
-function openMcpForm(record) {
-  state.mcpEditingId = record?.id || "";
-  $("settings-mcp-name").value = record?.name || "";
-  $("settings-mcp-url").value = record?.serverUrl || "";
-  $("settings-mcp-transport").value = record?.transport || "streamable_http";
-  $("settings-mcp-auth").value = record?.authType || "none";
-  const tokenInput = $("settings-mcp-token");
-  tokenInput.value = "";
-  tokenInput.placeholder = record?.hasToken ? "Leave blank to keep the saved token" : "Bearer token (if auth is bearer)";
-  $("settings-mcp-risk").value = record?.risk || "";
-  $("settings-mcp-include").value = (record?.includeTools || []).join(", ");
-  $("vault-mcp-form").hidden = false;
-  mcpSettingsStatus(record ? "Blank token = keep saved." : "");
-  $("settings-mcp-name").focus();
-}
-
-async function saveMcpForm() {
-  const body = {
-    name: $("settings-mcp-name").value.trim(),
-    serverUrl: $("settings-mcp-url").value.trim(),
-    transport: $("settings-mcp-transport").value,
-    authType: $("settings-mcp-auth").value,
-    risk: $("settings-mcp-risk").value,
-    includeTools: $("settings-mcp-include").value.split(",").map((value) => value.trim()).filter(Boolean),
-  };
-  const token = $("settings-mcp-token").value;
-  if (token) body.token = token;
+function deriveMcpName(serverUrl) {
   try {
-    const path = state.mcpEditingId
-      ? `/api/settings/mcp-connections/${encodeURIComponent(state.mcpEditingId)}`
-      : "/api/settings/mcp-connections";
-    const result = await api(path, { method: state.mcpEditingId ? "PUT" : "POST", body });
-    $("vault-mcp-form").hidden = true;
-    state.mcpEditingId = "";
-    mcpSettingsStatus(`Saved MCP server ${result.connection.name}.`);
-    toast(`Saved MCP server ${result.connection.name}.`);
-    await refreshVaultMcpConnections();
-    renderSettingsMcpConnections();
-    renderBuilderMcpConnections();
-  } catch (error) {
-    mcpSettingsStatus(error.message, true);
+    const hostname = new URL(serverUrl).hostname;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return `MCP ${hostname}`;
+    const parts = hostname.split(".").filter((part) => part && part !== "mcp");
+    const base = (parts[0] || "mcp").replace(/[^a-z0-9-]/gi, "-");
+    return base.charAt(0).toUpperCase() + base.slice(1);
+  } catch {
+    return "MCP server";
   }
 }
 
-async function testMcpConnection(record) {
+function openMcpForm() {
+  $("settings-mcp-url").value = "";
+  $("settings-mcp-token").value = "";
+  $("vault-mcp-form").hidden = false;
+  mcpSettingsStatus("");
+  $("settings-mcp-url").focus();
+}
+
+async function saveMcpForm() {
+  const serverUrl = $("settings-mcp-url").value.trim();
+  const token = $("settings-mcp-token").value;
+  const baseName = deriveMcpName(serverUrl);
   try {
-    mcpSettingsStatus(`Connecting ${record.name} on the current server…`);
-    const result = await api(`/api/settings/mcp-connections/${encodeURIComponent(record.id)}/test`, { method: "POST", body: {} });
-    mcpSettingsStatus(`${record.name}: connected — ${result.toolCount ?? 0} tool(s) discovered.`);
-    toast(`${record.name} connected.`);
-    await refreshServerMcp();
-    renderBuilderMcpCatalogue();
+    let saved = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const name = attempt === 0 ? baseName : `${baseName}-${attempt + 1}`;
+      try {
+        const result = await api("/api/settings/mcp-connections", {
+          method: "POST",
+          body: {
+            name,
+            serverUrl,
+            authType: token ? "bearer" : "none",
+            ...(token ? { token } : {}),
+          },
+        });
+        saved = result.connection;
+        break;
+      } catch (error) {
+        if (!/already exists/.test(error.message) || attempt === 4) throw error;
+      }
+    }
+    $("vault-mcp-form").hidden = true;
+    await refreshVaultMcpConnections();
+    renderSettingsMcpConnections();
+    renderBuilderMcpConnections();
+    try {
+      const tested = await api(`/api/settings/mcp-connections/${encodeURIComponent(saved.id)}/test`, { method: "POST", body: {} });
+      mcpSettingsStatus(`${saved.name}: connected — ${tested.toolCount ?? 0} tool(s).`);
+      toast(`${saved.name} connected.`);
+      await refreshServerMcp();
+      renderSettingsMcpCatalogue();
+      renderBuilderMcpCatalogue();
+    } catch (error) {
+      mcpSettingsStatus(`Saved ${saved.name}. ${error.message}`, true);
+    }
   } catch (error) {
     mcpSettingsStatus(error.message, true);
   }
@@ -4380,7 +4462,9 @@ async function route() {
     renderSettingsProviders();
     renderSettingsTools();
     renderSettingsWebSearch();
+    await refreshServerMcp();
     renderSettingsMcpConnections();
+    renderSettingsMcpCatalogue();
     showView("settings");
     return;
   }
@@ -4547,10 +4631,19 @@ function bind() {
     state.mcpEditingId = "";
     mcpSettingsStatus("");
   });
-  $("settings-mcp-test")?.addEventListener("click", () => {
-    if (!state.mcpEditingId) { mcpSettingsStatus("Save the MCP server first, then connect & test.", true); return; }
-    const record = (state.vaultMcpConnections || []).find((item) => item.id === state.mcpEditingId);
-    if (record) void testMcpConnection(record);
+  $("settings-mcp-setup-cancel")?.addEventListener("click", () => {
+    $("vault-mcp-setup-form").hidden = true;
+    state.mcpSetupEntry = null;
+  });
+  $("vault-mcp-setup-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const entry = state.mcpSetupEntry;
+    if (!entry) return;
+    $("vault-mcp-setup-form").hidden = true;
+    void connectMcpCatalogue(entry, {
+      clientId: $("settings-mcp-client-id").value.trim(),
+      clientSecret: $("settings-mcp-client-secret").value,
+    });
   });
   $("vault-mcp-form")?.addEventListener("submit", (event) => {
     event.preventDefault();

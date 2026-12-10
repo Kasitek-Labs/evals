@@ -1090,6 +1090,54 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("starts catalogue OAuth through a connected agent server", async () => {
+    const connections = [];
+    let oauthStarts = 0;
+    const agentServer = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (status, value) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
+      const readBody = async () => { const chunks = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks).toString("utf8"); };
+      if (url.pathname === "/health") return send(200, { status: "ok" });
+      if (url.pathname === "/v1/auth/me") return send(200, { tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [] });
+      if (url.pathname === "/v1/agents") return send(200, { agents: [] });
+      if (url.pathname === "/v1/mcp/catalogue") return send(200, { entries: [{ id: "linear", name: "Linear", description: "Issues", serverUrl: "https://mcp.linear.app/mcp", auth: "oauth" }] });
+      if (url.pathname === "/v1/mcp/connections" && request.method === "GET") return send(200, { connections });
+      if (url.pathname === "/v1/mcp/connections" && request.method === "POST") {
+        const input = JSON.parse(await readBody());
+        const connection = { id: "conn-linear", name: input.name, catalogue_id: input.catalogueId, status: "needs_auth" };
+        connections.push(connection);
+        return send(201, { connection });
+      }
+      if (url.pathname === "/v1/mcp/connections/conn-linear/oauth/start" && request.method === "POST") {
+        oauthStarts += 1;
+        return send(200, { authorizationUrl: "https://auth.example.test/start", status: "authorization_required", connection: connections[0] });
+      }
+      return send(404, { error: { message: "not found" } });
+    });
+    await new Promise((resolve) => agentServer.listen(0, "127.0.0.1", resolve));
+    const address = agentServer.address();
+    let connectionId;
+    try {
+      const created = await json("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", label: "Mock MCP server" }),
+      });
+      connectionId = created.body.connection.id;
+      const first = await json(`/api/connections/${connectionId}/mcp/catalogue/linear/connect`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(first.response.status).toBe(200);
+      expect(first.body.authorizationUrl).toBe("https://auth.example.test/start");
+      expect(connections).toHaveLength(1);
+      const second = await json(`/api/connections/${connectionId}/mcp/catalogue/linear/connect`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(second.response.status).toBe(200);
+      expect(connections).toHaveLength(1);
+      expect(oauthStarts).toBe(2);
+    } finally {
+      if (connectionId) await json(`/api/connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+      await new Promise((resolve) => agentServer.close(resolve));
+    }
+  });
+
   it("runs from a standalone data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
     await mkdir(join(dir, "suites"), { recursive: true });

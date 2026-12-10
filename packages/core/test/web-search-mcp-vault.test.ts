@@ -109,6 +109,10 @@ describe("MCP connection vault", () => {
         expect(cleared.encryptedToken).toBe("");
         expect(publicMcpConnectionConfig(cleared).hasToken).toBe(false);
 
+        const sse = await createMcpConnectionConfig(store, { name: "SSE one", serverUrl: "https://example.com/mcp/sse" });
+        expect(sse.transport).toBe("sse");
+        await store.deleteMcpConnectionConfig(sse.id);
+
         expect(await store.deleteMcpConnectionConfig(created.id)).toBe(true);
         expect(await store.getMcpConnectionConfig(created.id)).toBeUndefined();
       } finally {

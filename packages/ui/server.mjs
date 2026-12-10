@@ -1715,6 +1715,48 @@ export function createUiServer(options = {}) {
         }
       }
 
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.includes("/mcp/catalogue/") && url.pathname.endsWith("/connect") && request.method === "POST") {
+        const rest = url.pathname.slice("/api/connections/".length);
+        const [connectionId, , , catalogueId] = rest.split("/").map(decodeURIComponent);
+        const connection = await core.getConnection(connectionId, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        const input = await body(request);
+        const client = new core.AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+        try {
+          const catalogue = await client.mcpCatalogue();
+          const entry = catalogue.find((row) => String(row.id ?? "") === catalogueId);
+          if (!entry) return send(response, 404, { error: `catalogue entry not found: ${catalogueId}` });
+          const connections = await client.mcpConnections();
+          let existing = connections.find((row) => String(row.catalogue_id ?? row.catalogueId ?? "") === catalogueId);
+          if (!existing) {
+            existing = await client.createMcpConnection({
+              name: String(entry.name ?? catalogueId),
+              ...(entry.description ? { description: String(entry.description) } : {}),
+              serverUrl: String(entry.serverUrl ?? ""),
+              transport: "streamable_http",
+              authType: String(entry.auth ?? "oauth"),
+              catalogueId,
+              ...(input.clientId ? { clientId: String(input.clientId) } : {}),
+              ...(input.clientSecret ? { clientSecret: String(input.clientSecret) } : {}),
+              ...(input.scope ? { scope: String(input.scope) } : {}),
+            });
+          }
+          const existingId = String(existing.id ?? "");
+          if (!existingId) return send(response, 502, { error: "agent server did not return an MCP connection id" });
+          if (String(existing.status ?? "") === "connected") {
+            return send(response, 200, { authorizationUrl: null, connection: existing, status: "connected" });
+          }
+          const started = await client.startMcpOAuth(existingId);
+          return send(response, 200, {
+            authorizationUrl: typeof started.authorizationUrl === "string" ? started.authorizationUrl : null,
+            connection: started.connection && typeof started.connection === "object" ? started.connection : existing,
+            status: String(started.status ?? existing.status ?? ""),
+          });
+        } catch (error) {
+          return send(response, 502, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
         const input = await body(request);
         const connectionId = String(input.connectionId ?? "");
