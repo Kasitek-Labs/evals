@@ -127,7 +127,9 @@
         </section>
         <section class="panel builder-step" data-step="tools">
           <div class="panel-head"><h2>Tools &amp; credentials</h2></div>
-          <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="system_health" autocomplete="off"></label>
+          <div class="field"><span>Built-in</span>
+            <label class="check-row"><input type="checkbox" id="builder-builtin-health"> <span>Service health check</span></label>
+          </div>
           <div class="field"><span>Web access</span>
             <label class="check-row"><input type="checkbox" id="builder-web-access"> <span>Allow live web search and page reading</span></label>
             <label class="field">Web search provider<select id="builder-web-provider">
