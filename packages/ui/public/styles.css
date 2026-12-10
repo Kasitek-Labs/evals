@@ -216,7 +216,7 @@ h1, h2, h3, p { margin-top: 0; }
 .field { display: grid; gap: 6px; margin-bottom: 16px; color: var(--muted); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
 .field input, .field select, .field textarea { width: 100%; border: 1px solid var(--line-strong); border-radius: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14px; letter-spacing: normal; text-transform: none; padding: 9px 10px; }
 .field textarea { resize: vertical; }
-.field input:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+.field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--line-strong); }
 .field-hint { margin: -8px 0 16px; color: var(--muted); font-size: 12px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .form-grid.three { grid-template-columns: repeat(3, 1fr); }
@@ -585,3 +585,5 @@ td.bad { color: var(--bad); }
 .builder-choice { text-align: left; padding: 16px; height: auto; }
 .builder-choice .choice-sub { display: block; margin-top: 4px; font-size: 12px; opacity: .78; font-weight: 400; }
 @media (max-width: 700px) { .builder-choice-grid { grid-template-columns: 1fr; } }
+
+input:focus, select:focus, textarea:focus { outline: none; }
