@@ -665,7 +665,7 @@
       </form>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>MCP servers</h2></div>
+      <div class="panel-head"><h2>MCP servers</h2><button type="button" id="mcp-add" class="button secondary">+ Add custom</button></div>
       <p class="sub">OAuth or API key</p>
       <div id="settings-mcp-grid" class="mcp-grid"></div>
       <form id="vault-mcp-setup-form" hidden>
@@ -692,9 +692,10 @@
     </div>
     <section class="panel">
       <form id="mcp-custom-form">
+        <label class="field">Name<input id="settings-mcp-name" autocomplete="off" placeholder="e.g. TheArchitect" required></label>
         <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp" required></label>
         <label class="field">API key (optional)<input id="settings-mcp-token" type="password" autocomplete="off"></label>
-        <label class="field"><input id="settings-mcp-risk" type="checkbox" required> Only connect servers you trust</label>
+        <label class="check-row"><input id="settings-mcp-risk" type="checkbox" required> <span>Only connect servers you trust</span></label>
         <div class="actions">
           <button type="button" class="button secondary" data-close-dialog="mcp-custom-dialog">Cancel</button>
           <button type="submit" class="button primary">Connect</button>
