@@ -32,6 +32,11 @@ const state = {
   builderStep: "basics",
   providerPresets: [],
   serverProvider: null,
+  vaultProviders: [],
+  secretsConfigured: false,
+  vaultModels: [],
+  vaultModelsProviderConfigId: null,
+  providerEditingId: "",
   serverModels: [],
   serverModelsProvider: null,
 };
@@ -304,13 +309,14 @@ function renderConnectStatus() {
 
 async function loadBase(options = {}) {
   const healthPath = options.freshHealth ? "/api/connections/health?fresh=1" : "/api/connections/health";
-  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles] = await Promise.all([
+  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles, vaultPayload] = await Promise.all([
     optionalApi("/api/profiles", { profiles: [] }),
     optionalApi("/api/suites", { suites: [] }),
     optionalApi(healthPath, null),
     optionalApi("/api/runtimes", { runtimes: [] }),
     optionalApi("/api/results", { results: [] }),
     optionalApi("/api/agent-profiles", { profiles: [] }),
+    optionalApi("/api/settings/providers", { providers: [], secretsConfigured: false }),
   ]);
   const fallbackConnections = connectionPayload?.connections ? null : await optionalApi("/api/connections", { connections: [] });
   state.profiles = profiles.profiles || [];
@@ -318,6 +324,8 @@ async function loadBase(options = {}) {
   state.connections = connectionPayload?.connections || fallbackConnections?.connections || [];
   state.runtimes = runtimes.runtimes || [];
   state.agentProfiles = storedProfiles?.profiles || [];
+  state.vaultProviders = vaultPayload?.providers || [];
+  state.secretsConfigured = vaultPayload?.secretsConfigured === true;
   state.results = results.results || [];
   renderConnectStatus();
 }
@@ -3069,7 +3077,7 @@ function renderBuilderPreview() {
   const idRow = previewRow(identity, "Profile ID", derivedId());
   const idValue = idRow.querySelector(".builder-preview-value");
   previewField(identity, "Agent name", agentInput);
-  previewRow(identity, "Provider", $("builder-provider")?.value || "—");
+  previewRow(identity, "Provider", $("builder-provider")?.selectedOptions?.[0]?.textContent || "—");
   previewField(identity, "Model", modelInput);
   previewField(identity, "Instructions", instructionsInput);
   previewRow(identity, "Description", $("builder-description")?.value || "—");
@@ -3126,14 +3134,6 @@ async function refreshBuilderProviders() {
     const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/provider`);
     state.providerPresets = Array.isArray(payload.presets) && payload.presets.length > 0 ? payload.presets : fallback;
     state.serverProvider = payload.provider || null;
-    try {
-      const modelsPayload = await api(`/api/connections/${encodeURIComponent(current.id)}/models`);
-      state.serverModels = modelsPayload.models || [];
-      state.serverModelsProvider = modelsPayload.provider || null;
-    } catch {
-      state.serverModels = [];
-      state.serverModelsProvider = null;
-    }
   } catch {
     state.providerPresets = fallback;
     state.serverProvider = null;
@@ -3142,23 +3142,36 @@ async function refreshBuilderProviders() {
   }
 }
 
+async function refreshVaultProviders() {
+  try {
+    const payload = await api("/api/settings/providers");
+    state.vaultProviders = payload.providers || [];
+    state.secretsConfigured = payload.secretsConfigured === true;
+  } catch {
+    state.vaultProviders = [];
+  }
+}
+
 function populateBuilderProviders() {
   const select = $("builder-provider");
   if (!select) return;
-  const wanted = state.builder?.agent?.model?.provider || state.serverProvider?.provider || "";
+  const wanted = state.builder?.agent?.model?.providerConfigId
+    || (state.vaultProviders || []).find((item) => item.preset === state.builder?.agent?.model?.provider)?.id
+    || (state.vaultProviders || []).find((item) => item.preset === state.serverProvider?.provider)?.id
+    || "";
   select.replaceChildren(option(select, "", "Choose a provider"));
-  for (const preset of state.providerPresets || []) {
-    option(select, String(preset.id), String(preset.name || preset.id));
+  if ((state.vaultProviders || []).length === 0) option(select, "", "No providers configured — add one in Settings");
+  for (const config of state.vaultProviders || []) {
+    option(select, config.id, `${config.name} (${config.preset})`);
   }
   select.value = wanted && [...select.options].some((item) => item.value === wanted) ? wanted : "";
-  populateBuilderModels();
+  void populateBuilderModels();
 }
 
 function builderModelOptions() {
-  const provider = $("builder-provider")?.value || "";
-  const canBrowse = Boolean(provider && state.serverModelsProvider && provider === state.serverModelsProvider && (state.serverModels || []).length > 0);
-  if (!canBrowse) return [];
-  return state.serverModels.map((model) => ({
+  const providerConfigId = $("builder-provider")?.value || "";
+  if (!providerConfigId || state.vaultModelsProviderConfigId !== providerConfigId) return [];
+  return (state.vaultModels || []).map((model) => ({
     value: model.id,
     label: model.name && model.name !== model.id ? `${model.name} (${model.id})${model.free ? " · free" : ""}` : `${model.id}${model.free ? " · free" : ""}`,
   }));
@@ -3190,18 +3203,37 @@ function setBuilderModelValue(modelId) {
   select.value = [...select.options].some((item) => item.value === modelId) ? modelId : "";
 }
 
-function populateBuilderModels() {
+function updateModelHint() {
+  const hint = $("builder-model-hint");
+  if (!hint) return;
+  const provider = $("builder-provider")?.value || "";
+  const vault = (state.vaultProviders || []).find((item) => item.id === provider);
+  hint.textContent = builderModelOptions().length > 0
+    ? `Models available from ${vault?.name || provider} (${vault?.preset || ""}).`
+    : provider
+      ? `No models loaded for ${vault?.name || provider} — check its API key in Settings, or configure the provider on the server.`
+      : "Pick a provider config first — models are loaded live from that provider.";
+}
+
+async function populateBuilderModels() {
   const select = $("builder-model");
   if (!select) return;
-  fillModelSelect(select, state.builder?.agent?.model?.model || "");
   const provider = $("builder-provider")?.value || "";
-  const hint = $("builder-model-hint");
-  if (hint) {
-    hint.textContent = builderModelOptions().length > 0
-      ? `Models available from ${provider} on this server.`
-      : provider
-        ? `No models loaded for ${provider} — configure it on the server (Settings → Model provider) to pick a model.`
-        : "Pick a provider first — models are listed from the provider configured on this server.";
+  fillModelSelect(select, state.builder?.agent?.model?.model || "");
+  updateModelHint();
+  if (!provider || state.vaultModelsProviderConfigId === provider) return;
+  try {
+    const payload = await api(`/api/settings/providers/${encodeURIComponent(provider)}/models`);
+    state.vaultModels = payload.models || [];
+    state.vaultModelsProviderConfigId = provider;
+  } catch {
+    state.vaultModels = [];
+    state.vaultModelsProviderConfigId = provider;
+  }
+  if ($("builder-provider")?.value === provider) {
+    fillModelSelect(select, state.builder?.agent?.model?.model || "");
+    updateModelHint();
+    renderBuilderPreview();
   }
 }
 
@@ -3277,7 +3309,10 @@ function collectBuilderDraft() {
       instructions: $("builder-instructions").value,
       model: {
         model: currentBuilderModelId(),
-        ...($("builder-provider")?.value ? { provider: $("builder-provider").value } : {}),
+        ...($("builder-provider")?.value ? {
+          provider: (state.vaultProviders || []).find((item) => item.id === $("builder-provider").value)?.preset,
+          providerConfigId: $("builder-provider").value,
+        } : {}),
       },
       builtinTools: $("builder-builtins").value.split(",").map((value) => value.trim()).filter(Boolean),
       ...(tools !== undefined ? { tools } : {}),
@@ -3523,6 +3558,143 @@ async function startDeployFromDialog() {
   }
 }
 
+function providerStatus(message, warn = false) {
+  const element = $("settings-provider-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+function populateSettingsPresets() {
+  const select = $("settings-prov-preset");
+  if (!select) return;
+  const current = select.value;
+  select.replaceChildren(option(select, "", "Choose a preset"));
+  for (const preset of state.providerPresets || []) {
+    option(select, String(preset.id), String(preset.name || preset.id));
+  }
+  if (current) select.value = current;
+}
+
+function renderSettingsProviders() {
+  const host = $("settings-providers");
+  if (!host) return;
+  host.replaceChildren();
+  const warning = $("settings-secrets-warning");
+  if (warning) warning.hidden = state.secretsConfigured;
+  const list = state.vaultProviders || [];
+  if (list.length === 0) {
+    host.appendChild(el("p", "empty", "No providers configured yet. Add one to use its models in profiles."));
+    return;
+  }
+  for (const provider of list) {
+    const row = el("div", "settings-provider-row");
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", provider.name));
+    main.appendChild(el("span", "row-sub", `${provider.preset} · ${provider.baseUrl || "—"} · ${provider.model || "no default model"} · ${provider.maskedKey || (provider.hasApiKey ? "key saved" : "no key")}`));
+    row.appendChild(main);
+    const actions = el("div", "row-actions");
+    const test = el("button", "button secondary", "Test");
+    test.type = "button";
+    test.addEventListener("click", async () => {
+      try {
+        const result = await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/test`, { method: "POST", body: {} });
+        providerStatus(result.ok ? `${provider.name}: connection OK — ${result.models} model(s) available.` : `${provider.name}: test failed.`, !result.ok);
+      } catch (error) {
+        providerStatus(error.message, true);
+      }
+    });
+    const edit = el("button", "button secondary", "Edit");
+    edit.type = "button";
+    edit.addEventListener("click", () => openProviderForm(provider));
+    const remove = el("button", "button secondary", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const confirmed = await confirmAction({
+        title: "Delete provider?",
+        message: `Delete provider config ${provider.name}? Profiles referencing it will fail preflight until updated.`,
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/settings/providers/${encodeURIComponent(provider.id)}`, { method: "DELETE" });
+        await refreshVaultProviders();
+        renderSettingsProviders();
+        populateBuilderProviders();
+        toast("Provider deleted.");
+      } catch (error) {
+        providerStatus(error.message, true);
+      }
+    });
+    actions.append(test, edit, remove);
+    row.appendChild(actions);
+    host.appendChild(row);
+  }
+}
+
+function openProviderForm(record) {
+  state.providerEditingId = record?.id || "";
+  populateSettingsPresets();
+  $("settings-prov-name").value = record?.name || "";
+  $("settings-prov-preset").value = record?.preset || "";
+  $("settings-prov-baseurl").value = record?.baseUrl || "";
+  $("settings-prov-model").value = record?.model || "";
+  const keyInput = $("settings-prov-key");
+  keyInput.value = "";
+  keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
+  $("provider-form").hidden = false;
+  providerStatus(record ? "Editing provider — leave the API key blank to keep the saved key." : "");
+  $("settings-prov-name").focus();
+}
+
+async function saveProviderForm() {
+  const body = {
+    name: $("settings-prov-name").value.trim(),
+    preset: $("settings-prov-preset").value,
+    baseUrl: $("settings-prov-baseurl").value.trim(),
+    model: $("settings-prov-model").value.trim(),
+  };
+  const apiKey = $("settings-prov-key").value;
+  if (apiKey) body.apiKey = apiKey;
+  try {
+    const path = state.providerEditingId
+      ? `/api/settings/providers/${encodeURIComponent(state.providerEditingId)}`
+      : "/api/settings/providers";
+    const result = await api(path, { method: state.providerEditingId ? "PUT" : "POST", body });
+    $("provider-form").hidden = true;
+    state.providerEditingId = "";
+    providerStatus(`Saved provider ${result.provider.name}.`);
+    toast(`Saved provider ${result.provider.name}.`);
+    await refreshVaultProviders();
+    renderSettingsProviders();
+    populateBuilderProviders();
+  } catch (error) {
+    providerStatus(error.message, true);
+  }
+}
+
+async function testProviderForm() {
+  try {
+    let result;
+    if (state.providerEditingId && !$("settings-prov-key").value) {
+      result = await api(`/api/settings/providers/${encodeURIComponent(state.providerEditingId)}/test`, { method: "POST", body: {} });
+    } else {
+      result = await api("/api/settings/providers/test", {
+        method: "POST",
+        body: {
+          preset: $("settings-prov-preset").value,
+          baseUrl: $("settings-prov-baseurl").value.trim(),
+          apiKey: $("settings-prov-key").value,
+        },
+      });
+    }
+    providerStatus(result.ok ? `Connection OK — ${result.models} model(s) available.` : "Provider test failed — check the details and try again.", !result.ok);
+  } catch (error) {
+    providerStatus(error.message, true);
+  }
+}
+
 async function route() {
   const { segments, query } = parseRoute();
   const root = segments[0] || "agents";
@@ -3557,6 +3729,15 @@ async function route() {
     await loadBase();
     renderProfiles();
     showView("agents");
+    return;
+  }
+  if (root === "settings") {
+    await loadBase();
+    await refreshBuilderProviders().catch(() => undefined);
+    await refreshVaultProviders();
+    populateSettingsPresets();
+    renderSettingsProviders();
+    showView("settings");
     return;
   }
   if (root === "agents" && segments[1] && segments[2] === "runs" && segments[3]) {
@@ -3656,6 +3837,21 @@ function bind() {
     renderBuilderPreview();
   });
   $("builder-model")?.addEventListener("change", () => renderBuilderPreview());
+  $("provider-add")?.addEventListener("click", () => openProviderForm());
+  $("settings-prov-cancel")?.addEventListener("click", () => {
+    $("provider-form").hidden = true;
+    state.providerEditingId = "";
+    providerStatus("");
+  });
+  $("settings-prov-preset")?.addEventListener("change", () => {
+    const preset = (state.providerPresets || []).find((item) => item.id === $("settings-prov-preset").value);
+    if (preset?.defaultBaseUrl) $("settings-prov-baseurl").value = preset.defaultBaseUrl;
+  });
+  $("settings-prov-test")?.addEventListener("click", () => void testProviderForm());
+  $("provider-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveProviderForm();
+  });
   $("builder-validate")?.addEventListener("click", async () => {
     try {
       const draft = collectBuilderDraft();

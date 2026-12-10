@@ -17,6 +17,7 @@
     <a class="brand" href="#/agents">KasiTek Evals</a>
     <nav class="topnav" aria-label="Main">
       <a href="#/agents" data-nav="agents">Agents</a>
+      <a href="#/settings" data-nav="settings">Settings</a>
     </nav>
     <div class="topbar-actions">
       <button type="button" id="connect-open" class="button secondary connect-button" aria-haspopup="dialog">
@@ -565,6 +566,37 @@
     </section>
   </dialog>
 
+  <section id="view-settings" class="view" hidden>
+    <div class="page-head">
+      <div>
+        <p class="kicker">Settings</p>
+        <h1>Providers</h1>
+        <p class="sub">Global model-provider credentials. Profiles pick a provider and model from here; keys are stored encrypted in evals and pushed to a server at deploy time. They are never stored in profiles or exports.</p>
+      </div>
+    </div>
+    <p id="settings-secrets-warning" class="field-hint warn" hidden>EVALS_SECRETS_KEY is not set on the evals server, so provider keys cannot be saved yet. Set it in the environment (e.g. <code>openssl rand -hex 32</code>) and restart evals.</p>
+    <section class="panel">
+      <div class="panel-head"><h2>Model providers</h2><button type="button" id="provider-add" class="button primary">+ Add provider</button></div>
+      <div id="settings-providers"></div>
+      <form id="provider-form" hidden>
+        <div class="form-grid">
+          <label class="field">Name<input id="settings-prov-name" autocomplete="off" placeholder="OpenRouter — personal"></label>
+          <label class="field">Preset<select id="settings-prov-preset"></select></label>
+        </div>
+        <label class="field">Base URL<input id="settings-prov-baseurl" autocomplete="off"></label>
+        <div class="form-grid">
+          <label class="field">Default model<input id="settings-prov-model" autocomplete="off"></label>
+          <label class="field">API key<input id="settings-prov-key" type="password" autocomplete="off"></label>
+        </div>
+        <p id="settings-provider-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-prov-test" class="button secondary">Test connection</button>
+          <button type="button" id="settings-prov-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-prov-save" class="button primary">Save provider</button>
+        </div>
+      </form>
+    </section>
+  </section>
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>

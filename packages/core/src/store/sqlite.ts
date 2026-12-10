@@ -27,8 +27,9 @@ import {
   type SaveAnnotationInput,
   type SetBaselineInput,
 } from "./types.js";
+import type { StoredProviderConfig } from "../secrets.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string" || !value) return fallback;
@@ -217,6 +218,16 @@ export class SqliteEvalStore implements EvalStore {
         deployed_at text not null
       );
       create index if not exists eval_agent_profile_deployments_idx on eval_agent_profile_deployments(profile_id, deployed_at desc);
+      create table if not exists eval_provider_configs (
+        id text primary key,
+        name text not null,
+        preset text not null,
+        base_url text not null,
+        model text not null,
+        encrypted_key text not null,
+        created_at text not null,
+        updated_at text not null
+      );
     `);
     const existing = db.prepare("select version from schema_migrations where version = ?").get(SCHEMA_VERSION);
     if (!existing) {
@@ -695,6 +706,48 @@ export class SqliteEvalStore implements EvalStore {
       status: String(value.status) as ProfileDeploymentRecord["status"],
       ...(value.error ? { error: String(value.error) } : {}),
       deployedAt: String(value.deployed_at),
+    };
+  }
+
+  async saveProviderConfig(record: StoredProviderConfig): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_provider_configs(id, name, preset, base_url, model, encrypted_key, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        preset = excluded.preset,
+        base_url = excluded.base_url,
+        model = excluded.model,
+        encrypted_key = excluded.encrypted_key,
+        updated_at = excluded.updated_at
+    `).run(record.id, record.name, record.preset, record.baseUrl, record.model, record.encryptedKey, record.createdAt, record.updatedAt);
+  }
+
+  async getProviderConfig(id: string): Promise<StoredProviderConfig | undefined> {
+    const value = this.requireDb().prepare("select * from eval_provider_configs where id = ?").get(id);
+    return value ? this.providerConfigFromRow(row(value)) : undefined;
+  }
+
+  async listProviderConfigs(): Promise<StoredProviderConfig[]> {
+    const values = this.requireDb().prepare("select * from eval_provider_configs order by name").all();
+    return values.map((value) => this.providerConfigFromRow(row(value)));
+  }
+
+  async deleteProviderConfig(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_provider_configs where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private providerConfigFromRow(value: Record<string, unknown>): StoredProviderConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      preset: String(value.preset),
+      baseUrl: String(value.base_url),
+      model: String(value.model),
+      encryptedKey: String(value.encrypted_key),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
     };
   }
 

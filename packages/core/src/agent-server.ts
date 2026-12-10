@@ -269,6 +269,24 @@ export class AgentServerClient {
     return { provider, presets };
   }
 
+  async saveProviderConfig(input: { provider: string; baseUrl?: string; model?: string; apiKey?: string }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/providers", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.provider && typeof value.provider === "object" ? value.provider as Record<string, unknown> : value;
+  }
+
+  async testProvider(input: { provider: string; baseUrl?: string; apiKey?: string }): Promise<{ ok: boolean; models: number }> {
+    const { payload } = await this.request("/v1/providers/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return { ok: value.ok === true, models: Number(value.models ?? 0) };
+  }
+
   async createTool(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/tools", {
       method: "POST",

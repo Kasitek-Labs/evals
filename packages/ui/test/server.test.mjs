@@ -919,6 +919,46 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("stores provider configs encrypted via the settings API", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const name = `Smoke Provider ${Date.now()}`;
+    try {
+      const created = await json("/api/settings/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, preset: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "smoke-model", apiKey: "sk-smoke-1234" }),
+      });
+      expect(created.response.status).toBe(201);
+      const id = created.body.provider.id;
+      expect(created.body.provider.maskedKey).toBe("••••1234");
+      expect(JSON.stringify(created.body)).not.toContain("sk-smoke-1234");
+
+      const listed = await json("/api/settings/providers");
+      expect(listed.body.secretsConfigured).toBe(true);
+      expect(listed.body.providers.some((p) => p.id === id)).toBe(true);
+
+      const models = await json(`/api/settings/providers/${id}/models`);
+      expect(models.response.status).toBe(502);
+
+      const updated = await json(`/api/settings/providers/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "smoke-2" }),
+      });
+      expect(updated.body.provider.model).toBe("smoke-2");
+      expect(updated.body.provider.maskedKey).toBe("••••1234");
+
+      const deleted = await json(`/api/settings/providers/${id}`, { method: "DELETE" });
+      expect(deleted.body.deleted).toBe(true);
+      const relisted = await json("/api/settings/providers");
+      expect(relisted.body.providers.some((p) => p.id === id)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
   it("runs from a standalone data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
     await mkdir(join(dir, "suites"), { recursive: true });

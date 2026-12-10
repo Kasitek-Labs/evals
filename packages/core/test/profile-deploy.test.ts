@@ -8,6 +8,9 @@ import { LocalArtifactStore } from "../src/artifacts/local.js";
 import type { AgentServerClient } from "../src/agent-server.js";
 import { deployStoredProfile, preflightProfileDeploy } from "../src/profile-deploy.js";
 import { SqliteEvalStore } from "../src/store/sqlite.js";
+import { createProviderConfig } from "../src/secrets.js";
+
+process.env.EVALS_SECRETS_KEY ??= "test-vault-key";
 
 const DOC = "# Refund policy\n\n30 days.\n";
 
@@ -17,6 +20,15 @@ class FakeClient {
   bases: Array<Record<string, unknown>> = [];
   configs: Array<Record<string, unknown>> = [];
   uploads: Array<{ kbId: string; filename: string; text: string }> = [];
+  savedProviderConfigs: Array<Record<string, unknown>> = [];
+  async saveProviderConfig(input: Record<string, unknown>) {
+    this.savedProviderConfigs.push(input);
+    this.providerConfigResult = {
+      provider: { provider: String(input.provider), hasApiKey: true, model: String(input.model ?? "") },
+      presets: this.providerConfigResult.presets,
+    };
+    return {};
+  }
   createdAgents = 0;
   createdVersions = 0;
 
@@ -107,7 +119,20 @@ async function setup(profile = storedProfile()) {
   await store.init();
   const artifacts = new LocalArtifactStore(join(dir, "results"));
   await artifacts.put(`documents/${createHash("sha256").update(DOC).digest("hex")}/refund-policy.md`, DOC);
-  await store.saveAgentProfile(profile);
+  const vault = await createProviderConfig(store, {
+    name: "OpenRouter main",
+    preset: "openrouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "openrouter/free",
+    apiKey: "vault-key-9999",
+  });
+  await store.saveAgentProfile({
+    ...profile,
+    agent: {
+      ...profile.agent,
+      model: { ...profile.agent.model, providerConfigId: vault.id },
+    },
+  });
   const connection = {
     id: "conn-1",
     label: "Local Docker server",
@@ -319,6 +344,34 @@ describe("stored profile deploy", () => {
       });
       expect(mismatched.ok).toBe(false);
       expect(mismatched.checks.find((c) => c.name === "provider")?.detail).toContain("provider mismatch");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("pushes the vault provider config to an unconfigured server at deploy", async () => {
+    const { store, artifacts, connection } = await setup();
+    try {
+      const fake = new FakeClient();
+      fake.providerConfigResult = { provider: null, presets: [] };
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      const deployed = await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        credentials: { search_api_key: "sentinel-secret" },
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(deployed.deployment.status).toBe("deployed");
+      expect(fake.savedProviderConfigs).toHaveLength(1);
+      expect(fake.savedProviderConfigs[0]?.provider).toBe("openrouter");
+      expect(fake.savedProviderConfigs[0]?.apiKey).toBe("vault-key-9999");
+      expect(JSON.stringify(await store.listProviderConfigs())).not.toContain("vault-key-9999");
     } finally {
       store.close();
     }

@@ -600,7 +600,7 @@ export type AgentProfileSource = "manual" | "import" | "file" | "export";
 export interface StoredAgentConfig {
   name: string;
   instructions: string;
-  model: { model: string; provider?: string };
+  model: { model: string; provider?: string; providerConfigId?: string };
   builtinTools?: string[];
   tools?: JsonObject[];
   knowledgeBases?: StoredKnowledgeBase[];
@@ -620,6 +620,18 @@ export interface StoredAgentProfile {
   credentials?: CredentialSlot[];
   requires?: FeatureRequirements;
   source: AgentProfileSource;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderConfigRecord {
+  id: string;
+  name: string;
+  preset: string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  maskedKey: string | null;
   createdAt: string;
   updatedAt: string;
 }

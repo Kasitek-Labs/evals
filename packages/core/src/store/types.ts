@@ -76,6 +76,8 @@ export interface SaveAnnotationInput {
   reviewer?: string;
 }
 
+import type { StoredProviderConfig } from "../secrets.js";
+
 export interface EvalStore {
   init(): Promise<void>;
   saveSuiteSnapshot(record: SuiteSnapshotRecord): Promise<void>;
@@ -103,6 +105,10 @@ export interface EvalStore {
   listAgentProfiles(): Promise<StoredAgentProfile[]>;
   saveProfileDeployment(record: ProfileDeploymentRecord): Promise<void>;
   listProfileDeployments(filter?: ProfileDeploymentFilter): Promise<ProfileDeploymentRecord[]>;
+  saveProviderConfig(record: StoredProviderConfig): Promise<void>;
+  getProviderConfig(id: string): Promise<StoredProviderConfig | undefined>;
+  listProviderConfigs(): Promise<StoredProviderConfig[]>;
+  deleteProviderConfig(id: string): Promise<boolean>;
   close(): void | Promise<void>;
 }
 

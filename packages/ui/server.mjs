@@ -1418,6 +1418,96 @@ export function createUiServer(options = {}) {
         });
       }
 
+      if (url.pathname === "/api/settings/providers" && request.method === "GET") {
+        const store = await getStore();
+        const providers = (await store.listProviderConfigs()).map((record) => core.publicProviderConfig(record));
+        return send(response, 200, { secretsConfigured: core.secretsConfigured(), providers });
+      }
+      if (url.pathname === "/api/settings/providers" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.createProviderConfig(store, {
+            name: String(input.name ?? ""),
+            preset: String(input.preset ?? ""),
+            baseUrl: String(input.baseUrl ?? ""),
+            model: String(input.model ?? ""),
+            apiKey: input.apiKey ? String(input.apiKey) : undefined,
+          });
+          return send(response, 201, { provider: core.publicProviderConfig(record) });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname === "/api/settings/providers/test" && request.method === "POST") {
+        const input = await body(request);
+        const core2 = await coreModule();
+        try {
+          const transport = (await core2.loadConnections(connectionsPath(root)))[0];
+          if (!transport) return send(response, 400, { error: "connect a server first to test provider connections through it" });
+          const client = new core2.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
+          const result = await client.testProvider({
+            provider: String(input.preset ?? input.provider ?? ""),
+            baseUrl: String(input.baseUrl ?? ""),
+            apiKey: String(input.apiKey ?? ""),
+          });
+          return send(response, 200, result);
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/providers/") && url.pathname.endsWith("/test") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/providers/".length, -"/test".length));
+        const store = await getStore();
+        try {
+          const resolved = await core.resolveProviderCredentials(store, id);
+          if (!resolved) return send(response, 404, { error: "provider config not found" });
+          const transport = (await core.loadConnections(connectionsPath(root)))[0];
+          if (!transport) return send(response, 400, { error: "connect a server first to test provider connections through it" });
+          const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
+          const result = await client.testProvider({ provider: resolved.preset, baseUrl: resolved.baseUrl, apiKey: resolved.apiKey });
+          return send(response, 200, result);
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/providers/") && url.pathname.endsWith("/models") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/providers/".length, -"/models".length));
+        const store = await getStore();
+        try {
+          const result = await core.fetchVaultProviderModels(store, id);
+          return send(response, 200, result);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /not found/.test(message) ? 404 : 502, { error: message });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/providers/") && request.method === "PUT") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/providers/".length));
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.updateProviderConfig(store, id, {
+            name: input.name !== undefined ? String(input.name) : undefined,
+            preset: input.preset !== undefined ? String(input.preset) : undefined,
+            baseUrl: input.baseUrl !== undefined ? String(input.baseUrl) : undefined,
+            model: input.model !== undefined ? String(input.model) : undefined,
+            apiKey: input.apiKey ? String(input.apiKey) : undefined,
+          });
+          return send(response, 200, { provider: core.publicProviderConfig(record) });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /not found/.test(message) ? 404 : 400, { error: message });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/providers/") && request.method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/providers/".length));
+        const store = await getStore();
+        const deleted = await store.deleteProviderConfig(id);
+        if (!deleted) return send(response, 404, { error: "provider config not found" });
+        return send(response, 200, { deleted: true });
+      }
+
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
         const input = await body(request);
         const connectionId = String(input.connectionId ?? "");

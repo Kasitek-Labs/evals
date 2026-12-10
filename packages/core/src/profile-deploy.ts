@@ -8,6 +8,7 @@ import type { ArtifactStore } from "./artifacts/types.js";
 import { getConnection, type AgentConnection } from "./connections.js";
 import type { RuntimeStartProgress } from "./managed-runtime.js";
 import { deployAgentProfile, uploadKnowledgeDocuments, type AgentProfile, type ProfileApplicationResult } from "./profiles.js";
+import { resolveProviderCredentials } from "./secrets.js";
 import type { EvalStore } from "./store/types.js";
 
 export interface ProfileDeployCheck {
@@ -110,6 +111,28 @@ export interface PreflightProfileDeployOptions {
   artifacts: ArtifactStore;
   credentials?: Record<string, string>;
   client?: AgentServerClient;
+  store?: EvalStore;
+}
+
+async function ensureProviderOnServer(
+  client: AgentServerClient,
+  vault: { preset: string; baseUrl: string; model: string; apiKey: string },
+  profileModel: string,
+): Promise<boolean> {
+  let current: Record<string, unknown> | null = null;
+  try {
+    current = (await client.providerConfig()).provider;
+  } catch {
+    current = null;
+  }
+  if (current && String(current.provider) === vault.preset && current.hasApiKey !== false) return false;
+  await client.saveProviderConfig({
+    provider: vault.preset,
+    baseUrl: vault.baseUrl,
+    model: profileModel || vault.model,
+    apiKey: vault.apiKey || undefined,
+  });
+  return true;
 }
 
 export async function preflightProfileDeploy(options: PreflightProfileDeployOptions): Promise<ProfilePreflightResult> {
@@ -132,7 +155,17 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     push("identity", false, errorMessage(error));
   }
 
-  try {
+  const vaultConfigId = stored.agent.model.providerConfigId;
+  if (vaultConfigId && options.store) {
+    const vault = await options.store.getProviderConfig(vaultConfigId).catch(() => undefined);
+    push(
+      "provider",
+      Boolean(vault),
+      vault
+        ? `provider config ${vault.name} (${vault.preset}) in vault — will be configured on this server at deploy`
+        : `provider config ${vaultConfigId} not found in vault — create it in Settings`,
+    );
+  } else try {
     const { provider: configured, presets } = await client.providerConfig();
     const wanted = stored.agent.model.provider;
     if (!configured) {
@@ -255,6 +288,7 @@ export async function deployStoredProfile(
     artifacts,
     credentials: options.credentials,
     client,
+    store,
   });
   let saved = false;
   const saveFailed = async (message: string): Promise<ProfileDeploymentRecord> => {
@@ -282,7 +316,14 @@ export async function deployStoredProfile(
   }
 
   try {
-    emit("Knowledge bases", 25);
+    if (stored.agent.model.providerConfigId) {
+      const vault = await resolveProviderCredentials(store, stored.agent.model.providerConfigId);
+      if (!vault) throw new Error(`provider config not found in vault: ${stored.agent.model.providerConfigId}`);
+      emit("Configuring provider", 20, `Configuring ${vault.preset} on server`);
+      const pushed = await ensureProviderOnServer(client, vault, stored.agent.model.model);
+      emit("Configuring provider", 24, pushed ? `Configured ${vault.preset} on server` : `Provider ${vault.preset} already configured on server`);
+    }
+    emit("Knowledge bases", 30);
     const knowledgeBaseIds: string[] = [];
     for (const kb of stored.agent.knowledgeBases ?? []) {
       const existing = (await client.knowledgeBases()).find((item) => textValue(item.name) === kb.name);
