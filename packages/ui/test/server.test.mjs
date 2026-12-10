@@ -804,6 +804,113 @@ describe("Evals UI server", () => {
     expect(importedBody.profile.credentials[0]).not.toHaveProperty("value");
   });
 
+  it("preflights and deploys a stored profile with credential slots", async () => {
+    const stubConfigs = [];
+    const stub = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (code, value) => { response.writeHead(code, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      let parsed = {};
+      try { parsed = body ? JSON.parse(body) : {}; } catch { parsed = {}; }
+      if (url.pathname === "/health") return send(200, { status: "ok" });
+      if (url.pathname === "/ready") return send(200, {});
+      if (url.pathname === "/v1/auth/me") return send(200, { tenantId: "tenant-1", principalId: "eval", role: "admin", grants: [] });
+      if (url.pathname === "/v1/knowledge-bases" && request.method === "GET") return send(200, { knowledgeBases: [] });
+      if (url.pathname === "/v1/knowledge-bases" && request.method === "POST") return send(201, { knowledgeBase: { id: "kb-1", name: parsed.name } });
+      if (url.pathname.includes("/upload-sessions") && url.pathname.endsWith("/complete")) return send(200, {});
+      if (url.pathname.includes("/upload-sessions") && request.method === "POST") return send(201, { uploadSession: { id: "up-1" } });
+      if (url.pathname.includes("/upload-sessions")) return send(200, {});
+      if (url.pathname.endsWith("/documents")) return send(200, { documents: [] });
+      if (url.pathname.endsWith("/jobs")) return send(200, { jobs: [] });
+      if (url.pathname === "/v1/tools") return send(200, { tools: [{ id: "tool-1", name: "search_knowledge" }] });
+      if (url.pathname === "/v1/agents" && request.method === "GET") return send(200, { agents: [] });
+      if (url.pathname === "/v1/agents" && request.method === "POST") {
+        stubConfigs.push(parsed.config);
+        return send(201, { id: "agent-1", versionId: "ver-1", version: 1 });
+      }
+      if (url.pathname.startsWith("/v1/agents/") && url.pathname.endsWith("/deploy")) return send(200, { id: "dep-1" });
+      return send(404, { error: { message: `stub 404 ${url.pathname}` } });
+    });
+    await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const stubBase = `http://127.0.0.1:${stub.address().port}/`;
+      const connected = await json("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: stubBase, apiKey: "test-key" }),
+      });
+      expect(connected.response.status).toBe(201);
+      const connectionId = connected.body.connection.id;
+
+      const upload = await fetch(`${baseUrl}/api/agent-profiles/new/documents?filename=note.md`, {
+        method: "POST",
+        body: "# Deploy note\n",
+      });
+      expect(upload.status).toBe(201);
+      const uploaded = await upload.json();
+
+      const draft = {
+        id: "deploy-ui-agent",
+        title: "Deploy UI Agent",
+        agent: {
+          name: "Deploy UI Agent",
+          instructions: "Help politely.",
+          model: { model: "openrouter/free" },
+          tools: [{ name: "search" }],
+          knowledgeBases: [{ name: "Notes", documents: [uploaded.document] }],
+        },
+        credentials: [{ name: "search_api_key", label: "Search API key", required: true, target: "agent.tools[search].credentials.apiKey" }],
+        requires: { features: ["knowledge_bases", "tools"], toolRefs: ["search_knowledge"] },
+      };
+      const saved = await json("/api/agent-profiles", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ draft }),
+      });
+      expect(saved.response.status).toBe(201);
+
+      const missing = await json("/api/agent-profiles/deploy-ui-agent/preflight", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connectionId, credentials: {} }),
+      });
+      expect(missing.response.status).toBe(200);
+      expect(missing.body.preflight.ok).toBe(false);
+      expect(missing.body.preflight.checks.find((c) => c.name === "credential:search_api_key")?.ok).toBe(false);
+
+      const ready = await json("/api/agent-profiles/deploy-ui-agent/preflight", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connectionId, credentials: { search_api_key: "sentinel-value" } }),
+      });
+      expect(ready.body.preflight.ok).toBe(true);
+
+      const started = await json("/api/agent-profiles/deploy-ui-agent/deploy", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connectionId, credentials: { search_api_key: "sentinel-value" } }),
+      });
+      expect(started.response.status).toBe(202);
+      let job;
+      for (let attempt = 0; attempt < 75; attempt += 1) {
+        job = (await json(`/api/agent-profile-deployments/${started.body.jobId}`)).body;
+        if (job.status === "ready" || job.status === "error") break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      expect(job.status).toBe("ready");
+      expect(job.deployment.agentId).toBe("agent-1");
+      expect(stubConfigs[0].tools[0].credentials.apiKey).toBe("sentinel-value");
+      expect(JSON.stringify(job)).not.toContain("sentinel-value");
+
+      const deployments = await json("/api/agent-profiles/deploy-ui-agent/deployments");
+      expect(deployments.body.deployments.some((d) => d.status === "deployed" && d.agentId === "agent-1")).toBe(true);
+      expect(JSON.stringify(deployments.body)).not.toContain("sentinel-value");
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+    }
+  });
+
   it("runs from a standalone data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
     await mkdir(join(dir, "suites"), { recursive: true });

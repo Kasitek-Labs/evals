@@ -15,6 +15,7 @@ const DEFAULT_DATA_DIR = resolve(process.env.EVALS_DATA_DIR ?? process.cwd());
 const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
 const RUNTIME_START_JOBS = new Map();
+const AGENT_PROFILE_DEPLOY_JOBS = new Map();
 const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -1310,6 +1311,11 @@ export function createUiServer(options = {}) {
           await rm(dir, { recursive: true, force: true }).catch(() => undefined);
         }
       }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/deployments") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/deployments".length));
+        const store = await getStore();
+        return send(response, 200, { deployments: await store.listProfileDeployments({ profileId: id, limit: 50 }) });
+      }
       if (url.pathname.startsWith("/api/agent-profiles/") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length));
         if (!id || id.includes("/")) return send(response, 404, { error: "agent profile not found" });
@@ -1317,6 +1323,86 @@ export function createUiServer(options = {}) {
         const profile = await store.getAgentProfile(id);
         if (!profile) return send(response, 404, { error: "agent profile not found" });
         return send(response, 200, { profile });
+      }
+
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/preflight") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/preflight".length));
+        const input = await body(request);
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        const stored = await store.getAgentProfile(id);
+        if (!stored) return send(response, 404, { error: "agent profile not found" });
+        const connection = await core.getConnection(String(input.connectionId ?? ""), connectionsPath(root));
+        if (!connection) return send(response, 404, { error: "connection not found" });
+        const client = new core.AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+        const credentials = input.credentials && typeof input.credentials === "object" ? input.credentials : {};
+        const preflight = await core.preflightProfileDeploy({ stored, connection, artifacts, credentials, client });
+        return send(response, 200, { preflight });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/deploy") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/deploy".length));
+        const input = await body(request);
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        const stored = await store.getAgentProfile(id);
+        if (!stored) return send(response, 404, { error: "agent profile not found" });
+        const connectionId = String(input.connectionId ?? "");
+        const connection = await core.getConnection(connectionId, connectionsPath(root));
+        if (!connection) return send(response, 404, { error: "connection not found" });
+        for (const [jobId, job] of AGENT_PROFILE_DEPLOY_JOBS) {
+          if (job.status !== "running") AGENT_PROFILE_DEPLOY_JOBS.delete(jobId);
+        }
+        const job = {
+          id: randomUUID(),
+          status: "running",
+          phase: "Preflight",
+          percent: 10,
+          lines: [],
+          error: null,
+          preflight: null,
+          deployment: null,
+        };
+        AGENT_PROFILE_DEPLOY_JOBS.set(job.id, job);
+        const credentials = input.credentials && typeof input.credentials === "object" ? input.credentials : undefined;
+        core.deployStoredProfile(store, artifacts, id, {
+          connectionId,
+          credentials,
+          connectionsPath: connectionsPath(root),
+          onProgress: (event) => {
+            job.phase = event.phase;
+            job.percent = event.percent;
+            if (event.line) {
+              job.lines.push(event.line);
+              if (job.lines.length > 300) job.lines.splice(0, job.lines.length - 300);
+            }
+          },
+        }).then((result) => {
+          job.status = "ready";
+          job.phase = "Ready";
+          job.percent = 100;
+          job.preflight = result.preflight;
+          job.deployment = result.deployment;
+        }).catch((error) => {
+          job.status = "error";
+          job.phase = "Failed";
+          job.error = error instanceof Error ? error.message : String(error);
+        });
+        return send(response, 202, { jobId: job.id, status: job.status });
+      }
+      if (url.pathname.startsWith("/api/agent-profile-deployments/") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profile-deployments/".length));
+        const job = AGENT_PROFILE_DEPLOY_JOBS.get(id);
+        if (!job) return send(response, 404, { error: "agent profile deploy job not found" });
+        return send(response, 200, {
+          jobId: job.id,
+          status: job.status,
+          phase: job.phase,
+          percent: job.percent,
+          lines: job.lines,
+          error: job.error,
+          preflight: job.preflight,
+          deployment: job.deployment,
+        });
       }
 
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
