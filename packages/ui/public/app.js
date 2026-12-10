@@ -1452,17 +1452,23 @@ function openRunDialog() {
   }
 
   const connectionSelect = $("run-connection");
-  connectionSelect.replaceChildren();
-  option(connectionSelect, "", "Choose a server");
-  for (const connection of state.connections) {
-    const online = connection.health?.status === "online";
-    const item = option(connectionSelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
-    item.disabled = !online;
-  }
-  const preferred = state.connections.find((connection) =>
-    connection.id === detail.settings?.connectionId && connection.health?.status === "online",
-  );
-  connectionSelect.value = preferred?.id || "";
+  const populateConnections = () => {
+    const current = connectionSelect.value;
+    connectionSelect.replaceChildren();
+    option(connectionSelect, "", "Choose a server");
+    for (const connection of state.connections) {
+      const online = connection.health?.status === "online";
+      const item = option(connectionSelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
+      item.disabled = !online;
+    }
+    const preferred = state.connections.find((connection) =>
+      connection.id === detail.settings?.connectionId && connection.health?.status === "online",
+    );
+    const currentConnection = state.connections.find((connection) => connection.id === current);
+    connectionSelect.value = currentConnection?.id || preferred?.id || onlineConnections()[0]?.id || "";
+    updatePreflight();
+  };
+  populateConnections();
   $("run-trials").value = String(detail.settings?.trials || 1);
   $("run-concurrency").value = String(detail.settings?.concurrency || 4);
   connectionSelect.onchange = updatePreflight;
@@ -1470,6 +1476,13 @@ function openRunDialog() {
   $("run-start").textContent = "Start run";
   updatePreflight();
   openDialog("run-dialog");
+  if (onlineConnections().length === 0) {
+    void loadBase({ freshHealth: true })
+      .then(() => {
+        if ($("run-dialog")?.open) populateConnections();
+      })
+      .catch(() => undefined);
+  }
 }
 
 async function startProfileRun(event) {
