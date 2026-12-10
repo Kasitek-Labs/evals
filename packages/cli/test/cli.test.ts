@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -201,6 +201,47 @@ describe("evals CLI", () => {
     expect(await main(["init", dir])).toBe(0);
     expect(logs.at(-2)).toContain("0 file(s) created");
     expect(await readFile(join(dir, "targets", "fixture.yaml"), "utf8")).toBe("id: custom\n");
+  });
+
+  it("migrates file profiles and round-trips them through the profile CLI", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-profile-cli-"));
+    await mkdir(join(dir, "profiles", "fixtures", "notes"), { recursive: true });
+    await writeFile(join(dir, "profiles", "fixtures", "notes", "note.md"), "# Hello\n", "utf8");
+    await writeFile(join(dir, "profiles", "tiny.json"), JSON.stringify({
+      schemaVersion: "1.0",
+      id: "tiny-agent",
+      title: "Tiny Agent",
+      agent: {
+        name: "Tiny",
+        instructions: "Be helpful.",
+        model: { model: "openrouter/free" },
+        knowledgeBases: [{ name: "Notes", documents: ["fixtures/notes/*.md"] }],
+      },
+    }), "utf8");
+    const cli = join(process.cwd(), "packages/cli/dist/cli.js");
+    const run = (args: string[], cwd = dir) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+
+    const listed = run(["profile", "list", "--json"]);
+    expect(listed.status).toBe(0);
+    const profiles = JSON.parse(listed.stdout).data.profiles as Array<{ id: string; revision: number }>;
+    expect(profiles).toEqual([expect.objectContaining({ id: "tiny-agent", revision: 1 })]);
+
+    const shown = run(["profile", "show", "tiny-agent", "--json"]);
+    expect(shown.status).toBe(0);
+    expect(JSON.parse(shown.stdout).data.id).toBe("tiny-agent");
+
+    const zipPath = join(dir, "tiny.bundle.zip");
+    const exported = run(["profile", "export", "tiny-agent", "--out", zipPath]);
+    expect(exported.status).toBe(0);
+    expect(await readFile(zipPath)).toBeDefined();
+
+    const dir2 = await mkdtemp(join(tmpdir(), "evals-profile-cli-2-"));
+    const imported = run(["profile", "import", zipPath, "--json"], dir2);
+    expect(imported.status).toBe(0);
+    const relisted = run(["profile", "list", "--json"], dir2);
+    expect(JSON.parse(relisted.stdout).data.profiles).toEqual([
+      expect.objectContaining({ id: "tiny-agent", revision: 1 }),
+    ]);
   });
 
   it("runs when invoked through a symlink", async () => {

@@ -24,8 +24,12 @@ import {
   createEvalStore,
   diffAtifTrajectories,
   gradeTrial,
+  exportProfileBundle,
   importBundle,
   importBundles,
+  importFileProfile,
+  importFileProfiles,
+  importProfileBundle,
   listConnectedAgents,
   listManagedRuntimes,
   loadConnections,
@@ -86,6 +90,9 @@ function usage(): string {
   evals connections [--json]
   evals agents [--connection ID] [--json]
   evals profile list [--json]
+  evals profile show <id> [--json]
+  evals profile import <bundleDirOrZipOrJson> [--json]
+  evals profile export <id> [--out DIR_OR_ZIP] [--json]
   evals profile apply <file> --connection <id> [--json]
   evals runtime start [--keep] [--json]
   evals runtime list [--json]
@@ -234,34 +241,105 @@ async function agentsCommand(parsed: Parsed): Promise<number> {
   return 0;
 }
 
+async function openProfileStore(flags: Flags): Promise<{ store: EvalStore; artifacts: Awaited<ReturnType<typeof createArtifactStore>> }> {
+  const store = await createEvalStore({
+    path: has(flags, "no-db") ? ":memory:" : flag(flags, "db"),
+    forceLocal: has(flags, "no-db"),
+  });
+  const artifacts = await createArtifactStore({
+    root: process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results"),
+  });
+  return { store, artifacts };
+}
+
 async function profileCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0] ?? "list";
+
   if (action === "apply") {
     const profilePath = parsed.positionals[1];
     const connectionId = flag(parsed.flags, "connection");
     if (!profilePath || !connectionId) throw new CliError("profile apply requires <file> and --connection <id>", 2);
+    // Best effort: record the file profile in the store before applying it.
+    const { store, artifacts } = await openProfileStore(parsed.flags);
+    try {
+      await importFileProfile(store, artifacts, resolve(profilePath)).catch(() => undefined);
+    } finally {
+      await store.close();
+    }
     const result = await applyAgentProfile({ connectionId, profilePath });
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
     else console.log(`applied ${result.profileId} -> agent ${result.agentId} v${result.version} (${result.createdAgent ? "created" : result.createdVersion ? "new version" : "unchanged"})`);
     return 0;
   }
-  if (action === "list") {
-    const directory = join(process.cwd(), "profiles");
-    const entries = (await readdir(directory, { withFileTypes: true }).catch(() => []))
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-      .map((entry) => entry.name)
-      .sort();
-    const profiles = [];
-    for (const entry of entries) {
-      const raw = JSON.parse(await readFile(join(directory, entry), "utf8"));
-      const profile = (await import("@kasitek/evals-core")).validateAgentProfile(raw);
-      profiles.push({ file: join("profiles", entry), id: profile.id, title: profile.title, agent: profile.agent.name, model: profile.agent.model.model });
+
+  const { store, artifacts } = await openProfileStore(parsed.flags);
+  try {
+    await importFileProfiles(store, artifacts, join(process.cwd(), "profiles")).catch(() => undefined);
+
+    if (action === "list") {
+      const profiles = (await store.listAgentProfiles()).map((profile) => ({
+        id: profile.id,
+        revision: profile.revision,
+        contentHash: profile.contentHash,
+        title: profile.title,
+        agent: profile.agent.name,
+        model: profile.agent.model.model,
+        source: profile.source,
+      }));
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { profiles } }));
+      else if (profiles.length === 0) console.log("no agent profiles");
+      else for (const profile of profiles) {
+        console.log(`${profile.id}  r${profile.revision}  ${profile.title}  ${profile.agent}  ${profile.model}  ${profile.contentHash.slice(0, 8)}`);
+      }
+      return 0;
     }
-    if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { profiles } }));
-    else for (const profile of profiles) console.log(`${profile.id}  ${profile.title}  ${profile.agent}  ${profile.model}  ${profile.file}`);
-    return 0;
+
+    if (action === "show") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile show requires <id>", 2);
+      const profile = await store.getAgentProfile(id);
+      if (!profile) throw new CliError(`agent profile not found: ${id}`, 2);
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: profile }));
+      } else {
+        console.log(`${profile.id}  r${profile.revision}  ${profile.contentHash.slice(0, 12)}`);
+        console.log(`  ${profile.title} · ${profile.agent.name} · ${profile.agent.model.model}`);
+        for (const kb of profile.agent.knowledgeBases ?? []) {
+          console.log(`  kb ${kb.name}: ${kb.documents.map((doc) => doc.name).join(", ") || "no documents"}`);
+        }
+        for (const slot of profile.credentials ?? []) {
+          console.log(`  credential slot ${slot.name} (${slot.label})${slot.required ? " required" : ""}`);
+        }
+      }
+      return 0;
+    }
+
+    if (action === "import") {
+      const input = parsed.positionals[1];
+      if (!input) throw new CliError("profile import requires <bundleDirOrZipOrJson>", 2);
+      const result = await importProfileBundle(store, artifacts, resolve(input));
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: { profileId: result.profile.id, revision: result.profile.revision, contentHash: result.profile.contentHash, createdRevision: result.createdRevision } }));
+      } else {
+        console.log(`imported ${result.profile.id} r${result.profile.revision} (${result.createdRevision ? "new revision" : "unchanged"})`);
+      }
+      return 0;
+    }
+
+    if (action === "export") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile export requires <id> [--out DIR_OR_ZIP]", 2);
+      const target = resolve(flag(parsed.flags, "out") ?? `${id}.bundle`);
+      const result = await exportProfileBundle(store, artifacts, id, target);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`exported ${id} -> ${result.target} (${result.files.length} files)`);
+      return 0;
+    }
+
+    throw new CliError(`unknown profile action: ${action}`, 2);
+  } finally {
+    await store.close();
   }
-  throw new CliError(`unknown profile action: ${action}`, 2);
 }
 
 async function runtimeCommand(parsed: Parsed): Promise<number> {

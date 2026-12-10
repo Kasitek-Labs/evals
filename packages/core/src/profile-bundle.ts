@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parse as parseYaml } from "yaml";
 import { unzipSync, zipSync } from "fflate";
 import type {
   CredentialSlot,
@@ -320,13 +321,12 @@ export interface ImportProfileBundleOptions {
   now?: string;
 }
 
-export async function importProfileBundle(
+export async function importProfileContents(
   store: EvalStore,
   artifacts: ArtifactStore,
-  input: string | Uint8Array,
+  contents: ProfileBundleContents,
   options: ImportProfileBundleOptions = {},
 ): Promise<ImportProfileBundleResult> {
-  const contents = await readProfileBundle(input, { limits: options.limits });
   const { profile, manifest } = contents;
   const storedBases: StoredKnowledgeBase[] = [];
   let importedDocuments = 0;
@@ -394,6 +394,16 @@ export async function importProfileBundle(
   };
   await store.saveAgentProfile(record);
   return { profile: record, importedDocuments, createdRevision: true };
+}
+
+export async function importProfileBundle(
+  store: EvalStore,
+  artifacts: ArtifactStore,
+  input: string | Uint8Array,
+  options: ImportProfileBundleOptions = {},
+): Promise<ImportProfileBundleResult> {
+  const contents = await readProfileBundle(input, { limits: options.limits });
+  return importProfileContents(store, artifacts, contents, options);
 }
 
 export interface ExportProfileBundleResult {
@@ -475,4 +485,124 @@ export async function exportProfileBundle(
     await writeFile(destination, bytes);
   }
   return { target, files };
+}
+
+export interface ImportFileProfilesResult {
+  profiles: StoredAgentProfile[];
+  revisionsCreated: number;
+  errors: Array<{ file: string; message: string }>;
+}
+
+async function expandLegacyDocuments(profilePath: string, patterns: string[]): Promise<string[]> {
+  const base = dirname(resolve(profilePath));
+  const files = new Set<string>();
+  for (const pattern of patterns) {
+    if (pattern.includes("*")) {
+      const directory = resolve(base, dirname(pattern));
+      const namePattern = basename(pattern);
+      const regex = new RegExp(`^${namePattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+      for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+        if (entry.isFile() && regex.test(entry.name)) files.add(join(directory, entry.name));
+      }
+      continue;
+    }
+    files.add(isAbsolute(pattern) ? pattern : resolve(base, pattern));
+  }
+  return [...files].sort();
+}
+
+/**
+ * Import one legacy workspace profile file (JSON/YAML, KB documents referenced by
+ * path or single-segment glob relative to the profile file) into the store.
+ */
+export async function importFileProfile(
+  store: EvalStore,
+  artifacts: ArtifactStore,
+  profilePath: string,
+  options: ImportProfileBundleOptions = {},
+): Promise<ImportProfileBundleResult> {
+  const text = await readFile(profilePath, "utf8");
+  const raw = (/\.(ya?ml)$/i.test(profilePath) ? parseYaml(text) : JSON.parse(text)) as Record<string, unknown>;
+  const inline = extractInlineDocuments(raw);
+  const validated = validateAgentProfile(raw);
+  const documents = new Map<string, Uint8Array>(inline);
+  const kbSpecs: NonNullable<AgentProfile["agent"]["knowledgeBases"]> = [];
+  for (const kb of validated.agent.knowledgeBases ?? []) {
+    const bundlePaths: string[] = [];
+    for (const doc of kb.documents ?? []) {
+      const safe = safeRelativePath(doc);
+      if (documents.has(safe)) {
+        bundlePaths.push(safe);
+        continue;
+      }
+      const expanded = await expandLegacyDocuments(profilePath, [doc]);
+      const readable = expanded.filter((path) => !path.includes("*"));
+      if (readable.length === 0) {
+        throw new Error(`no documents matched for knowledge base ${kb.name}`);
+      }
+      for (const absolute of readable) {
+        const bundlePath = safeRelativePath(`documents/${kb.name}/${basename(absolute)}`);
+        const bytes = new Uint8Array(await readFile(absolute));
+        const existing = documents.get(bundlePath);
+        if (existing && sha256(existing) !== sha256(bytes)) {
+          throw new Error(`duplicate bundle document with different content: ${bundlePath}`);
+        }
+        documents.set(bundlePath, bytes);
+        bundlePaths.push(bundlePath);
+      }
+    }
+    kbSpecs.push({ ...kb, documents: bundlePaths });
+  }
+  const profile: AgentProfile = {
+    ...validated,
+    agent: {
+      ...validated.agent,
+      ...(kbSpecs.length > 0 ? { knowledgeBases: kbSpecs } : {}),
+    },
+  };
+  assertWithinLimits(documents, options.limits ?? PROFILE_BUNDLE_LIMITS);
+  return importProfileContents(
+    store,
+    artifacts,
+    { manifest: { bundleSchemaVersion: "1.0", profile }, profile, documents },
+    { ...options, source: options.source ?? "file" },
+  );
+}
+
+/**
+ * Import every profile file under a workspace `profiles/` directory (recursive).
+ * Per-file failures are collected instead of aborting the whole migration.
+ */
+export async function importFileProfiles(
+  store: EvalStore,
+  artifacts: ArtifactStore,
+  profilesDir: string,
+  options: ImportProfileBundleOptions = {},
+): Promise<ImportFileProfilesResult> {
+  const result: ImportFileProfilesResult = { profiles: [], revisionsCreated: 0, errors: [] };
+  const files: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile() && /\.(json|ya?ml)$/i.test(entry.name)) files.push(path);
+    }
+  };
+  await walk(profilesDir);
+  for (const file of files.sort()) {
+    try {
+      const imported = await importFileProfile(store, artifacts, file, options);
+      result.profiles.push(imported.profile);
+      if (imported.createdRevision) result.revisionsCreated += 1;
+    } catch (error) {
+      result.errors.push({
+        file: relative(profilesDir, file).split(sep).join("/"),
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  result.profiles.sort((a, b) => a.id.localeCompare(b.id));
+  return result;
 }
