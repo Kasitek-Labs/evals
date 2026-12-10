@@ -89,10 +89,12 @@
           <input id="builder-import-file" type="file" accept=".zip,.json" hidden>
           <button type="button" id="builder-export" class="button secondary" disabled>Export bundle</button>
           <button type="button" id="builder-validate" class="button secondary">Validate</button>
-          <button type="button" id="builder-save" class="button primary">Save profile</button>
+          <button type="button" id="builder-save" class="button secondary">Save profile</button>
+          <button type="button" id="builder-deploy" class="button primary" disabled>Deploy…</button>
         </div>
       </div>
       <p id="builder-status" class="field-hint" hidden></p>
+      <p id="builder-deploy-state" class="field-hint" hidden></p>
       <form id="builder-form">
         <section class="panel">
           <div class="panel-head"><h2>Basics</h2></div>
@@ -480,6 +482,36 @@
           <span id="connection-status" class="field-hint"></span>
         </div>
       </form>
+    </section>
+  </dialog>
+
+  <dialog id="deploy-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <p class="kicker">Deploy agent profile</p>
+        <h2 id="deploy-title">Deploy profile</h2>
+      </div>
+      <button type="button" class="sheet-close" data-close-dialog="deploy-dialog" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <label class="field">Server<select id="deploy-server"></select></label>
+      <p id="deploy-state" class="field-hint" hidden></p>
+      <div id="deploy-credentials"></div>
+      <div class="actions">
+        <button type="button" id="deploy-preflight-btn" class="button secondary">Run preflight</button>
+        <button type="button" id="deploy-start" class="button primary" disabled>Deploy</button>
+      </div>
+      <ul id="deploy-checks" class="deploy-checks"></ul>
+      <div id="deploy-progress-card" class="runtime-start-card" hidden>
+        <button type="button" id="deploy-progress-toggle" class="runtime-start-head" aria-expanded="false" aria-controls="deploy-logs">
+          <span class="runtime-start-dot"></span>
+          <span id="deploy-phase">Preflight…</span>
+          <span id="deploy-percent">0%</span>
+          <span class="runtime-start-chev">›</span>
+        </button>
+        <div class="runtime-start-track"><div id="deploy-bar" class="runtime-start-bar"></div></div>
+        <pre id="deploy-logs" class="log" hidden></pre>
+      </div>
     </section>
   </dialog>
 

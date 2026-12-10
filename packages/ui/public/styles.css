@@ -536,4 +536,9 @@ td.bad { color: var(--bad); }
 .runtime-start-head[aria-expanded="true"] .runtime-start-chev { transform: rotate(90deg); }
 .runtime-start-track { height: 6px; border-radius: 999px; background: var(--line); margin-top: 10px; overflow: hidden; }
 .runtime-start-bar { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width .3s ease; }
-#runtime-start-logs { margin-top: 10px; max-height: 220px; overflow: auto; }
+#runtime-start-logs, #deploy-logs { margin-top: 10px; max-height: 220px; overflow: auto; }
+.deploy-checks { list-style: none; margin: 12px 0 0; padding: 0; font-size: 13px; }
+.deploy-checks li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.deploy-checks li.ok { color: var(--good); }
+.deploy-checks li.fail { color: var(--bad); }
+.builder-slot-row input, .builder-kb input, .builder-kb textarea, #deploy-credentials input { flex: 1 1 160px; width: 100%; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14px; padding: 9px 10px; }

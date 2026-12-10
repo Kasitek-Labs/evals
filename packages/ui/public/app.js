@@ -427,6 +427,10 @@ function renderProfiles() {
     card.appendChild(el("p", "profile-agent", `${stored.agent?.name || stored.id} · ${stored.agent?.model?.model || ""}`));
     card.appendChild(el("p", "profile-meta", `Revision ${stored.revision} · ${String(stored.contentHash || "").slice(0, 8)} · ${stored.source || "stored"}`));
     const actions = el("div", "row-actions profile-actions");
+    const deploy = el("button", "button secondary", "Deploy");
+    deploy.type = "button";
+    deploy.addEventListener("click", () => void openDeployDialog(stored.id));
+    actions.appendChild(deploy);
     const edit = el("a", "button primary", "Edit");
     edit.href = `#/profiles/${encodeURIComponent(stored.id)}/edit`;
     actions.appendChild(edit);
@@ -2959,6 +2963,7 @@ function renderBuilder() {
   }
   $("builder-toolrefs").value = (draft.requires?.toolRefs || []).join(", ");
   $("builder-export").disabled = !savedId;
+  $("builder-deploy").disabled = !savedId;
   renderBuilderSlots();
   renderBuilderKnowledge();
 }
@@ -3022,6 +3027,197 @@ async function openProfileBuilder(id) {
     state.builderSavedId = "";
   }
   renderBuilder();
+  void refreshDeployStateLine();
+}
+
+async function refreshDeployStateLine() {
+  const line = $("deploy-state");
+  const builderLine = $("builder-deploy-state");
+  const profileId = state.deployProfileId || state.builderSavedId;
+  if (!line || !profileId) {
+    if (builderLine) builderLine.hidden = true;
+    return;
+  }
+  try {
+    const payload = await api(`/api/agent-profiles/${encodeURIComponent(profileId)}/deployments`);
+    const deployments = payload.deployments || [];
+    const describe = (record) => {
+      if (!record) return "Not deployed yet.";
+      const current = state.deployProfile || state.builder;
+      const drifted = current && record.contentHash !== current.contentHash;
+      return drifted
+        ? `Drifted — deployed hash ${String(record.contentHash || "").slice(0, 8)} differs from stored revision ${current.revision ?? "—"}. Redeploy to update.`
+        : `Deployed v${record.version ?? "—"} · ${String(record.contentHash || "").slice(0, 8)} · ${record.deployedAt || ""}`;
+    };
+    if (line && state.deployProfileId) {
+      const selectedServer = $("deploy-server")?.value;
+      const record = deployments.find((item) => item.connectionId === selectedServer && item.status === "deployed")
+        || deployments.find((item) => item.status === "deployed");
+      line.hidden = false;
+      line.classList.toggle("warn", Boolean(record && state.deployProfile && record.contentHash !== state.deployProfile.contentHash));
+      line.textContent = record ? describe(record) : "Not deployed to this server yet.";
+    }
+    if (builderLine && state.builderSavedId === profileId) {
+      const current = currentConnection();
+      const record = deployments.find((item) => item.connectionId === current?.id && item.status === "deployed")
+        || deployments.find((item) => item.status === "deployed");
+      builderLine.hidden = false;
+      builderLine.classList.toggle("warn", Boolean(record && state.builder && record.contentHash !== state.builder.contentHash));
+      builderLine.textContent = record ? describe(record) : "Not deployed yet — use Deploy to install it on a server.";
+    }
+  } catch {
+    // Deployment state is decorative; the dialog remains usable without it.
+  }
+}
+
+function resetDeployPreflight() {
+  state.deployPreflightOk = false;
+  $("deploy-checks").replaceChildren();
+  $("deploy-start").disabled = true;
+  const card = $("deploy-progress-card");
+  card.hidden = true;
+  card.classList.remove("done", "failed");
+}
+
+function collectDeployCredentials() {
+  const credentials = {};
+  for (const input of document.querySelectorAll("#deploy-credentials input[data-slot]")) {
+    if (input.value) credentials[input.dataset.slot] = input.value;
+  }
+  return credentials;
+}
+
+function renderDeployCredentials() {
+  const host = $("deploy-credentials");
+  host.replaceChildren();
+  for (const slot of state.deployProfile?.credentials || []) {
+    const label = el("label", "field", slot.label || slot.name);
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.dataset.slot = slot.name;
+    input.placeholder = slot.required ? "Required" : "Optional";
+    label.appendChild(input);
+    host.appendChild(label);
+  }
+}
+
+async function openDeployDialog(profileId) {
+  if (!profileId) return;
+  try {
+    const payload = await api(`/api/agent-profiles/${encodeURIComponent(profileId)}`);
+    state.deployProfileId = profileId;
+    state.deployProfile = payload.profile;
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  $("deploy-title").textContent = `Deploy ${state.deployProfile.title || profileId}`;
+  const select = $("deploy-server");
+  select.replaceChildren();
+  const online = onlineConnections();
+  if (online.length === 0) option(select, "", "No server online");
+  for (const connection of online) {
+    option(select, connection.id, `${displayServerLabel(connection)} — ${connection.baseUrl}`);
+  }
+  const current = currentConnection();
+  select.value = current?.id || "";
+  renderDeployCredentials();
+  resetDeployPreflight();
+  $("deploy-state").hidden = true;
+  openDialog("deploy-dialog");
+  void refreshDeployStateLine();
+}
+
+async function runDeployPreflight() {
+  const button = $("deploy-preflight-btn");
+  const connectionId = $("deploy-server").value;
+  if (!state.deployProfileId || !connectionId) {
+    toast("Choose a server first.");
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "Checking…";
+  try {
+    const payload = await api(`/api/agent-profiles/${encodeURIComponent(state.deployProfileId)}/preflight`, {
+      method: "POST",
+      body: { connectionId, credentials: collectDeployCredentials() },
+    });
+    const preflight = payload.preflight;
+    const list = $("deploy-checks");
+    list.replaceChildren();
+    for (const check of preflight.checks || []) {
+      list.appendChild(el("li", check.ok ? "ok" : "fail", `${check.ok ? "✓" : "✗"} ${check.name} — ${check.detail}`));
+    }
+    state.deployPreflightOk = preflight.ok === true;
+    $("deploy-start").disabled = !state.deployPreflightOk;
+    if (!state.deployPreflightOk) toast("Preflight failed — fix the checks above.");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Run preflight";
+  }
+}
+
+async function startDeployFromDialog() {
+  const profileId = state.deployProfileId;
+  const connectionId = $("deploy-server").value;
+  if (!profileId || !connectionId) return;
+  const button = $("deploy-start");
+  const card = $("deploy-progress-card");
+  const phaseEl = $("deploy-phase");
+  const percentEl = $("deploy-percent");
+  const bar = $("deploy-bar");
+  const logs = $("deploy-logs");
+  button.disabled = true;
+  card.hidden = false;
+  card.classList.remove("done", "failed");
+  logs.hidden = true;
+  $("deploy-progress-toggle").setAttribute("aria-expanded", "false");
+  logs.textContent = "";
+  phaseEl.textContent = "Preflight…";
+  percentEl.textContent = "0%";
+  bar.style.width = "0%";
+  let finishedReady = false;
+  try {
+    const started = await api(`/api/agent-profiles/${encodeURIComponent(profileId)}/deploy`, {
+      method: "POST",
+      body: { connectionId, credentials: collectDeployCredentials() },
+    });
+    let job;
+    for (;;) {
+      job = await api(`/api/agent-profile-deployments/${encodeURIComponent(started.jobId)}`);
+      phaseEl.textContent = job.status === "error" ? `Failed — ${job.error || "see logs"}` : job.status === "ready" ? "Ready" : `${job.phase}…`;
+      percentEl.textContent = `${job.percent}%`;
+      bar.style.width = `${job.percent}%`;
+      logs.textContent = (job.lines || []).join("\n");
+      if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
+      if (job.status === "ready" || job.status === "error") break;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+    if (job.status === "ready") {
+      finishedReady = true;
+      card.classList.add("done");
+      toast(`Deployed ${profileId} v${job.deployment?.version ?? "—"}.`);
+      await loadBase({ freshHealth: true });
+      renderConnectSheet();
+      await refreshDeployStateLine();
+      await refreshCurrentAgent().catch(() => undefined);
+      setTimeout(() => { card.hidden = true; }, 1500);
+    } else {
+      card.classList.add("failed");
+      logs.hidden = false;
+      $("deploy-progress-toggle").setAttribute("aria-expanded", "true");
+      toast(job.error || "Deploy failed.");
+    }
+  } catch (error) {
+    card.classList.add("failed");
+    phaseEl.textContent = "Failed";
+    toast(translateServerError(error.message));
+  } finally {
+    button.disabled = finishedReady ? true : !state.deployPreflightOk;
+  }
 }
 
 async function route() {
@@ -3112,6 +3308,21 @@ function bind() {
     state.builder.agent.knowledgeBases.push({ name: "", documents: [] });
     state.builderDirty = true;
     renderBuilderKnowledge();
+  });
+  $("builder-deploy")?.addEventListener("click", () => void openDeployDialog(state.builderSavedId));
+  $("deploy-server")?.addEventListener("change", () => {
+    resetDeployPreflight();
+    void refreshDeployStateLine();
+  });
+  $("deploy-credentials")?.addEventListener("change", () => resetDeployPreflight());
+  $("deploy-preflight-btn")?.addEventListener("click", () => void runDeployPreflight());
+  $("deploy-start")?.addEventListener("click", () => void startDeployFromDialog());
+  $("deploy-progress-toggle")?.addEventListener("click", () => {
+    const toggle = $("deploy-progress-toggle");
+    const logs = $("deploy-logs");
+    logs.hidden = !logs.hidden;
+    toggle.setAttribute("aria-expanded", String(!logs.hidden));
+    if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
   });
   $("builder-validate")?.addEventListener("click", async () => {
     try {
