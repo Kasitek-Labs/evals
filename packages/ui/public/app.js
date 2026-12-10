@@ -3673,6 +3673,32 @@ function loadBuilderDraft(id) {
   }
 }
 
+async function saveBuilderProfile() {
+  const saveBtn = $("builder-save");
+  const nextBtn = $("builder-next");
+  if (saveBtn) saveBtn.disabled = true;
+  if (nextBtn) { nextBtn.disabled = true; nextBtn.textContent = "Saving…"; }
+  try {
+    const draft = collectBuilderDraft();
+    const result = await api("/api/agent-profiles", { method: "POST", body: { draft } });
+    state.builder = builderFromStored(result.profile);
+    state.builderSavedId = result.profile.id;
+    state.builderDirty = false;
+    clearBuilderDraft(result.profile.id);
+    renderBuilder();
+    builderStatus(`Saved ${result.profile.id} revision ${result.profile.revision}.`);
+    toast(`Saved ${result.profile.id} r${result.profile.revision}.`);
+    await loadBase();
+    return true;
+  } catch (error) {
+    builderStatus(error.message, true);
+    return false;
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+    if (nextBtn) { nextBtn.disabled = false; setBuilderStep(state.builderStep, false); }
+  }
+}
+
 async function openProfileBuilder(id) {
   state.builderDirty = false;
   state.builderChoice = "";
@@ -3869,6 +3895,8 @@ async function startDeployFromDialog() {
   const bar = $("deploy-bar");
   const logs = $("deploy-logs");
   button.disabled = true;
+  button.textContent = "Deploying 0%";
+  button.style.backgroundImage = "linear-gradient(90deg, rgba(255,255,255,0.35) 0%, rgba(255,255,255,0) 0%)";
   card.hidden = false;
   card.classList.remove("done", "failed");
   logs.hidden = true;
@@ -3886,6 +3914,8 @@ async function startDeployFromDialog() {
     let job;
     for (;;) {
       job = await api(`/api/agent-profile-deployments/${encodeURIComponent(started.jobId)}`);
+      button.textContent = job.status === "ready" ? "Deployed" : `Deploying ${job.percent}%`;
+      button.style.backgroundImage = `linear-gradient(90deg, rgba(255,255,255,0.35) ${job.percent}%, rgba(255,255,255,0) ${job.percent}%)`;
       phaseEl.textContent = job.status === "error" ? `Failed — ${job.error || "see logs"}` : job.status === "ready" ? "Ready" : `${job.phase}…`;
       percentEl.textContent = `${job.percent}%`;
       bar.style.width = `${job.percent}%`;
@@ -3915,6 +3945,7 @@ async function startDeployFromDialog() {
     toast(translateServerError(error.message));
   } finally {
     button.disabled = finishedReady ? true : !state.deployPreflightOk;
+    if (!finishedReady) { button.textContent = "Deploy"; button.style.backgroundImage = ""; }
   }
 }
 
@@ -4775,7 +4806,9 @@ function bind() {
     const index = BUILDER_STEPS.indexOf(state.builderStep);
     if (index < 0) return;
     if (index >= BUILDER_STEPS.length - 1) {
-      $("builder-save")?.click();
+      void (async () => {
+        if (await saveBuilderProfile()) await openDeployDialog(state.builderSavedId);
+      })();
       return;
     }
     setBuilderStep(BUILDER_STEPS[index + 1]);
@@ -4946,22 +4979,7 @@ function bind() {
       builderStatus(error.message, true);
     }
   });
-  $("builder-save")?.addEventListener("click", async () => {
-    try {
-      const draft = collectBuilderDraft();
-      const result = await api("/api/agent-profiles", { method: "POST", body: { draft } });
-      state.builder = builderFromStored(result.profile);
-      state.builderSavedId = result.profile.id;
-      state.builderDirty = false;
-      clearBuilderDraft(result.profile.id);
-      renderBuilder();
-      builderStatus(`Saved ${result.profile.id} revision ${result.profile.revision}.`);
-      toast(`Saved ${result.profile.id} r${result.profile.revision}.`);
-      await loadBase();
-    } catch (error) {
-      builderStatus(error.message, true);
-    }
-  });
+  $("builder-save")?.addEventListener("click", () => void saveBuilderProfile());
   $("builder-export")?.addEventListener("click", async () => {
     const id = state.builderSavedId;
     if (!id) return;
