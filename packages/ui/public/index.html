@@ -665,33 +665,43 @@
       </form>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>MCP servers</h2><button type="button" id="mcp-add" class="button primary">+ Add with API key</button></div>
+      <div class="panel-head"><h2>MCP servers</h2></div>
       <p class="sub">OAuth or API key</p>
-      <div id="settings-mcp-catalogue"></div>
-      <div id="settings-mcp-connections"></div>
-      <form id="vault-mcp-form" hidden>
-        <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp"></label>
-        <label class="field">API key (optional)<input id="settings-mcp-token" type="password" autocomplete="off"></label>
-        <p id="settings-mcp-status" class="field-hint" hidden></p>
-        <div class="actions">
-          <button type="button" id="settings-mcp-cancel" class="button secondary">Cancel</button>
-          <button type="submit" id="settings-mcp-save" class="button primary">Connect</button>
-        </div>
-      </form>
+      <div id="settings-mcp-grid" class="mcp-grid"></div>
       <form id="vault-mcp-setup-form" hidden>
         <p class="sub" id="settings-mcp-setup-title"></p>
         <div class="form-grid">
           <label class="field">Client ID<input id="settings-mcp-client-id" autocomplete="off"></label>
           <label class="field">Client secret<input id="settings-mcp-client-secret" type="password" autocomplete="off"></label>
         </div>
-        <p id="settings-mcp-setup-status" class="field-hint" hidden></p>
         <div class="actions">
           <button type="button" id="settings-mcp-setup-cancel" class="button secondary">Cancel</button>
           <button type="submit" id="settings-mcp-setup-save" class="button primary">Connect &amp; authorize</button>
         </div>
       </form>
+      <p id="settings-mcp-status" class="field-hint" hidden></p>
     </section>
   </section>
+  <dialog id="mcp-custom-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <h2>Add custom MCP server</h2>
+        <p class="sub">URL + API key</p>
+      </div>
+      <button type="button" class="sheet-close" data-close-dialog="mcp-custom-dialog" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <form id="mcp-custom-form">
+        <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp" required></label>
+        <label class="field">API key (optional)<input id="settings-mcp-token" type="password" autocomplete="off"></label>
+        <label class="field"><input id="settings-mcp-risk" type="checkbox" required> Only connect servers you trust</label>
+        <div class="actions">
+          <button type="button" class="button secondary" data-close-dialog="mcp-custom-dialog">Cancel</button>
+          <button type="submit" class="button primary">Connect</button>
+        </div>
+      </form>
+    </section>
+  </dialog>
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>

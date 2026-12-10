@@ -4229,28 +4229,43 @@ function mcpSettingsStatus(message, warn = false) {
   element.classList.toggle("warn", warn);
 }
 
-function renderSettingsMcpCatalogue() {
-  const host = $("settings-mcp-catalogue");
+function mcpIconNode(icon, fallbackText) {
+  const span = el("span", "mcp-card-icon", icon?.text || fallbackText || "?");
+  if (icon?.color) span.style.background = icon.color;
+  return span;
+}
+
+function renderSettingsMcp() {
+  const host = $("settings-mcp-grid");
   if (!host) return;
   host.replaceChildren();
+  const tile = el("button", "mcp-card mcp-card-custom");
+  tile.type = "button";
+  tile.append(
+    mcpIconNode(null, "+"),
+    el("span", "mcp-card-title", "Add custom"),
+    el("span", "mcp-card-desc", "URL + API key"),
+  );
+  tile.addEventListener("click", () => openMcpForm());
+  host.appendChild(tile);
+
   const entries = state.serverMcpCatalogue || [];
   if (entries.length === 0) {
     host.appendChild(el("p", "field-hint", "Connect a server to see the catalogue."));
-    return;
   }
   const statusByCatalogue = new Map((state.serverMcpConnections || []).map((conn) => [conn.catalogue_id || conn.catalogueId, conn.status]));
   for (const entry of entries) {
     const id = String(entry.id || "");
     if (!id) continue;
     const status = statusByCatalogue.get(id);
-    const row = el("div", "settings-provider-row");
-    const main = el("div", "server-main");
-    main.appendChild(el("div", "row-title", `${entry.name || id}${entry.requiresSetup ? " · Setup required" : ""}`));
-    main.appendChild(el("span", "row-sub", `${entry.description || entry.serverUrl || ""} · OAuth`));
-    row.appendChild(main);
-    const actions = el("div", "row-actions");
+    const card = el("div", "mcp-card");
+    const title = el("span", "mcp-card-title", entry.name || id);
+    if (entry.requiresSetup) title.append(el("span", "meta", " · Setup required"));
+    card.append(mcpIconNode(entry.icon, (entry.name || "?").slice(0, 1)), title);
+    if (entry.description) card.append(el("span", "mcp-card-desc", entry.description));
+    card.append(el("span", "mcp-card-url", entry.serverUrl || ""));
     if (status === "connected") {
-      actions.appendChild(el("span", "meta", "Connected"));
+      card.appendChild(el("span", "meta", "Connected"));
     } else {
       const connect = el("button", "button secondary", entry.requiresSetup ? "Set up" : "Connect");
       connect.type = "button";
@@ -4258,12 +4273,44 @@ function renderSettingsMcpCatalogue() {
         if (entry.requiresSetup) openMcpSetupForm(entry);
         else void connectMcpCatalogue(entry);
       });
-      actions.appendChild(connect);
+      card.appendChild(connect);
     }
-    row.appendChild(actions);
-    host.appendChild(row);
+    host.appendChild(card);
+  }
+
+  for (const conn of state.vaultMcpConnections || []) {
+    const card = el("div", "mcp-card");
+    card.append(
+      mcpIconNode(null, (conn.name || "?").slice(0, 1)),
+      el("span", "mcp-card-title", conn.name),
+      el("span", "mcp-card-url", conn.serverUrl),
+      el("span", "mcp-card-desc", conn.hasToken ? (conn.maskedToken || "key saved") : "no key"),
+    );
+    const remove = el("button", "button secondary", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const confirmed = await confirmAction({
+        title: "Delete MCP server?",
+        message: `Delete ${conn.name}? Profiles using it will fail preflight.`,
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/settings/mcp-connections/${encodeURIComponent(conn.id)}`, { method: "DELETE" });
+        await refreshVaultMcpConnections();
+        renderSettingsMcp();
+        renderBuilderMcpConnections();
+        toast("MCP server deleted.");
+      } catch (error) {
+        mcpSettingsStatus(error.message, true);
+      }
+    });
+    card.appendChild(remove);
+    host.appendChild(card);
   }
 }
+
+function renderSettingsMcpCatalogue() { renderSettingsMcp(); }
 
 async function connectMcpCatalogue(entry, credentials) {
   const current = currentConnection();
@@ -4315,42 +4362,7 @@ function openMcpSetupForm(entry) {
   $("settings-mcp-client-id").focus();
 }
 
-function renderSettingsMcpConnections() {
-  const host = $("settings-mcp-connections");
-  if (!host) return;
-  host.replaceChildren();
-  const list = state.vaultMcpConnections || [];
-  for (const conn of list) {
-    const row = el("div", "settings-provider-row");
-    const main = el("div", "server-main");
-    main.appendChild(el("div", "row-title", conn.name));
-    main.appendChild(el("span", "row-sub", `${conn.serverUrl}${conn.hasToken ? ` · ${conn.maskedToken || "key saved"}` : " · no key"}`));
-    row.appendChild(main);
-    const actions = el("div", "row-actions");
-    const remove = el("button", "button secondary", "Delete");
-    remove.type = "button";
-    remove.addEventListener("click", async () => {
-      const confirmed = await confirmAction({
-        title: "Delete MCP server?",
-        message: `Delete ${conn.name}? Profiles using it will fail preflight.`,
-        confirmLabel: "Delete",
-      });
-      if (!confirmed) return;
-      try {
-        await api(`/api/settings/mcp-connections/${encodeURIComponent(conn.id)}`, { method: "DELETE" });
-        await refreshVaultMcpConnections();
-        renderSettingsMcpConnections();
-        renderBuilderMcpConnections();
-        toast("MCP server deleted.");
-      } catch (error) {
-        mcpSettingsStatus(error.message, true);
-      }
-    });
-    actions.appendChild(remove);
-    row.appendChild(actions);
-    host.appendChild(row);
-  }
-}
+function renderSettingsMcpConnections() { renderSettingsMcp(); }
 
 function deriveMcpName(serverUrl) {
   try {
@@ -4367,9 +4379,9 @@ function deriveMcpName(serverUrl) {
 function openMcpForm() {
   $("settings-mcp-url").value = "";
   $("settings-mcp-token").value = "";
-  $("vault-mcp-form").hidden = false;
-  mcpSettingsStatus("");
-  $("settings-mcp-url").focus();
+  $("settings-mcp-risk").checked = false;
+  openDialog("mcp-custom-dialog");
+  setTimeout(() => $("settings-mcp-url").focus(), 0);
 }
 
 async function saveMcpForm() {
@@ -4396,7 +4408,7 @@ async function saveMcpForm() {
         if (!/already exists/.test(error.message) || attempt === 4) throw error;
       }
     }
-    $("vault-mcp-form").hidden = true;
+    closeDialog("mcp-custom-dialog");
     await refreshVaultMcpConnections();
     renderSettingsMcpConnections();
     renderBuilderMcpConnections();
@@ -4625,15 +4637,9 @@ function bind() {
     event.preventDefault();
     void saveWebSearchForm();
   });
-  $("mcp-add")?.addEventListener("click", () => openMcpForm());
-  $("settings-mcp-cancel")?.addEventListener("click", () => {
-    $("vault-mcp-form").hidden = true;
-    state.mcpEditingId = "";
-    mcpSettingsStatus("");
-  });
-  $("settings-mcp-setup-cancel")?.addEventListener("click", () => {
-    $("vault-mcp-setup-form").hidden = true;
-    state.mcpSetupEntry = null;
+  $("mcp-custom-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveMcpForm();
   });
   $("vault-mcp-setup-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -4645,9 +4651,9 @@ function bind() {
       clientSecret: $("settings-mcp-client-secret").value,
     });
   });
-  $("vault-mcp-form")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    void saveMcpForm();
+  $("settings-mcp-setup-cancel")?.addEventListener("click", () => {
+    $("vault-mcp-setup-form").hidden = true;
+    state.mcpSetupEntry = null;
   });
   $("builder-validate")?.addEventListener("click", async () => {
     try {
