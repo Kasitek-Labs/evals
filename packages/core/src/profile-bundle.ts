@@ -1,0 +1,478 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { unzipSync, zipSync } from "fflate";
+import type {
+  CredentialSlot,
+  FeatureRequirements,
+  StoredAgentProfile,
+  StoredDocumentRef,
+  StoredKnowledgeBase,
+} from "@kasitek/evals-contracts";
+import type { ArtifactStore } from "./artifacts/types.js";
+import { validateAgentProfile, type AgentProfile } from "./profiles.js";
+import { sha256Json } from "./provenance.js";
+import type { EvalStore } from "./store/types.js";
+
+export const PROFILE_BUNDLE_LIMITS = {
+  maxFiles: 100,
+  maxTotalBytes: 100 * 1024 * 1024,
+  maxFileBytes: 25 * 1024 * 1024,
+} as const;
+
+export type ProfileBundleLimits = {
+  maxFiles: number;
+  maxTotalBytes: number;
+  maxFileBytes: number;
+};
+
+export interface ProfileBundleManifest {
+  bundleSchemaVersion: "1.0";
+  profile: AgentProfile;
+  credentials?: CredentialSlot[];
+  requires?: FeatureRequirements;
+}
+
+export interface ProfileBundleContents {
+  manifest: ProfileBundleManifest;
+  profile: AgentProfile;
+  /** Bundle-relative document path -> bytes. */
+  documents: Map<string, Uint8Array>;
+}
+
+export interface ImportProfileBundleResult {
+  profile: StoredAgentProfile;
+  importedDocuments: number;
+  createdRevision: boolean;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".json": "application/json",
+  ".csv": "text/csv",
+  ".pdf": "application/pdf",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
+};
+
+export function mimeTypeForName(name: string): string {
+  return MIME_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
+}
+
+function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function safeRelativePath(input: string): string {
+  const normalized = input.replaceAll("\\", "/").replace(/^\.\//, "");
+  const segments = normalized.split("/");
+  if (
+    !normalized
+    || normalized.startsWith("/")
+    || /^[a-zA-Z]:/.test(normalized)
+    || segments.some((segment) => segment === ".." || segment === "")
+  ) {
+    throw new Error(`unsafe bundle path: ${input}`);
+  }
+  return normalized;
+}
+
+function assertWithinLimits(documents: Map<string, Uint8Array>, limits: ProfileBundleLimits): void {
+  if (documents.size > limits.maxFiles) {
+    throw new Error(`profile bundle has too many files: ${documents.size} > ${limits.maxFiles}`);
+  }
+  let total = 0;
+  for (const [name, bytes] of documents) {
+    if (bytes.byteLength > limits.maxFileBytes) {
+      throw new Error(`profile bundle document too large: ${name} (${bytes.byteLength} bytes)`);
+    }
+    total += bytes.byteLength;
+  }
+  if (total > limits.maxTotalBytes) {
+    throw new Error(`profile bundle too large: ${total} bytes > ${limits.maxTotalBytes}`);
+  }
+}
+
+const SECRET_KEY_PATTERN = /^(api[-_]?key|apikey|token|secret|password|passwd|authorization|cookie)$/i;
+const PLACEHOLDER_PATTERN = /^\$\{|^<[^>]*>$|^YOUR[_-]/i;
+
+export function assertNoCredentialValues(value: unknown, path = "$"): void {
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertNoCredentialValues(item, `${path}[${index}]`));
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [key, entry] of Object.entries(value)) {
+    const childPath = `${path}.${key}`;
+    if (SECRET_KEY_PATTERN.test(key) && typeof entry === "string" && entry.trim()) {
+      if (!PLACEHOLDER_PATTERN.test(entry) && !/example|redact|placeholder/i.test(entry)) {
+        throw new Error(`credential value found at ${childPath}; declare a credential slot instead`);
+      }
+      continue;
+    }
+    assertNoCredentialValues(entry, childPath);
+  }
+}
+
+function parseChecksums(text: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64}) {2}(.+)$/.exec(line.trim());
+    if (match) map.set(match[2]!, match[1]!);
+  }
+  return map;
+}
+
+function verifyChecksums(documents: Map<string, Uint8Array>, checksumsText: string | undefined): void {
+  if (!checksumsText) return;
+  for (const [name, expected] of parseChecksums(checksumsText)) {
+    const bytes = documents.get(name);
+    if (!bytes) throw new Error(`checksum entry missing from bundle: ${name}`);
+    if (sha256(bytes) !== expected) throw new Error(`checksum mismatch for bundle document: ${name}`);
+  }
+}
+
+function isManifestForm(value: unknown): value is ProfileBundleManifest {
+  return Boolean(
+    value
+    && typeof value === "object"
+    && !Array.isArray(value)
+    && (value as Record<string, unknown>).bundleSchemaVersion === "1.0"
+    && (value as Record<string, unknown>).profile,
+  );
+}
+
+/** Extract inline `{ name, content }` KB documents from a bare profile JSON, if any. */
+function extractInlineDocuments(raw: Record<string, unknown>): Map<string, Uint8Array> {
+  const documents = new Map<string, Uint8Array>();
+  const agent = raw.agent && typeof raw.agent === "object" ? raw.agent as Record<string, unknown> : undefined;
+  const bases = Array.isArray(agent?.knowledgeBases) ? agent.knowledgeBases : [];
+  for (const base of bases) {
+    if (!base || typeof base !== "object") continue;
+    const kb = base as Record<string, unknown>;
+    const kbName = String(kb.name ?? "knowledge-base");
+    const entries = Array.isArray(kb.documents) ? kb.documents : [];
+    kb.documents = entries.map((entry) => {
+      if (typeof entry === "string") return entry;
+      if (entry && typeof entry === "object") {
+        const doc = entry as Record<string, unknown>;
+        const name = String(doc.name ?? "document.md");
+        const content = typeof doc.content === "string" ? doc.content : typeof doc.text === "string" ? doc.text : undefined;
+        if (content === undefined) throw new Error(`inline bundle document ${name} has no text content`);
+        const path = safeRelativePath(`documents/${kbName}/${name}`);
+        documents.set(path, Buffer.from(content, "utf8"));
+        return path;
+      }
+      return String(entry);
+    });
+  }
+  return documents;
+}
+
+function referencedDocumentPaths(profile: AgentProfile): string[] {
+  const paths: string[] = [];
+  for (const kb of profile.agent.knowledgeBases ?? []) {
+    for (const doc of kb.documents ?? []) paths.push(safeRelativePath(doc));
+  }
+  return [...new Set(paths)];
+}
+
+function buildContents(
+  manifest: ProfileBundleManifest,
+  documents: Map<string, Uint8Array>,
+  limits: ProfileBundleLimits,
+): ProfileBundleContents {
+  assertNoCredentialValues(manifest);
+  const profile = validateAgentProfile(manifest.profile);
+  for (const path of referencedDocumentPaths(profile)) {
+    if (!documents.has(path)) throw new Error(`bundle is missing referenced document: ${path}`);
+  }
+  assertWithinLimits(documents, limits);
+  return {
+    manifest: {
+      bundleSchemaVersion: "1.0",
+      profile,
+      ...(manifest.credentials ? { credentials: manifest.credentials } : {}),
+      ...(manifest.requires ? { requires: manifest.requires } : {}),
+    },
+    profile,
+    documents,
+  };
+}
+
+async function contentsFromEntries(
+  entries: Map<string, Uint8Array>,
+  manifestRaw: unknown,
+  limits: ProfileBundleLimits,
+): Promise<ProfileBundleContents> {
+  if (!isManifestForm(manifestRaw)) throw new Error("profile bundle manifest.json must contain bundleSchemaVersion 1.0 and a profile");
+  const profile = validateAgentProfile(manifestRaw.profile);
+  const documents = new Map<string, Uint8Array>();
+  for (const path of referencedDocumentPaths(profile)) {
+    const bytes = entries.get(path);
+    if (!bytes) throw new Error(`bundle is missing referenced document: ${path}`);
+    documents.set(path, bytes);
+  }
+  verifyChecksums(documents, entries.get("checksums.sha256") ? Buffer.from(entries.get("checksums.sha256")!).toString("utf8") : undefined);
+  return buildContents(manifestRaw, documents, limits);
+}
+
+async function contentsFromJsonText(
+  text: string,
+  baseDir: string | undefined,
+  limits: ProfileBundleLimits,
+): Promise<ProfileBundleContents> {
+  const raw = JSON.parse(text) as Record<string, unknown>;
+  if (isManifestForm(raw)) {
+    const documents = new Map<string, Uint8Array>();
+    const profile = validateAgentProfile(raw.profile);
+    for (const path of referencedDocumentPaths(profile)) {
+      if (!baseDir) throw new Error(`inline bundle is missing referenced document: ${path}`);
+      documents.set(path, new Uint8Array(await readFile(join(baseDir, path))));
+    }
+    return buildContents(raw, documents, limits);
+  }
+  const inline = extractInlineDocuments(raw);
+  const profile = validateAgentProfile(raw);
+  const documents = new Map(inline);
+  for (const path of referencedDocumentPaths(profile)) {
+    if (documents.has(path)) continue;
+    if (!baseDir) throw new Error(`inline bundle is missing referenced document: ${path}`);
+    documents.set(path, new Uint8Array(await readFile(join(baseDir, path))));
+  }
+  return buildContents(
+    {
+      bundleSchemaVersion: "1.0",
+      profile,
+    },
+    documents,
+    limits,
+  );
+}
+
+export async function readProfileBundle(
+  input: string | Uint8Array,
+  options: { limits?: ProfileBundleLimits } = {},
+): Promise<ProfileBundleContents> {
+  const limits = options.limits ?? PROFILE_BUNDLE_LIMITS;
+  if (typeof input === "string") {
+    const info = await stat(input);
+    if (info.isDirectory()) {
+      const manifestText = await readFile(join(input, "manifest.json"), "utf8").catch(() => undefined);
+      if (!manifestText) throw new Error(`profile bundle directory is missing manifest.json: ${input}`);
+      const root = resolve(input);
+      const manifest = JSON.parse(manifestText) as unknown;
+      if (!isManifestForm(manifest)) throw new Error("profile bundle manifest.json must contain bundleSchemaVersion 1.0 and a profile");
+      const profile = validateAgentProfile(manifest.profile);
+      const documents = new Map<string, Uint8Array>();
+      for (const path of referencedDocumentPaths(profile)) {
+        const resolved = resolve(root, path);
+        if (resolved !== root && !resolved.startsWith(`${root}${sep}`)) throw new Error(`unsafe bundle path: ${path}`);
+        documents.set(path, new Uint8Array(await readFile(resolved)));
+      }
+      const checksums = await readFile(join(input, "checksums.sha256"), "utf8").catch(() => undefined);
+      verifyChecksums(documents, checksums);
+      return buildContents(manifest, documents, limits);
+    }
+    const bytes = new Uint8Array(await readFile(input));
+    if (input.toLowerCase().endsWith(".zip") || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+      const rawEntries = unzipSync(bytes);
+      if (!rawEntries["manifest.json"]) throw new Error("profile bundle zip is missing manifest.json");
+      const entries = new Map(Object.entries(rawEntries).map(([k, v]) => [safeRelativePath(k), v]));
+      return contentsFromEntries(entries, JSON.parse(Buffer.from(rawEntries["manifest.json"]).toString("utf8")), limits);
+    }
+    return contentsFromJsonText(Buffer.from(bytes).toString("utf8"), dirname(resolve(input)), limits);
+  }
+  if (input[0] === 0x50 && input[1] === 0x4b) {
+    const rawEntries = unzipSync(input);
+    if (rawEntries["manifest.json"]) {
+      const entries = new Map(Object.entries(rawEntries).map(([k, v]) => [safeRelativePath(k), v]));
+      return contentsFromEntries(entries, JSON.parse(Buffer.from(rawEntries["manifest.json"]).toString("utf8")), limits);
+    }
+    throw new Error("profile bundle zip is missing manifest.json");
+  }
+  return contentsFromJsonText(Buffer.from(input).toString("utf8"), undefined, limits);
+}
+
+export function storedProfileHash(spec: {
+  id: string;
+  title: string;
+  description?: string;
+  agent: StoredAgentProfile["agent"];
+  credentials?: CredentialSlot[];
+  requires?: FeatureRequirements;
+}): string {
+  return sha256Json(spec as unknown as Parameters<typeof sha256Json>[0]);
+}
+
+export interface ImportProfileBundleOptions {
+  limits?: ProfileBundleLimits;
+  source?: StoredAgentProfile["source"];
+  now?: string;
+}
+
+export async function importProfileBundle(
+  store: EvalStore,
+  artifacts: ArtifactStore,
+  input: string | Uint8Array,
+  options: ImportProfileBundleOptions = {},
+): Promise<ImportProfileBundleResult> {
+  const contents = await readProfileBundle(input, { limits: options.limits });
+  const { profile, manifest } = contents;
+  const storedBases: StoredKnowledgeBase[] = [];
+  let importedDocuments = 0;
+  for (const kb of profile.agent.knowledgeBases ?? []) {
+    const refs: StoredDocumentRef[] = [];
+    for (const docPath of kb.documents ?? []) {
+      const bytes = contents.documents.get(safeRelativePath(docPath))!;
+      const hash = sha256(bytes);
+      const name = basename(docPath.replaceAll("\\", "/"));
+      const stored = await artifacts.put(`documents/${hash}/${name}`, bytes);
+      importedDocuments += 1;
+      refs.push({
+        name,
+        sha256: hash,
+        sizeBytes: bytes.byteLength,
+        mimeType: mimeTypeForName(name),
+        artifactKey: stored.key,
+      });
+    }
+    storedBases.push({
+      name: kb.name,
+      ...(kb.description ? { description: kb.description } : {}),
+      ...(kb.citationMode ? { citationMode: kb.citationMode } : {}),
+      documents: refs,
+    });
+  }
+  const agent: StoredAgentProfile["agent"] = {
+    name: profile.agent.name,
+    instructions: profile.agent.instructions,
+    model: profile.agent.model,
+    ...(profile.agent.builtinTools ? { builtinTools: profile.agent.builtinTools } : {}),
+    ...(profile.agent.tools ? { tools: profile.agent.tools as StoredAgentProfile["agent"]["tools"] } : {}),
+    ...(storedBases.length > 0 ? { knowledgeBases: storedBases } : {}),
+    ...(profile.agent.citationMode ? { citationMode: profile.agent.citationMode } : {}),
+    ...(profile.agent.sessionPolicy ? { sessionPolicy: profile.agent.sessionPolicy as StoredAgentProfile["agent"]["sessionPolicy"] } : {}),
+    ...(profile.agent.limits ? { limits: profile.agent.limits as StoredAgentProfile["agent"]["limits"] } : {}),
+    ...(profile.agent.metadata ? { metadata: profile.agent.metadata as StoredAgentProfile["agent"]["metadata"] } : {}),
+  };
+  const hashInput = {
+    id: profile.id,
+    title: profile.title,
+    ...(profile.description ? { description: profile.description } : {}),
+    agent,
+    ...(manifest.credentials ? { credentials: manifest.credentials } : {}),
+    ...(manifest.requires ? { requires: manifest.requires } : {}),
+  };
+  const contentHash = storedProfileHash(hashInput);
+  const existing = await store.getAgentProfile(profile.id);
+  const now = options.now ?? new Date().toISOString();
+  if (existing?.contentHash === contentHash) {
+    return { profile: existing, importedDocuments, createdRevision: false };
+  }
+  const record: StoredAgentProfile = {
+    id: profile.id,
+    revision: (existing?.revision ?? 0) + 1,
+    contentHash,
+    title: profile.title,
+    ...(profile.description ? { description: profile.description } : {}),
+    agent,
+    ...(manifest.credentials ? { credentials: manifest.credentials } : {}),
+    ...(manifest.requires ? { requires: manifest.requires } : {}),
+    source: options.source ?? "import",
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  await store.saveAgentProfile(record);
+  return { profile: record, importedDocuments, createdRevision: true };
+}
+
+export interface ExportProfileBundleResult {
+  target: string;
+  files: string[];
+}
+
+export async function exportProfileBundle(
+  store: EvalStore,
+  artifacts: ArtifactStore,
+  profileId: string,
+  target: string,
+): Promise<ExportProfileBundleResult> {
+  const stored = await store.getAgentProfile(profileId);
+  if (!stored) throw new Error(`agent profile not found: ${profileId}`);
+  const documents = new Map<string, Uint8Array>();
+  const kbSpecs: Array<{ name: string; description?: string; citationMode?: StoredKnowledgeBase["citationMode"]; documents: string[] }> = [];
+  for (const kb of stored.agent.knowledgeBases ?? []) {
+    const paths: string[] = [];
+    for (const doc of kb.documents) {
+      const bundlePath = safeRelativePath(`documents/${kb.name}/${doc.name}`);
+      documents.set(bundlePath, await artifacts.get(doc.artifactKey));
+      paths.push(bundlePath);
+    }
+    kbSpecs.push({
+      name: kb.name,
+      ...(kb.description ? { description: kb.description } : {}),
+      ...(kb.citationMode ? { citationMode: kb.citationMode } : {}),
+      documents: paths,
+    });
+  }
+  const manifest: ProfileBundleManifest = {
+    bundleSchemaVersion: "1.0",
+    profile: {
+      schemaVersion: "1.0",
+      id: stored.id,
+      title: stored.title,
+      ...(stored.description ? { description: stored.description } : {}),
+      agent: {
+        name: stored.agent.name,
+        instructions: stored.agent.instructions,
+        model: stored.agent.model,
+        ...(stored.agent.builtinTools ? { builtinTools: stored.agent.builtinTools } : {}),
+        ...(stored.agent.tools ? { tools: stored.agent.tools as unknown as AgentProfile["agent"]["tools"] } : {}),
+        ...(kbSpecs.length > 0 ? { knowledgeBases: kbSpecs } : {}),
+        ...(stored.agent.citationMode ? { citationMode: stored.agent.citationMode } : {}),
+        ...(stored.agent.sessionPolicy ? { sessionPolicy: stored.agent.sessionPolicy as unknown as AgentProfile["agent"]["sessionPolicy"] } : {}),
+        ...(stored.agent.limits ? { limits: stored.agent.limits as unknown as AgentProfile["agent"]["limits"] } : {}),
+        ...(stored.agent.metadata ? { metadata: stored.agent.metadata as unknown as AgentProfile["agent"]["metadata"] } : {}),
+      },
+    },
+    ...(stored.credentials ? { credentials: stored.credentials } : {}),
+    ...(stored.requires ? { requires: stored.requires } : {}),
+  };
+  assertNoCredentialValues(manifest);
+  const checksumLines = [...documents.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, bytes]) => `${sha256(bytes)}  ${name}`);
+  const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+  const files = ["manifest.json", ...documents.keys(), "checksums.sha256"].sort();
+
+  if (target.toLowerCase().endsWith(".zip")) {
+    const entries: Record<string, Uint8Array> = {
+      "manifest.json": Buffer.from(manifestText, "utf8"),
+      "checksums.sha256": Buffer.from(`${checksumLines.join("\n")}\n`, "utf8"),
+    };
+    for (const [name, bytes] of documents) entries[name] = bytes;
+    await mkdir(dirname(resolve(target)), { recursive: true });
+    await writeFile(target, zipSync(entries));
+    return { target, files };
+  }
+
+  await mkdir(target, { recursive: true });
+  await writeFile(join(target, "manifest.json"), manifestText, "utf8");
+  await writeFile(join(target, "checksums.sha256"), `${checksumLines.join("\n")}\n`, "utf8");
+  for (const [name, bytes] of documents) {
+    const destination = join(target, name);
+    await mkdir(dirname(destination), { recursive: true });
+    await writeFile(destination, bytes);
+  }
+  return { target, files };
+}

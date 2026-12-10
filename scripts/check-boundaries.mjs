@@ -23,7 +23,7 @@ const packageDeps = {
   ],
 };
 
-const external = new Set(["yaml", "ajv", "ajv-formats", "json-source-map", "vitest", "pg", "@aws-sdk/client-s3"]);
+const external = new Set(["yaml", "ajv", "ajv-formats", "json-source-map", "vitest", "pg", "@aws-sdk/client-s3", "fflate"]);
 const forbidden = [/^products\//, /^services\//, /^apps\//, /^\.\.\/(?:kasitek-|agent-|evals|execution-)/, /^file:/, /^\/home\//];
 
 function fail(message) {
