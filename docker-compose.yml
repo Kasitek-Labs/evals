@@ -6,10 +6,10 @@ services:
     environment:
       EVALS_DATABASE_URL: postgresql://evals:evals@postgres:5432/evals
       EVALS_S3_BUCKET: evals
-      EVALS_S3_ENDPOINT: http://minio:9000
+      EVALS_S3_ENDPOINT: http://seaweedfs:8333
       EVALS_S3_REGION: us-east-1
-      EVALS_S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
-      EVALS_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minio12345}
+      EVALS_S3_ACCESS_KEY_ID: test
+      EVALS_S3_SECRET_ACCESS_KEY: test
       EVALS_S3_FORCE_PATH_STYLE: "true"
       EVALS_UI_TOKEN: ${EVALS_UI_TOKEN:-change-me}
     volumes:
@@ -17,8 +17,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
 
   postgres:
     image: postgres:17-alpine
@@ -34,30 +34,23 @@ services:
       timeout: 5s
       retries: 10
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio12345}
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET: evals
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "8333:8333"
     volumes:
-      - minio-data:/data
-
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      - minio
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio12345}
-    entrypoint: >
-      sh -c "until mc alias set local http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD; do sleep 1; done;
-      mc mb -p local/evals || true"
+      - seaweed-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
 volumes:
   evals-data:
   pgdata:
-  minio-data:
+  seaweed-data:

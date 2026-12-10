@@ -73,7 +73,7 @@ The same packages run against local SQLite/filesystem or hosted Postgres and S3-
 EVALS_UI_TOKEN="$(openssl rand -hex 24)" docker compose up --build
 ```
 
-Open `http://127.0.0.1:4320`. The browser prompts for the API token on first use. The Compose stack starts the UI, Postgres, MinIO, and a bucket initializer.
+Open `http://127.0.0.1:4320`. The browser prompts for the API token on first use. The Compose stack starts the UI, Postgres, and SeaweedFS with an S3 bucket.
 
 Hosted adapters activate automatically:
 

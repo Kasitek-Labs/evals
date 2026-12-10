@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-10
 
 ### Added
 - Local-first run history: SQLite `EvalStore`, local `ArtifactStore`, idempotent `evals db import`, provenance hashes, grader dimensions, deterministic failure buckets, run budget guards, and baseline promotion (`evals baseline set/show/history`).
@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UI profile overview with baseline transitions, failure buckets, flaky-task warnings, and dimension trends; releases baseline badges, experiment filters, and baseline promotion; trial review labels; and a compare report with triage and side-by-side ATIF trace diff.
 - Production failure capture: `evals capture` fetches a session/run from a connected agent server, redacts secrets and PII, writes a validated `TaskSpec` with starter graders and a sanitized ATIF reference, and saves it into a regression suite. The UI can capture sessions and turn failed trials into regression cases.
 - Self-hosted storage: `PostgresEvalStore` and `S3ArtifactStore` activate from environment variables with the same interfaces/migrations as SQLite/filesystem, plus content-addressed dataset registration and dataset/artifact APIs.
-- Hosted UI auth (`EVALS_UI_TOKEN`), Dockerfile, and Docker Compose stack for UI + Postgres + MinIO.
+- Hosted UI auth (`EVALS_UI_TOKEN`), Dockerfile, and Docker Compose stack for UI + Postgres + SeaweedFS.
 - `evals run` flags `--max-cost-usd`, `--experiment`, `--tag-run`, `--db`, and `--no-db`.
 
 ### Changed
@@ -29,5 +29,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standalone evaluation harness workspace (`@kasitek/evals-contracts`, `@kasitek/evals-core`, `@kasitek/evals-environments`, `@kasitek/evals-targets`, `@kasitek/evals-cli`) with portable evidence bundles, regression suites, and local inspection UI.
 - Automated CI and tag-triggered release workflow with workspace tarballs, SHA-256 checksums, and topological npm publishing.
 
-[Unreleased]: https://github.com/Kasitek-Labs/evals/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Kasitek-Labs/evals/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Kasitek-Labs/evals/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Kasitek-Labs/evals/releases/tag/v0.1.0

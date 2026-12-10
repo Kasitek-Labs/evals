@@ -35,7 +35,7 @@ environments  targets
 
 `evals run` persists every run to SQLite at `.runtime/evals.db` (override with `--db` or `EVALS_DB_PATH`; disable with `--no-db`) and copies bundle files to `results/runs/<runId>/` (override the results root with `EVALS_RESULTS_DIR`). The built-in `SqliteEvalStore` uses `node:sqlite` in WAL mode, applies versioned migrations, and keeps run history append-only by `runId`.
 
-`createEvalStore` and `createArtifactStore` switch automatically: `EVALS_DATABASE_URL`/`DATABASE_URL` selects `PostgresEvalStore`, and `EVALS_S3_BUCKET` selects `S3ArtifactStore`. Both adapters implement the same interfaces and schema as the local stores. `EVALS_UI_TOKEN` protects `/api/*` in hosted deployments, and `docker-compose.yml` documents a UI + Postgres + MinIO stack.
+`createEvalStore` and `createArtifactStore` switch automatically: `EVALS_DATABASE_URL`/`DATABASE_URL` selects `PostgresEvalStore`, and `EVALS_S3_BUCKET` selects `S3ArtifactStore`. Both adapters implement the same interfaces and schema as the local stores. `EVALS_UI_TOKEN` protects `/api/*` in hosted deployments, and `docker-compose.yml` documents a UI + Postgres + SeaweedFS stack.
 
 `evals db import [resultsDir]` indexes existing v0.1.0 and v0.2.0 bundles idempotently, so old evidence directories become queryable without being rewritten. `evals baseline set <runIdOrBundle>` promotes a run to the active baseline for its `profile:<id>::suite:<id>` or `target:<id>::suite:<id>` scope; `evals baseline show` and `evals baseline history` inspect the active baseline and prior promotions.
 
