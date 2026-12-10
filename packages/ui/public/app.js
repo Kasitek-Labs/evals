@@ -4419,6 +4419,8 @@ function deriveMcpName(serverUrl) {
 
 function openMcpForm() {
   $("settings-mcp-name").value = "";
+  $("settings-mcp-auth").value = "bearer";
+  $("settings-mcp-key-field").hidden = false;
   $("settings-mcp-url").value = "";
   $("settings-mcp-token").value = "";
   $("settings-mcp-risk").checked = false;
@@ -4426,8 +4428,44 @@ function openMcpForm() {
   setTimeout(() => $("settings-mcp-name").focus(), 0);
 }
 
+async function startOAuthMcp(name, serverUrl) {
+  try {
+    mcpSettingsStatus(`Starting sign-in for ${name}…`);
+    const started = await api("/api/settings/mcp-connections/oauth/start", { method: "POST", body: { name, serverUrl } });
+    closeDialog("mcp-custom-dialog");
+    window.open(started.authorizationUrl, "_blank", "noopener");
+    mcpSettingsStatus(`Waiting for sign-in for ${name}…`);
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      const payload = await api("/api/settings/mcp-connections").catch(() => ({ connections: [] }));
+      const record = (payload.connections || []).find((conn) => conn.id === started.configId);
+      if (record?.hasToken) {
+        await refreshVaultMcpConnections();
+        renderSettingsMcp();
+        renderBuilderMcpConnections();
+        mcpSettingsStatus(`${name}: signed in.`);
+        toast(`${name} signed in.`);
+        void testVaultMcp(record);
+        return;
+      }
+    }
+    mcpSettingsStatus(`${name}: sign-in not completed yet — finish it in the opened tab, then press Test.`, true);
+    await refreshVaultMcpConnections();
+    renderSettingsMcp();
+    renderBuilderMcpConnections();
+  } catch (error) {
+    mcpSettingsStatus(error.message, true);
+  }
+}
+
 async function saveMcpForm() {
   const serverUrl = $("settings-mcp-url").value.trim();
+  const selectedAuth = $("settings-mcp-auth").value || "bearer";
+  if (selectedAuth === "oauth") {
+    const oauthName = $("settings-mcp-name").value.trim() || deriveMcpName(serverUrl);
+    await startOAuthMcp(oauthName, serverUrl);
+    return;
+  }
   const token = $("settings-mcp-token").value;
   const baseName = $("settings-mcp-name").value.trim() || deriveMcpName(serverUrl);
   try {
@@ -4440,8 +4478,8 @@ async function saveMcpForm() {
           body: {
             name,
             serverUrl,
-            authType: token ? "bearer" : "none",
-            ...(token ? { token } : {}),
+            authType: selectedAuth,
+            ...(selectedAuth === "bearer" && token ? { token } : {}),
           },
         });
         saved = result.connection;
@@ -4680,6 +4718,9 @@ function bind() {
     void saveWebSearchForm();
   });
   $("mcp-add")?.addEventListener("click", () => openMcpForm());
+  $("settings-mcp-auth")?.addEventListener("change", () => {
+    $("settings-mcp-key-field").hidden = $("settings-mcp-auth").value !== "bearer";
+  });
   $("settings-mcp-url")?.addEventListener("input", () => {
     const nameInput = $("settings-mcp-name");
     if (nameInput && !nameInput.value.trim()) {

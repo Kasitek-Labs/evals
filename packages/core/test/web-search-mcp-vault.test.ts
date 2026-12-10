@@ -6,8 +6,13 @@ import { describe, expect, it } from "vitest";
 import {
   createMcpConnectionConfig,
   publicMcpConnectionConfig,
+  buildMcpAuthorizationUrl,
+  discoverMcpOAuth,
+  exchangeMcpOAuthCode,
   probeMcpConnection,
+  registerMcpOAuthClient,
   resolveMcpConnectionCredentials,
+  saveMcpOAuthTokens,
   updateMcpConnectionConfig,
 } from "../src/mcp-connections.js";
 import {
@@ -90,11 +95,13 @@ describe("MCP connection vault", () => {
           name: "Linear (API key)",
           serverUrl: "https://mcp.linear.app/mcp",
         })).rejects.toThrow(/already exists/);
-        await expect(createMcpConnectionConfig(store, {
+        const oauthPending = await createMcpConnectionConfig(store, {
           name: "OAuth one",
           serverUrl: "https://mcp.example.com/mcp",
           authType: "oauth",
-        })).rejects.toThrow(/OAuth connections are managed on the agent server/);
+        });
+        await expect(resolveMcpConnectionCredentials(store, oauthPending.id)).rejects.toThrow(/OAuth sign-in not completed/);
+        await store.deleteMcpConnectionConfig(oauthPending.id);
         await expect(createMcpConnectionConfig(store, {
           name: "Bad URL",
           serverUrl: "not-a-url",
@@ -232,5 +239,119 @@ describe("probeMcpConnection (direct, no agent server)", () => {
     } finally {
       await new Promise((resolve) => stub.close(() => resolve()));
     }
+  });
+});
+
+describe("custom MCP OAuth (discovery, registration, exchange, refresh)", () => {
+  it("discovers metadata, registers, exchanges, stores, and refreshes tokens", async () => {
+    await withSecretsKey(async () => {
+      const store = await storeFor();
+      let origin = "";
+      const stub = createServer((request, response) => {
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        const send = (status: number, value: unknown, headers: Record<string, string> = {}) => {
+          response.writeHead(status, { "content-type": "application/json", ...headers });
+          response.end(JSON.stringify(value));
+        };
+        if (url.pathname === "/mcp" && request.method === "POST") {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+          request.on("end", () => {
+            if (request.headers.authorization === "Bearer access-2") {
+              const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { id?: number; method?: string };
+              if (body.method === "initialize") return send(200, { jsonrpc: "2.0", id: body.id, result: {} }, { "mcp-session-id": "s1" });
+              if (body.method === "notifications/initialized") { response.writeHead(202); return response.end(); }
+              if (body.method === "tools/list") return send(200, { jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "list_courses" }] } });
+            }
+            return send(401, { error: "UNAUTHORIZED", message: "An agent key is required" }, {
+              "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="courses:read courses:write"`,
+            });
+          });
+          return;
+        }
+        if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+          return send(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["courses:read", "courses:write"] });
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+          return send(200, {
+            issuer: origin,
+            authorization_endpoint: `${origin}/oauth/authorize`,
+            token_endpoint: `${origin}/oauth/token`,
+            registration_endpoint: `${origin}/oauth/register`,
+            scopes_supported: ["courses:read", "courses:write"],
+          });
+        }
+        if (url.pathname === "/oauth/register" && request.method === "POST") {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+          request.on("end", () => send(201, { client_id: "client-1" }));
+          return;
+        }
+        if (url.pathname === "/oauth/token" && request.method === "POST") {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+          request.on("end", () => {
+            const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+            if (form.get("grant_type") === "authorization_code") {
+              expect(form.get("code")).toBe("code-1");
+              expect(form.get("code_verifier")).toBe("verifier-1");
+              return send(200, { access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600, token_type: "Bearer" });
+            }
+            if (form.get("grant_type") === "refresh_token") {
+              expect(form.get("refresh_token")).toBe("refresh-1");
+              return send(200, { access_token: "access-2", expires_in: 3600, token_type: "Bearer" });
+            }
+            return send(400, { error: "unsupported_grant_type" });
+          });
+          return;
+        }
+        return send(404, { error: "not found" });
+      });
+      await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+      try {
+        const address = stub.address();
+        const port = typeof address === "object" && address ? address.port : 0;
+        origin = `http://127.0.0.1:${port}`;
+        const discovery = await discoverMcpOAuth(`${origin}/mcp`);
+        expect(discovery.resource).toBe(`${origin}/mcp`);
+        expect(discovery.scopes).toEqual(["courses:read", "courses:write"]);
+        expect(discovery.registrationEndpoint).toBe(`${origin}/oauth/register`);
+
+        const clientId = await registerMcpOAuthClient(discovery, "http://127.0.0.1:4320/api/settings/mcp-connections/oauth/callback", "TheArchitect");
+        expect(clientId).toBe("client-1");
+
+        const authUrl = buildMcpAuthorizationUrl(discovery, {
+          clientId,
+          redirectUri: "http://127.0.0.1:4320/api/settings/mcp-connections/oauth/callback",
+          state: "state-1",
+          codeChallenge: "challenge-1",
+        });
+        const parsed = new URL(authUrl);
+        expect(parsed.searchParams.get("code_challenge")).toBe("challenge-1");
+        expect(parsed.searchParams.get("resource")).toBe(`${origin}/mcp`);
+
+        const record = await createMcpConnectionConfig(store, { name: "TheArchitect", serverUrl: `${origin}/mcp`, authType: "oauth" });
+        const tokens = await exchangeMcpOAuthCode({
+          tokenEndpoint: discovery.tokenEndpoint,
+          code: "code-1",
+          codeVerifier: "verifier-1",
+          clientId,
+          redirectUri: "http://127.0.0.1:4320/api/settings/mcp-connections/oauth/callback",
+          resource: discovery.resource,
+        });
+        expect(tokens.access_token).toBe("access-1");
+        await saveMcpOAuthTokens(store, record.id, { ...tokens, expires_at: Date.now() - 1000 });
+        expect(JSON.stringify(await store.getMcpConnectionConfig(record.id))).not.toContain("access-1");
+
+        const resolved = await resolveMcpConnectionCredentials(store, record.id);
+        expect(resolved?.token).toBe("access-2");
+
+        const probe = await probeMcpConnection({ serverUrl: `${origin}/mcp`, token: resolved!.token });
+        expect(probe).toEqual({ ok: true, toolCount: 1, tools: ["list_courses"] });
+      } finally {
+        store.close();
+        await new Promise((resolve) => stub.close(() => resolve()));
+      }
+    });
   });
 });

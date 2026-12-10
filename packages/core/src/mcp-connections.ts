@@ -31,7 +31,7 @@ export interface StoredMcpConnectionConfig {
 }
 
 const MCP_TRANSPORTS = ["streamable_http", "sse"];
-const MCP_AUTH_TYPES = ["none", "bearer"];
+const MCP_AUTH_TYPES = ["none", "bearer", "oauth"];
 
 function cleanName(name: string): string {
   const trimmed = name.trim();
@@ -106,7 +106,7 @@ export async function createMcpConnectionConfig(
   }
   const authType = (input.authType?.trim() || "none").toLowerCase();
   if (!MCP_AUTH_TYPES.includes(authType)) {
-    throw new Error(`MCP auth type must be one of: ${MCP_AUTH_TYPES.join(", ")} (OAuth connections are managed on the agent server)`);
+    throw new Error(`MCP auth type must be one of: ${MCP_AUTH_TYPES.join(", ")}`);
   }
   const cleanedUrl = cleanServerUrl(input.serverUrl);
   const transport = (input.transport?.trim() || (cleanedUrl.toLowerCase().endsWith("/sse") ? "sse" : "streamable_http")).toLowerCase();
@@ -147,7 +147,7 @@ export async function updateMcpConnectionConfig(
   }
   const authType = input.authType !== undefined ? (input.authType.trim().toLowerCase() || existing.authType) : existing.authType;
   if (!MCP_AUTH_TYPES.includes(authType)) {
-    throw new Error(`MCP auth type must be one of: ${MCP_AUTH_TYPES.join(", ")} (OAuth connections are managed on the agent server)`);
+    throw new Error(`MCP auth type must be one of: ${MCP_AUTH_TYPES.join(", ")}`);
   }
   const transport = input.transport !== undefined ? (input.transport.trim().toLowerCase() || existing.transport) : existing.transport;
   if (!MCP_TRANSPORTS.includes(transport)) {
@@ -169,13 +169,257 @@ export async function updateMcpConnectionConfig(
   return record;
 }
 
+export interface McpTokenSet {
+  access_token: string;
+  refresh_token?: string;
+  expires_at?: number;
+  client_id?: string;
+  token_endpoint?: string;
+}
+
+function parseMcpTokenSet(encrypted: string): McpTokenSet | undefined {
+  if (!encrypted) return undefined;
+  try {
+    const parsed = JSON.parse(decryptSecret(encrypted)) as McpTokenSet;
+    return typeof parsed.access_token === "string" && parsed.access_token ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function saveMcpOAuthTokens(store: EvalStore, id: string, tokens: McpTokenSet): Promise<StoredMcpConnectionConfig> {
+  const existing = await store.getMcpConnectionConfig(id);
+  if (!existing) throw new Error(`MCP connection config not found: ${id}`);
+  const record: StoredMcpConnectionConfig = {
+    ...existing,
+    encryptedToken: encryptSecret(JSON.stringify(tokens)),
+    updatedAt: new Date().toISOString(),
+  };
+  await store.saveMcpConnectionConfig(record);
+  return record;
+}
+
+async function refreshMcpTokenSet(tokens: McpTokenSet): Promise<McpTokenSet> {
+  if (!tokens.token_endpoint || !tokens.refresh_token) {
+    throw new Error("OAuth access token expired and no refresh token is available — reconnect this MCP server");
+  }
+  const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+  if (tokens.client_id) form.set("client_id", tokens.client_id);
+  let response: Response;
+  try {
+    response = await fetch(tokens.token_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new Error(`OAuth token refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok || typeof payload.access_token !== "string") {
+    const detail = typeof payload.error_description === "string" ? payload.error_description : typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
+    throw new Error(`OAuth token refresh failed: ${detail}`);
+  }
+  return normalizeTokenSet(payload, tokens);
+}
+
+function normalizeTokenSet(payload: Record<string, unknown>, seed?: Partial<McpTokenSet>): McpTokenSet {
+  const expiresIn = typeof payload.expires_in === "number" ? payload.expires_in : undefined;
+  return {
+    access_token: String(payload.access_token),
+    refresh_token: typeof payload.refresh_token === "string" ? payload.refresh_token : seed?.refresh_token,
+    ...(expiresIn ? { expires_at: Date.now() + expiresIn * 1000 } : {}),
+    client_id: typeof payload.client_id === "string" ? payload.client_id : seed?.client_id,
+    token_endpoint: seed?.token_endpoint,
+  };
+}
+
 export async function resolveMcpConnectionCredentials(
   store: EvalStore,
   id: string,
 ): Promise<(StoredMcpConnectionConfig & { token: string }) | undefined> {
   const record = await store.getMcpConnectionConfig(id);
   if (!record) return undefined;
+  if (record.authType === "oauth") {
+    let tokens = parseMcpTokenSet(record.encryptedToken);
+    if (!tokens) throw new Error(`OAuth sign-in not completed for MCP connection ${record.name} — connect it with OAuth first`);
+    if (tokens.expires_at && tokens.expires_at < Date.now() + 60_000) {
+      tokens = await refreshMcpTokenSet(tokens);
+      await store.saveMcpConnectionConfig({ ...record, encryptedToken: encryptSecret(JSON.stringify(tokens)), updatedAt: new Date().toISOString() });
+    }
+    return { ...record, token: tokens.access_token };
+  }
   return { ...record, token: record.encryptedToken ? decryptSecret(record.encryptedToken) : "" };
+}
+
+export interface McpOAuthDiscovery {
+  resource: string;
+  issuer: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  registrationEndpoint?: string;
+  scopes: string[];
+}
+
+function parseWwwAuthenticate(header: string): Map<string, string> {
+  const params = new Map<string, string>();
+  for (const match of header.matchAll(/(\w+)="([^"]*)"/g)) {
+    params.set(match[1]!, match[2]!);
+  }
+  return params;
+}
+
+async function fetchJsonObject(url: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    const response = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) return undefined;
+    const payload = await response.json().catch(() => undefined) as Record<string, unknown> | undefined;
+    return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Discover OAuth metadata for an MCP server: 401 WWW-Authenticate challenge ->
+ * protected-resource metadata -> authorization-server metadata (RFC 8414 /
+ * OpenID discovery). Falls back to spec-shaped guessed metadata URLs.
+ */
+export async function discoverMcpOAuth(serverUrl: string): Promise<McpOAuthDiscovery> {
+  const target = new URL(serverUrl);
+  let resourceMetadataUrl: string | undefined;
+  let challengeScopes: string[] = [];
+  try {
+    const probe = await fetch(serverUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "kasitek-evals", version: "0.2.0" } } }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const challenge = parseWwwAuthenticate(probe.headers.get("www-authenticate") ?? "");
+    resourceMetadataUrl = challenge.get("resource_metadata");
+    challengeScopes = (challenge.get("scope") ?? "").split(/\s+/).filter(Boolean);
+    await probe.body?.cancel().catch(() => undefined);
+  } catch {
+    // Fall through to guessed metadata URLs.
+  }
+  const candidates = [
+    ...(resourceMetadataUrl ? [resourceMetadataUrl] : []),
+    `${target.origin}/.well-known/oauth-protected-resource${target.pathname}`,
+    `${target.origin}/.well-known/oauth-protected-resource`,
+  ];
+  let resourceDoc: Record<string, unknown> | undefined;
+  for (const candidate of candidates) {
+    resourceDoc = await fetchJsonObject(candidate);
+    if (resourceDoc?.authorization_servers) break;
+  }
+  if (!resourceDoc || !Array.isArray(resourceDoc.authorization_servers) || resourceDoc.authorization_servers.length === 0) {
+    throw new Error(`No OAuth protected-resource metadata found for ${serverUrl} — this server may not offer browser sign-in; use an API key instead`);
+  }
+  const issuer = String(resourceDoc.authorization_servers[0]).replace(/\/+$/, "");
+  const resource = typeof resourceDoc.resource === "string" ? resourceDoc.resource : serverUrl;
+  const asDoc = await fetchJsonObject(`${issuer}/.well-known/oauth-authorization-server`)
+    ?? await fetchJsonObject(`${issuer}/.well-known/openid-configuration`);
+  if (!asDoc || typeof asDoc.authorization_endpoint !== "string" || typeof asDoc.token_endpoint !== "string") {
+    throw new Error(`No OAuth authorization-server metadata found at ${issuer}`);
+  }
+  const scopes = challengeScopes.length > 0
+    ? challengeScopes
+    : Array.isArray(resourceDoc.scopes_supported)
+      ? resourceDoc.scopes_supported.map(String)
+      : Array.isArray(asDoc.scopes_supported)
+        ? asDoc.scopes_supported.map(String)
+        : [];
+  return {
+    resource,
+    issuer: typeof asDoc.issuer === "string" ? asDoc.issuer : issuer,
+    authorizationEndpoint: asDoc.authorization_endpoint,
+    tokenEndpoint: asDoc.token_endpoint,
+    ...(typeof asDoc.registration_endpoint === "string" ? { registrationEndpoint: asDoc.registration_endpoint } : {}),
+    scopes,
+  };
+}
+
+export async function registerMcpOAuthClient(discovery: McpOAuthDiscovery, redirectUri: string, clientName: string): Promise<string> {
+  if (!discovery.registrationEndpoint) {
+    throw new Error("This MCP server requires a pre-registered OAuth client — connect it with an API key instead");
+  }
+  let response: Response;
+  try {
+    response = await fetch(discovery.registrationEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        client_name: clientName || "Kasitek Evals",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+        ...(discovery.scopes.length ? { scope: discovery.scopes.join(" ") } : {}),
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new Error(`OAuth client registration failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok || typeof payload.client_id !== "string") {
+    const detail = typeof payload.error_description === "string" ? payload.error_description : typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
+    throw new Error(`OAuth client registration failed: ${detail}`);
+  }
+  return payload.client_id;
+}
+
+export function buildMcpAuthorizationUrl(
+  discovery: McpOAuthDiscovery,
+  input: { clientId: string; redirectUri: string; state: string; codeChallenge: string },
+): string {
+  const url = new URL(discovery.authorizationEndpoint);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", input.clientId);
+  url.searchParams.set("redirect_uri", input.redirectUri);
+  if (discovery.scopes.length) url.searchParams.set("scope", discovery.scopes.join(" "));
+  url.searchParams.set("state", input.state);
+  url.searchParams.set("code_challenge", input.codeChallenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  if (discovery.resource) url.searchParams.set("resource", discovery.resource);
+  return url.toString();
+}
+
+export async function exchangeMcpOAuthCode(input: {
+  tokenEndpoint: string;
+  code: string;
+  codeVerifier: string;
+  clientId: string;
+  redirectUri: string;
+  resource?: string;
+}): Promise<McpTokenSet> {
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code: input.code,
+    redirect_uri: input.redirectUri,
+    client_id: input.clientId,
+    code_verifier: input.codeVerifier,
+  });
+  if (input.resource) form.set("resource", input.resource);
+  let response: Response;
+  try {
+    response = await fetch(input.tokenEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new Error(`OAuth token exchange failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok || typeof payload.access_token !== "string") {
+    const detail = typeof payload.error_description === "string" ? payload.error_description : typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
+    throw new Error(`OAuth token exchange failed: ${detail}`);
+  }
+  return normalizeTokenSet(payload, { client_id: input.clientId, token_endpoint: input.tokenEndpoint });
 }
 
 export interface McpProbeResult {
@@ -334,7 +578,7 @@ export async function ensureMcpConnectionOnServer(
       name: resolved.name,
       serverUrl: resolved.serverUrl,
       transport: resolved.transport,
-      authType: resolved.authType,
+      authType: resolved.authType === "oauth" ? "bearer" : resolved.authType,
       ...(resolved.catalogueId ? { catalogueId: resolved.catalogueId } : {}),
       ...(resolved.token ? { token: resolved.token } : {}),
       ...(resolved.includeTools.length ? { includeTools: resolved.includeTools } : {}),
