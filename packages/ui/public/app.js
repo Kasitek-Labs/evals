@@ -3105,105 +3105,136 @@ function renderBuilderSlots() {
 
 function renderBuilderKnowledge() {
   const host = $("builder-kbs");
+  if (!host) return;
   host.replaceChildren();
   const draft = state.builder;
   if (!draft) return;
   draft.agent.knowledgeBases = draft.agent.knowledgeBases || [];
+  const citation = $("builder-citation");
+  if (citation) {
+    citation.value = draft.agent.citationMode
+      || (draft.agent.knowledgeBases.find((kb) => kb.citationMode)?.citationMode ?? "");
+  }
   draft.agent.knowledgeBases.forEach((kb, kbIndex) => {
     const block = el("div", "builder-kb");
     const nameInput = document.createElement("input");
-    nameInput.placeholder = "Knowledge base name";
+    nameInput.placeholder = "Collection name";
     nameInput.value = kb.name || "";
+    nameInput.setAttribute("aria-label", "Knowledge base name");
     nameInput.addEventListener("input", () => { kb.name = nameInput.value; });
     const descInput = document.createElement("input");
     descInput.placeholder = "Description (optional)";
     descInput.value = kb.description || "";
+    descInput.setAttribute("aria-label", "Description (optional)");
     descInput.addEventListener("input", () => { kb.description = descInput.value || undefined; });
-    const citation = document.createElement("select");
-    for (const optionValue of ["", "none", "document", "link", "detailed"]) {
-      const option = document.createElement("option");
-      option.value = optionValue;
-      option.textContent = optionValue || "Citation mode (default)";
-      citation.appendChild(option);
-    }
-    citation.value = kb.citationMode || "";
-    citation.addEventListener("change", () => { kb.citationMode = citation.value || undefined; });
-    const removeKb = el("button", "button secondary builder-remove", "Remove knowledge base");
+    const removeKb = el("button", "button secondary mcp-add-btn", "");
     removeKb.type = "button";
+    removeKb.innerHTML = X_ICON_SVG;
+    removeKb.title = "Remove knowledge base";
+    removeKb.setAttribute("aria-label", "Remove knowledge base");
     removeKb.addEventListener("click", () => {
       draft.agent.knowledgeBases.splice(kbIndex, 1);
       state.builderDirty = true;
+      scheduleDraftSave();
       renderBuilderKnowledge();
     });
     const head = el("div", "builder-doc-row");
-    head.append(nameInput, descInput, citation, removeKb);
+    head.append(nameInput, descInput, removeKb);
     block.appendChild(head);
 
     for (const [docIndex, doc] of (kb.documents || []).entries()) {
       const row = el("div", "builder-doc-row");
       row.appendChild(el("span", "doc-name", doc.name));
       row.appendChild(el("span", "row-sub", `${doc.mimeType || "document"} · ${doc.sizeBytes ?? "?"} bytes`));
-      const remove = el("button", "button secondary builder-remove", "Remove");
+      const remove = el("button", "button secondary mcp-add-btn", "");
       remove.type = "button";
+      remove.innerHTML = X_ICON_SVG;
+      remove.title = `Remove ${doc.name}`;
+      remove.setAttribute("aria-label", `Remove ${doc.name}`);
       remove.addEventListener("click", () => {
         kb.documents.splice(docIndex, 1);
         state.builderDirty = true;
+        scheduleDraftSave();
         renderBuilderKnowledge();
       });
       row.appendChild(remove);
       block.appendChild(row);
     }
 
-    const uploadLabel = el("label", "button secondary", "Upload files");
-    const fileInput = document.createElement("input");
-    fileInput.type = "file";
-    fileInput.multiple = true;
-    fileInput.hidden = true;
-    fileInput.addEventListener("change", async () => {
-      try {
-        for (const file of [...(fileInput.files || [])]) {
-          kb.documents.push(await uploadBuilderDocument(file, file.name));
-        }
-        renderBuilderKnowledge();
-        builderStatus(`Uploaded ${fileInput.files?.length || 0} document(s) to ${kb.name || "knowledge base"}.`);
-      } catch (error) {
-        builderStatus(error.message, true);
-      }
-      fileInput.value = "";
-    });
-    uploadLabel.appendChild(fileInput);
-    block.appendChild(uploadLabel);
-
-    const pasteName = document.createElement("input");
-    pasteName.placeholder = "Pasted document name (e.g. policy.md)";
-    const pasteText = document.createElement("textarea");
-    pasteText.rows = 3;
-    pasteText.placeholder = "Paste document text…";
-    const addPaste = el("button", "button secondary", "Add pasted document");
-    addPaste.type = "button";
-    addPaste.addEventListener("click", async () => {
-      const name = pasteName.value.trim();
-      if (!name || !pasteText.value.trim()) {
-        builderStatus("Give the pasted document a name and some text first.", true);
-        return;
-      }
-      try {
-        kb.documents.push(await uploadBuilderDocument(new Blob([pasteText.value], { type: "text/plain" }), name));
-        renderBuilderKnowledge();
-        builderStatus(`Added ${name}.`);
-      } catch (error) {
-        builderStatus(error.message, true);
-      }
-    });
-    const pasteRow = el("div");
-    pasteRow.append(pasteName, pasteText, addPaste);
-    block.appendChild(pasteRow);
+    const addBtn = el("button", "button secondary", "Add documents");
+    addBtn.type = "button";
+    addBtn.addEventListener("click", () => openKbDocDialog(kbIndex));
+    block.appendChild(addBtn);
     host.appendChild(block);
   });
   if (draft.agent.knowledgeBases.length === 0) {
     host.appendChild(el("p", "field-hint", "None yet."));
   }
   renderBuilderPreview();
+}
+
+let kbDocFiles = [];
+
+function kbDocStatus(message, warn = false) {
+  const element = $("kb-doc-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+function setKbDocTab(textMode) {
+  $("kb-doc-panel-files").hidden = textMode;
+  $("kb-doc-panel-text").hidden = !textMode;
+  const filesTab = $("kb-doc-tab-files");
+  const textTab = $("kb-doc-tab-text");
+  filesTab.classList.toggle("active", !textMode);
+  textTab.classList.toggle("active", textMode);
+  filesTab.setAttribute("aria-selected", String(!textMode));
+  textTab.setAttribute("aria-selected", String(textMode));
+}
+
+function openKbDocDialog(kbIndex) {
+  state.kbDocIndex = kbIndex;
+  kbDocFiles = [];
+  const kb = state.builder?.agent?.knowledgeBases?.[kbIndex];
+  $("kb-doc-dest").textContent = kb?.name || "New collection";
+  $("kb-doc-file").value = "";
+  $("kb-doc-files").replaceChildren();
+  $("kb-doc-name").value = "";
+  $("kb-doc-text").value = "";
+  kbDocStatus("");
+  setKbDocTab(false);
+  openDialog("kb-doc-dialog");
+}
+
+async function submitKbDocDialog(event) {
+  event.preventDefault();
+  const kb = state.builder?.agent?.knowledgeBases?.[state.kbDocIndex];
+  if (!kb) return;
+  kb.documents = kb.documents || [];
+  try {
+    if (!$("kb-doc-panel-text").hidden) {
+      const text = $("kb-doc-text").value;
+      if (!text.trim()) { kbDocStatus("Paste some text first.", true); return; }
+      const rawName = $("kb-doc-name").value.trim() || "pasted-text";
+      const name = /\.[a-z0-9]{1,5}$/i.test(rawName) ? rawName : `${rawName}.md`;
+      kb.documents.push(await uploadBuilderDocument(new Blob([text], { type: "text/plain" }), name));
+    } else {
+      if (kbDocFiles.length === 0) { kbDocStatus("Choose at least one file.", true); return; }
+      for (const file of kbDocFiles) {
+        kb.documents.push(await uploadBuilderDocument(file, file.name));
+      }
+    }
+  } catch (error) {
+    kbDocStatus(error.message, true);
+    return;
+  }
+  state.builderDirty = true;
+  scheduleDraftSave();
+  closeDialog("kb-doc-dialog");
+  renderBuilderKnowledge();
+  builderStatus(`Added document(s) to ${kb.name || "knowledge base"}.`);
 }
 
 function slugifyProfileId(value) {
@@ -3565,6 +3596,7 @@ function collectBuilderDraft() {
         } : {}),
       },
       builtinTools,
+      ...($("builder-citation")?.value ? { citationMode: $("builder-citation").value } : {}),
       ...(tools !== undefined ? { tools } : {}),
       ...(toolConfigIds.length ? { toolConfigIds } : {}),
       ...(webSearchProvider ? { webSearchProvider } : {}),
@@ -4872,6 +4904,14 @@ function bind() {
     $("vault-mcp-setup-form").hidden = true;
     state.mcpSetupEntry = null;
   });
+  $("kb-doc-tab-files")?.addEventListener("click", () => setKbDocTab(false));
+  $("kb-doc-tab-text")?.addEventListener("click", () => setKbDocTab(true));
+  $("kb-doc-file")?.addEventListener("change", (event) => {
+    kbDocFiles = [...(event.target.files || [])];
+    const list = $("kb-doc-files");
+    list.replaceChildren(...kbDocFiles.map((file) => el("span", "meta", file.name)));
+  });
+  $("kb-doc-form")?.addEventListener("submit", (event) => void submitKbDocDialog(event));
   $("builder-validate")?.addEventListener("click", async () => {
     try {
       const draft = collectBuilderDraft();

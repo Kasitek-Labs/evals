@@ -550,6 +550,10 @@ td.bad { color: var(--bad); }
 .builder-check-sub { color: var(--muted, #777); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .builder-checks { display: flex; gap: 16px; flex-wrap: wrap; text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--ink); }
 .builder-kb { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.knowledge-file-drop { display: block; border: 1px dashed var(--line-strong); border-radius: 10px; padding: 22px; text-align: center; cursor: pointer; }
+.knowledge-file-drop-title { display: block; font-weight: 600; }
+.knowledge-file-list { margin-top: 8px; }
+.knowledge-file-list .meta { display: block; }
 .builder-doc-row, .builder-slot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
 .builder-doc-row .doc-name { font-weight: 600; font-size: 13px; }
 .builder-slot-row .field { flex: 1 1 160px; margin-bottom: 0; }

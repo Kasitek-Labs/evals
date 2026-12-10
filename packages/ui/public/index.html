@@ -153,6 +153,13 @@
         </section>
         <section class="panel builder-step" data-step="knowledge">
           <div class="panel-head"><h2>Knowledge</h2><button type="button" id="builder-add-kb" class="button secondary">Add knowledge base</button></div>
+          <label class="field">Citation mode<select id="builder-citation">
+            <option value="">document (default)</option>
+            <option value="document">document</option>
+            <option value="detailed">detailed</option>
+            <option value="link">link</option>
+            <option value="none">none</option>
+          </select></label>
           <div id="builder-kbs"></div>
         </section>
         <section class="panel builder-step" data-step="options">
@@ -707,6 +714,39 @@
       </form>
     </section>
   </dialog>
+  <dialog id="kb-doc-dialog" class="sheet">
+    <div class="sheet-head">
+      <div><h2>Add documents</h2></div>
+      <button type="button" class="sheet-close" data-close-dialog="kb-doc-dialog" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <form id="kb-doc-form">
+        <p class="sub">Collection: <strong id="kb-doc-dest"></strong></p>
+        <div class="tabs" role="tablist" aria-label="Document source">
+          <button type="button" id="kb-doc-tab-files" class="tab active" role="tab" aria-selected="true">Upload files</button>
+          <button type="button" id="kb-doc-tab-text" class="tab" role="tab" aria-selected="false">Paste text</button>
+        </div>
+        <div id="kb-doc-panel-files">
+          <label class="knowledge-file-drop" for="kb-doc-file">
+            <input id="kb-doc-file" class="sr-only" type="file" multiple>
+            <span class="knowledge-file-drop-title">Choose files</span>
+            <span class="meta">PDF, Word, Markdown, text, CSV, images, and more</span>
+          </label>
+          <div id="kb-doc-files" class="knowledge-file-list"></div>
+        </div>
+        <div id="kb-doc-panel-text" hidden>
+          <label class="field">Name (optional)<input id="kb-doc-name" autocomplete="off" placeholder="e.g. Refund policy"></label>
+          <label class="field">Text<textarea id="kb-doc-text" rows="8" placeholder="Paste a policy, note, or any body of text…"></textarea></label>
+        </div>
+        <p id="kb-doc-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" class="button secondary" data-close-dialog="kb-doc-dialog">Cancel</button>
+          <button type="submit" class="button primary">Add documents</button>
+        </div>
+      </form>
+    </section>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>
