@@ -1,6 +1,6 @@
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
@@ -16,6 +16,7 @@ const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
 const RUNTIME_START_JOBS = new Map();
 const AGENT_PROFILE_DEPLOY_JOBS = new Map();
+const MCP_OAUTH_PENDING = new Map();
 const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -1635,6 +1636,71 @@ export function createUiServer(options = {}) {
         const store = await getStore();
         const connections = (await store.listMcpConnectionConfigs()).map((record) => core.publicMcpConnectionConfig(record));
         return send(response, 200, { secretsConfigured: core.secretsConfigured(), connections });
+      }
+      if (url.pathname === "/api/settings/mcp-connections/oauth/start" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const serverUrl = String(input.serverUrl ?? "");
+          const name = String(input.name ?? "").trim();
+          if (!name) throw new Error("name is required");
+          const discovery = await core.discoverMcpOAuth(serverUrl);
+          const redirectUri = `http://${request.headers.host}/api/settings/mcp-connections/oauth/callback`;
+          const clientId = await core.registerMcpOAuthClient(discovery, redirectUri, name);
+          const existingByName = (await store.listMcpConnectionConfigs()).find((item) => item.name.toLowerCase() === name.toLowerCase());
+          const record = existingByName && existingByName.serverUrl === serverUrl
+            ? (existingByName.authType === "oauth" ? existingByName : await core.updateMcpConnectionConfig(store, existingByName.id, { authType: "oauth" }))
+            : await core.createMcpConnectionConfig(store, { name, serverUrl, authType: "oauth" });
+          const verifier = randomBytes(48).toString("base64url");
+          const challenge = createHash("sha256").update(verifier).digest("base64url");
+          const state = randomBytes(24).toString("hex");
+          MCP_OAUTH_PENDING.set(state, {
+            configId: record.id,
+            name: record.name,
+            codeVerifier: verifier,
+            clientId,
+            redirectUri,
+            tokenEndpoint: discovery.tokenEndpoint,
+            resource: discovery.resource,
+            issuer: discovery.issuer,
+            expiresAt: Date.now() + 10 * 60_000,
+          });
+          const authorizationUrl = core.buildMcpAuthorizationUrl(discovery, { clientId, redirectUri, state, codeChallenge: challenge });
+          return send(response, 200, { authorizationUrl, configId: record.id, name: record.name });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /already exists/.test(message) ? 409 : 400, { error: message });
+        }
+      }
+      if (url.pathname === "/api/settings/mcp-connections/oauth/callback" && request.method === "GET") {
+        const page = (status, message) => {
+          response.writeHead(status, { "content-type": "text/html; charset=utf-8" });
+          response.end(`<!doctype html><title>Kasitek Evals</title><body style="font-family:system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><p>${message}</p><script>setTimeout(() => window.close(), 800)</script></body>`);
+        };
+        const state = url.searchParams.get("state") ?? "";
+        const pending = MCP_OAUTH_PENDING.get(state);
+        MCP_OAUTH_PENDING.delete(state);
+        if (url.searchParams.get("error")) return page(400, `Sign-in failed: ${url.searchParams.get("error_description") ?? url.searchParams.get("error")}`);
+        if (!pending || pending.expiresAt < Date.now()) return page(400, "Sign-in expired — start again from Evals Settings.");
+        const iss = url.searchParams.get("iss");
+        if (iss && iss !== pending.issuer) return page(400, "Sign-in failed: issuer mismatch.");
+        const code = url.searchParams.get("code");
+        if (!code) return page(400, "Sign-in failed: no code returned.");
+        try {
+          const store = await getStore();
+          const tokens = await core.exchangeMcpOAuthCode({
+            tokenEndpoint: pending.tokenEndpoint,
+            code,
+            codeVerifier: pending.codeVerifier,
+            clientId: pending.clientId,
+            redirectUri: pending.redirectUri,
+            resource: pending.resource,
+          });
+          await core.saveMcpOAuthTokens(store, pending.configId, tokens);
+          return page(200, `Connected ${pending.name} — you can close this tab.`);
+        } catch (error) {
+          return page(400, `Sign-in failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
       if (url.pathname === "/api/settings/mcp-connections" && request.method === "POST") {
         const input = await body(request);

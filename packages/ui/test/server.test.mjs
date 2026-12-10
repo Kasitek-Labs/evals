@@ -1131,6 +1131,88 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("completes custom MCP OAuth sign-in via discovery, registration, and callback", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    let origin = "";
+    const stub = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const chunks = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      const send = (status, value, headers = {}) => { response.writeHead(status, { "content-type": "application/json", ...headers }); response.end(JSON.stringify(value)); };
+      if (url.pathname === "/mcp" && request.method === "POST") {
+        if (request.headers.authorization === "Bearer access-ui-1") {
+          const body = JSON.parse(rawBody || "{}");
+          if (body.method === "initialize") return send(200, { jsonrpc: "2.0", id: body.id, result: {} }, { "mcp-session-id": "s1" });
+          if (body.method === "notifications/initialized") { response.writeHead(202); return response.end(); }
+          if (body.method === "tools/list") return send(200, { jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "list_courses" }] } });
+        }
+        return send(401, { error: "UNAUTHORIZED", message: "An agent key is required" }, {
+          "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="courses:read"`,
+        });
+      }
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp") return send(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["courses:read"] });
+      if (url.pathname === "/.well-known/oauth-authorization-server") return send(200, { issuer: origin, authorization_endpoint: `${origin}/oauth/authorize`, token_endpoint: `${origin}/oauth/token`, registration_endpoint: `${origin}/oauth/register`, scopes_supported: ["courses:read"] });
+      if (url.pathname === "/oauth/register" && request.method === "POST") return send(201, { client_id: "ui-client-1" });
+      if (url.pathname === "/oauth/authorize") {
+        const redirectUri = url.searchParams.get("redirect_uri");
+        const state = url.searchParams.get("state");
+        response.writeHead(302, { location: `${redirectUri}?code=code-ui-1&state=${state}&iss=${origin}` });
+        return response.end();
+      }
+      if (url.pathname === "/oauth/token" && request.method === "POST") {
+        const form = new URLSearchParams(rawBody);
+        if (form.get("grant_type") === "authorization_code" && form.get("code") === "code-ui-1") {
+          return send(200, { access_token: "access-ui-1", refresh_token: "refresh-ui-1", expires_in: 3600, token_type: "Bearer" });
+        }
+        return send(400, { error: "invalid_grant" });
+      }
+      return send(404, { error: "not found" });
+    });
+    await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    const address = stub.address();
+    const name = `TheArchitect UI ${Date.now()}`;
+    try {
+      const port = typeof address === "object" && address ? address.port : 0;
+      origin = `http://127.0.0.1:${port}`;
+      const started = await json("/api/settings/mcp-connections/oauth/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, serverUrl: `${origin}/mcp` }),
+      });
+      expect(started.response.status).toBe(200);
+      expect(started.body.authorizationUrl.startsWith(`${origin}/oauth/authorize?`)).toBe(true);
+      const configId = started.body.configId;
+
+      const authorize = await fetch(started.body.authorizationUrl, { redirect: "manual" });
+      expect(authorize.status).toBe(302);
+      const callbackUrl = authorize.headers.get("location");
+      expect(callbackUrl).toContain("/api/settings/mcp-connections/oauth/callback?");
+
+      const callback = await fetch(callbackUrl);
+      expect(callback.status).toBe(200);
+      const listed = await json("/api/settings/mcp-connections");
+      const saved = listed.body.connections.find((conn) => conn.id === configId);
+      expect(saved.hasToken).toBe(true);
+      expect(saved.authType).toBe("oauth");
+
+      const probed = await json(`/api/settings/mcp-connections/${configId}/test`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(probed.response.status).toBe(200);
+      expect(probed.body.toolCount).toBe(1);
+
+      await json(`/api/settings/mcp-connections/${configId}`, { method: "DELETE" });
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
   it("starts catalogue OAuth through a connected agent server", async () => {
     const connections = [];
     let oauthStarts = 0;
