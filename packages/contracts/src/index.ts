@@ -567,6 +567,79 @@ export interface DatasetRecord {
   createdAt: string;
 }
 
+export interface StoredDocumentRef {
+  name: string;
+  sha256: string;
+  sizeBytes: number;
+  mimeType: string;
+  artifactKey: string;
+}
+
+export interface StoredKnowledgeBase {
+  name: string;
+  description?: string;
+  citationMode?: "none" | "document" | "link" | "detailed";
+  documents: StoredDocumentRef[];
+}
+
+export interface CredentialSlot {
+  name: string;
+  label: string;
+  required: boolean;
+  /** JSON-path style location in the agent config substituted at deploy time. Never a value. */
+  target: string;
+}
+
+export interface FeatureRequirements {
+  features?: string[];
+  toolRefs?: string[];
+}
+
+export type AgentProfileSource = "manual" | "import" | "file" | "export";
+
+export interface StoredAgentConfig {
+  name: string;
+  instructions: string;
+  model: { model: string };
+  builtinTools?: string[];
+  tools?: JsonObject[];
+  knowledgeBases?: StoredKnowledgeBase[];
+  citationMode?: "none" | "document" | "link" | "detailed";
+  sessionPolicy?: JsonObject;
+  limits?: JsonObject;
+  metadata?: JsonObject;
+}
+
+export interface StoredAgentProfile {
+  id: string;
+  revision: number;
+  contentHash: string;
+  title: string;
+  description?: string;
+  agent: StoredAgentConfig;
+  credentials?: CredentialSlot[];
+  requires?: FeatureRequirements;
+  source: AgentProfileSource;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProfileDeploymentRecord {
+  id: string;
+  profileId: string;
+  revision: number;
+  contentHash: string;
+  connectionId: string;
+  agentId: string;
+  versionId?: string;
+  version?: number;
+  deploymentId?: string;
+  knowledgeBaseIds?: string[];
+  status: "deployed" | "failed";
+  error?: string;
+  deployedAt: string;
+}
+
 export type TransitionClassification =
   | "security_regression"
   | "regressed"

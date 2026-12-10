@@ -123,6 +123,36 @@ function summary(runId: string, suiteId: string, passed: number, attempts: numbe
   };
 }
 
+function agentProfile(revision: number, contentHash: string) {
+  return {
+    id: "faq-agent",
+    revision,
+    contentHash,
+    title: "FAQ Agent",
+    description: "Support agent",
+    agent: {
+      name: "Eval · FAQ Agent",
+      instructions: "Answer from the policy library.",
+      model: { model: "openrouter/free" },
+      knowledgeBases: [{
+        name: "Eval FAQ policies",
+        documents: [{
+          name: "refund-policy.md",
+          sha256: "a".repeat(64),
+          sizeBytes: 42,
+          mimeType: "text/markdown",
+          artifactKey: `documents/${"a".repeat(64)}/refund-policy.md`,
+        }],
+      }],
+    },
+    credentials: [{ name: "support_api_key", label: "Support API key", required: false, target: "agent.tools[support].credentials.apiKey" }],
+    requires: { features: ["knowledge_bases"] },
+    source: "import" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
 async function seedRun(
   store: SqliteEvalStore,
   runId: string,
@@ -366,6 +396,84 @@ describe("SqliteEvalStore", () => {
       expect(report.flaky).toHaveLength(1);
       expect(report.flaky[0]?.runs).toBe(1);
       expect(report.flaky[0]?.passRate).toBe(0.5);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("stores agent profile revisions and returns the latest by default", async () => {
+    const store = await storeFor();
+    try {
+      await store.saveAgentProfile(agentProfile(1, "hash-1"));
+      await store.saveAgentProfile(agentProfile(2, "hash-2"));
+      await store.saveAgentProfile(agentProfile(2, "hash-2"));
+      expect((await store.getAgentProfile("faq-agent"))?.revision).toBe(2);
+      expect((await store.getAgentProfile("faq-agent"))?.contentHash).toBe("hash-2");
+      expect((await store.getAgentProfile("faq-agent", 1))?.contentHash).toBe("hash-1");
+      expect(await store.getAgentProfile("missing")).toBeUndefined();
+      const listed = await store.listAgentProfiles();
+      expect(listed).toHaveLength(1);
+      expect(listed[0]?.revision).toBe(2);
+      expect(listed[0]?.agent.knowledgeBases?.[0]?.documents[0]?.sha256).toBe("a".repeat(64));
+      expect(listed[0]?.credentials?.[0]?.name).toBe("support_api_key");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("persists profiles across reopening the same database file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-store-"));
+    dirs.push(dir);
+    const path = join(dir, "evals.db");
+    const first = new SqliteEvalStore({ path });
+    await first.init();
+    await first.saveAgentProfile(agentProfile(1, "hash-1"));
+    first.close();
+    const reopened = new SqliteEvalStore({ path });
+    try {
+      await reopened.init();
+      expect((await reopened.getAgentProfile("faq-agent"))?.contentHash).toBe("hash-1");
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("stores deployment records and filters by profile, connection, and status", async () => {
+    const store = await storeFor();
+    try {
+      await store.saveAgentProfile(agentProfile(1, "hash-1"));
+      await store.saveProfileDeployment({
+        id: "dep-1",
+        profileId: "faq-agent",
+        revision: 1,
+        contentHash: "hash-1",
+        connectionId: "conn-1",
+        agentId: "agent-1",
+        versionId: "version-1",
+        version: 1,
+        deploymentId: "deployment-1",
+        knowledgeBaseIds: ["kb-1"],
+        status: "deployed",
+        deployedAt: "2026-01-01T00:00:00.000Z",
+      });
+      await store.saveProfileDeployment({
+        id: "dep-2",
+        profileId: "faq-agent",
+        revision: 1,
+        contentHash: "hash-1",
+        connectionId: "conn-2",
+        agentId: "agent-2",
+        status: "failed",
+        error: "boom",
+        deployedAt: "2026-01-01T00:01:00.000Z",
+      });
+      expect(await store.listProfileDeployments({ profileId: "faq-agent" })).toHaveLength(2);
+      const failed = await store.listProfileDeployments({ status: "failed" });
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.error).toBe("boom");
+      const byConnection = await store.listProfileDeployments({ connectionId: "conn-1" });
+      expect(byConnection[0]?.agentId).toBe("agent-1");
+      expect(byConnection[0]?.knowledgeBaseIds).toEqual(["kb-1"]);
     } finally {
       store.close();
     }
