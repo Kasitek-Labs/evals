@@ -493,9 +493,12 @@ function renderConnectSheet() {
   );
   const entries = [];
   for (const connection of state.connections || []) {
-    entries.push({ connection, runtime: runtimeByConnection.get(connection.id) });
+    const runtime = runtimeByConnection.get(connection.id);
+    if (runtime?.status === "stopped") continue;
+    entries.push({ connection, runtime });
   }
   for (const runtime of state.runtimes || []) {
+    if (runtime.status === "stopped") continue;
     if (!entries.some((entry) => entry.runtime === runtime)) entries.push({ connection: undefined, runtime });
   }
 
