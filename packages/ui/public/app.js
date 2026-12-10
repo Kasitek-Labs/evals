@@ -3375,11 +3375,11 @@ function renderBuilderPreview() {
 
   const options = previewSection("Options", "options");
   previewRow(options, "Eval suite", $("builder-eval-suite")?.value || "—");
-  const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
-  previewRow(options, "Required features", features.join(", ") || "None");
-  previewRow(options, "Tool refs", $("builder-toolrefs")?.value || "—");
-  previewRow(options, "Limits", $("builder-limits")?.value.trim() ? "Set" : "Not set");
-  previewRow(options, "Session policy", $("builder-session")?.value.trim() ? "Set" : "Not set");
+  const derivedFeatures = [];
+  if ((draft.agent?.knowledgeBases || []).length) derivedFeatures.push("knowledge_bases");
+  if ($("builder-web-access")?.checked || (draft.agent?.toolConfigIds || []).length || (draft.agent?.mcpConnectionConfigIds || []).length || (draft.agent?.mcpCatalogueIds || []).length || $("builder-builtin-health")?.checked) derivedFeatures.push("tools");
+  previewRow(options, "Required features", derivedFeatures.join(", ") || "None");
+  previewRow(options, "Limits", ($("builder-limit-cost")?.value.trim() || $("builder-limit-tokens")?.value.trim()) ? "Set" : "Not set");
   host.appendChild(options);
 }
 
@@ -3505,6 +3505,19 @@ async function populateBuilderModels() {
   }
 }
 
+function populateSuiteSelect(current) {
+  const select = $("builder-eval-suite");
+  if (!select) return;
+  select.replaceChildren(option(select, "", "None"));
+  for (const suite of state.suites || []) {
+    if (suite?.id) option(select, String(suite.id), suite.title ? `${suite.title} (${suite.id})` : String(suite.id));
+  }
+  if (current && ![...select.options].some((item) => item.value === current)) {
+    option(select, current, current);
+  }
+  select.value = current || "";
+}
+
 function renderBuilder() {
   const draft = state.builder;
   if (!draft) return;
@@ -3521,13 +3534,10 @@ function renderBuilder() {
   const healthBox = $("builder-builtin-health");
   if (healthBox) healthBox.checked = (draft.agent?.builtinTools || []).includes("system_health");
   $("builder-tools-json").value = draft.agent?.tools?.length ? JSON.stringify(draft.agent.tools, null, 2) : "";
-  $("builder-limits").value = draft.agent?.limits ? JSON.stringify(draft.agent.limits, null, 2) : "";
-  $("builder-session").value = draft.agent?.sessionPolicy ? JSON.stringify(draft.agent.sessionPolicy, null, 2) : "";
-  $("builder-eval-suite").value = draft.agent?.metadata?.evalSuite || "";
-  for (const box of document.querySelectorAll(".builder-feature")) {
-    box.checked = (draft.requires?.features || []).includes(box.value);
-  }
-  $("builder-toolrefs").value = (draft.requires?.toolRefs || []).join(", ");
+  $("builder-limit-cost").value = draft.agent?.limits?.maxCostUsd ?? "";
+  $("builder-limit-tokens").value = draft.agent?.limits?.maxTotalTokens ?? "";
+  populateSuiteSelect(draft.agent?.metadata?.evalSuite || "");
+  // Required features/tool refs are derived at collect time (legacy refs preserved).
   const choosing = !savedId && state.builderChoice !== "manual";
   $("builder-chooser").hidden = !choosing;
   $("builder-preview-btn").hidden = choosing;
@@ -3565,22 +3575,29 @@ function collectBuilderDraft() {
   };
   const tools = parseJsonField("builder-tools-json", "Custom tools");
   if (tools !== undefined && !Array.isArray(tools)) throw new Error("Custom tools must be a JSON array.");
-  const limits = parseJsonField("builder-limits", "Limits");
-  const sessionPolicy = parseJsonField("builder-session", "Session policy");
+  const limits = { ...(draft.agent?.limits || {}) };
+  const costValue = Number.parseFloat($("builder-limit-cost")?.value ?? "");
+  if (Number.isFinite(costValue) && costValue > 0) limits.maxCostUsd = costValue;
+  else delete limits.maxCostUsd;
+  const tokensValue = Number.parseInt($("builder-limit-tokens")?.value ?? "", 10);
+  if (Number.isFinite(tokensValue) && tokensValue > 0) limits.maxTotalTokens = tokensValue;
+  else delete limits.maxTotalTokens;
+  const sessionPolicy = draft.agent?.sessionPolicy;
   const evalSuite = $("builder-eval-suite").value.trim();
   const metadata = { ...(draft.agent?.metadata || {}) };
   if (evalSuite) metadata.evalSuite = evalSuite;
   else delete metadata.evalSuite;
-  const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
   const toolConfigIds = [...(draft.agent?.toolConfigIds || [])];
   const mcpConnectionConfigIds = [...(draft.agent?.mcpConnectionConfigIds || [])];
   const mcpCatalogueIds = [...(draft.agent?.mcpCatalogueIds || [])];
-  if ((toolConfigIds.length > 0 || mcpConnectionConfigIds.length > 0 || mcpCatalogueIds.length > 0) && !features.includes("tools")) features.push("tools");
   const webOn = $("builder-web-access")?.checked === true;
   const webSearchProvider = webOn ? ($("builder-web-provider")?.value || undefined) : undefined;
   const builtinTools = $("builder-builtin-health")?.checked ? ["system_health"] : [];
   if (webOn) builtinTools.push("web_search", "web_fetch");
-  const toolRefs = $("builder-toolrefs").value.split(",").map((value) => value.trim()).filter(Boolean);
+  const features = [];
+  if ((draft.agent?.knowledgeBases || []).length > 0) features.push("knowledge_bases");
+  if (builtinTools.length > 0 || toolConfigIds.length > 0 || mcpConnectionConfigIds.length > 0 || mcpCatalogueIds.length > 0) features.push("tools");
+  const toolRefs = [...(draft.requires?.toolRefs || [])];
   return {
     id: state.builderSavedId || slugifyProfileId($("builder-agent-name").value),
     title: draft.title?.trim() ? draft.title.trim() : $("builder-agent-name").value.trim(),

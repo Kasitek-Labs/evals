@@ -164,19 +164,12 @@
         </section>
         <section class="panel builder-step" data-step="options">
           <div class="panel-head"><h2>Options &amp; requirements</h2></div>
+          <label class="field">Eval suite<select id="builder-eval-suite"><option value="">None</option></select></label>
           <div class="form-grid">
-            <label class="field">Limits (JSON)<textarea id="builder-limits" rows="3" spellcheck="false"></textarea></label>
-            <label class="field">Session policy (JSON)<textarea id="builder-session" rows="3" spellcheck="false"></textarea></label>
+            <label class="field">Max cost (USD)<input id="builder-limit-cost" type="number" min="0" step="any" autocomplete="off" placeholder="No limit"></label>
+            <label class="field">Max total tokens<input id="builder-limit-tokens" type="number" min="0" step="1" autocomplete="off" placeholder="No limit"></label>
           </div>
-          <label class="field">Eval suite ID<input id="builder-eval-suite" placeholder="faq" autocomplete="off"></label>
-          <div class="field"><span>Required server features</span>
-            <div class="builder-checks">
-              <label><input type="checkbox" class="builder-feature" value="knowledge_bases"> Knowledge bases</label>
-              <label><input type="checkbox" class="builder-feature" value="tools"> Tools</label>
-              <label><input type="checkbox" class="builder-feature" value="agents"> Agents</label>
-            </div>
-          </div>
-          <label class="field">Required tool refs (comma separated)<input id="builder-toolrefs" autocomplete="off"></label>
+          <p class="field-hint">Server requirements are derived from your knowledge, tools, and web access.</p>
         </section>
       </form>
       <div class="builder-nav">
