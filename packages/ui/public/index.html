@@ -596,14 +596,11 @@
       <div id="settings-providers"></div>
       <form id="vault-provider-form" hidden>
         <div class="form-grid">
-          <label class="field">Name<input id="settings-prov-name" autocomplete="off" placeholder="OpenRouter — personal"></label>
-          <label class="field">Preset<select id="settings-prov-preset"></select></label>
+          <label class="field">Provider<select id="settings-prov-preset" required></select></label>
+          <label class="field">Name (optional)<input id="settings-prov-name" autocomplete="off" placeholder="Auto from provider"></label>
         </div>
-        <label class="field">Base URL<input id="settings-prov-baseurl" autocomplete="off"></label>
-        <div class="form-grid">
-          <label class="field">Default model<input id="settings-prov-model" autocomplete="off"></label>
-          <label class="field">API key<input id="settings-prov-key" type="password" autocomplete="off"></label>
-        </div>
+        <label class="field">API key<input id="settings-prov-key" type="password" autocomplete="off"></label>
+        <label class="field">Base URL (optional)<input id="settings-prov-baseurl" autocomplete="off"></label>
         <p id="settings-provider-status" class="field-hint" hidden></p>
         <div class="actions">
           <button type="button" id="settings-prov-test" class="button secondary">Test connection</button>

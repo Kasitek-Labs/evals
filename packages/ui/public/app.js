@@ -3815,15 +3815,25 @@ function providerStatus(message, warn = false) {
   element.classList.toggle("warn", warn);
 }
 
+const FALLBACK_PROVIDER_PRESETS = [
+  { id: "openrouter", name: "OpenRouter", defaultBaseUrl: "https://openrouter.ai/api/v1" },
+  { id: "openai", name: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1" },
+  { id: "anthropic", name: "Anthropic", defaultBaseUrl: "https://api.anthropic.com" },
+  { id: "google", name: "Google Gemini", defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  { id: "deepseek", name: "DeepSeek", defaultBaseUrl: "https://api.deepseek.com/v1" },
+  { id: "custom", name: "Custom OpenAI-compatible", defaultBaseUrl: "" },
+];
+
 function populateSettingsPresets() {
   const select = $("settings-prov-preset");
   if (!select) return;
   const current = select.value;
-  select.replaceChildren(option(select, "", "Choose a preset"));
-  for (const preset of state.providerPresets || []) {
+  const presets = (state.providerPresets || []).length > 0 ? state.providerPresets : FALLBACK_PROVIDER_PRESETS;
+  select.replaceChildren(option(select, "", "Choose a provider"));
+  for (const preset of presets) {
     option(select, String(preset.id), String(preset.name || preset.id));
   }
-  if (current) select.value = current;
+  if (current && [...select.options].some((item) => item.value === current)) select.value = current;
 }
 
 function renderSettingsProviders() {
@@ -3841,7 +3851,7 @@ function renderSettingsProviders() {
     const row = el("div", "settings-provider-row");
     const main = el("div", "server-main");
     main.appendChild(el("div", "row-title", provider.name));
-    main.appendChild(el("span", "row-sub", `${provider.preset} · ${provider.baseUrl || "—"} · ${provider.model || "no default model"} · ${provider.maskedKey || (provider.hasApiKey ? "key saved" : "no key")}`));
+    main.appendChild(el("span", "row-sub", `${provider.preset} · ${provider.baseUrl || "—"} · ${provider.maskedKey || (provider.hasApiKey ? "key saved" : "no key")}`));
     row.appendChild(main);
     const actions = el("div", "row-actions");
     const test = el("button", "button secondary", "Test");
@@ -3888,7 +3898,6 @@ function openProviderForm(record) {
   $("settings-prov-name").value = record?.name || "";
   $("settings-prov-preset").value = record?.preset || "";
   $("settings-prov-baseurl").value = record?.baseUrl || "";
-  $("settings-prov-model").value = record?.model || "";
   const keyInput = $("settings-prov-key");
   keyInput.value = "";
   keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
@@ -3898,23 +3907,35 @@ function openProviderForm(record) {
 }
 
 async function saveProviderForm() {
-  const body = {
-    name: $("settings-prov-name").value.trim(),
-    preset: $("settings-prov-preset").value,
-    baseUrl: $("settings-prov-baseurl").value.trim(),
-    model: $("settings-prov-model").value.trim(),
-  };
+  const presetId = $("settings-prov-preset").value;
+  const presets = (state.providerPresets || []).length > 0 ? state.providerPresets : FALLBACK_PROVIDER_PRESETS;
+  const preset = presets.find((item) => String(item.id) === presetId);
+  const baseName = $("settings-prov-name").value.trim() || String(preset?.name || presetId);
   const apiKey = $("settings-prov-key").value;
-  if (apiKey) body.apiKey = apiKey;
   try {
-    const path = state.providerEditingId
-      ? `/api/settings/providers/${encodeURIComponent(state.providerEditingId)}`
-      : "/api/settings/providers";
-    const result = await api(path, { method: state.providerEditingId ? "PUT" : "POST", body });
+    let saved = null;
+    for (let attempt = 0; attempt < 5 && !saved; attempt += 1) {
+      const name = attempt === 0 ? baseName : `${baseName} ${attempt + 1}`;
+      const body = {
+        name,
+        preset: presetId,
+        baseUrl: $("settings-prov-baseurl").value.trim(),
+      };
+      if (apiKey) body.apiKey = apiKey;
+      try {
+        const path = state.providerEditingId && attempt === 0
+          ? `/api/settings/providers/${encodeURIComponent(state.providerEditingId)}`
+          : "/api/settings/providers";
+        const result = await api(path, { method: state.providerEditingId && attempt === 0 ? "PUT" : "POST", body });
+        saved = result.provider;
+      } catch (error) {
+        if (state.providerEditingId || !/already exists/.test(error.message) || attempt === 4) throw error;
+      }
+    }
     $("vault-provider-form").hidden = true;
     state.providerEditingId = "";
-    providerStatus(`Saved provider ${result.provider.name}.`);
-    toast(`Saved provider ${result.provider.name}.`);
+    providerStatus(`Saved provider ${saved.name}.`);
+    toast(`Saved provider ${saved.name}.`);
     await refreshVaultProviders();
     renderSettingsProviders();
     populateBuilderProviders();
@@ -4711,7 +4732,8 @@ function bind() {
     providerStatus("");
   });
   $("settings-prov-preset")?.addEventListener("change", () => {
-    const preset = (state.providerPresets || []).find((item) => item.id === $("settings-prov-preset").value);
+    const presets = (state.providerPresets || []).length > 0 ? state.providerPresets : FALLBACK_PROVIDER_PRESETS;
+    const preset = presets.find((item) => String(item.id) === $("settings-prov-preset").value);
     if (preset?.defaultBaseUrl) $("settings-prov-baseurl").value = preset.defaultBaseUrl;
   });
   $("settings-prov-test")?.addEventListener("click", () => void testProviderForm());
