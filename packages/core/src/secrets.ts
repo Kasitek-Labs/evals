@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import type { ProviderConfigRecord } from "@kasitek/evals-contracts";
+import type { ProviderConfigRecord, WebSearchCredentialRecord, WebSearchProviderId } from "@kasitek/evals-contracts";
 import type { EvalStore } from "./store/types.js";
 
 /**
@@ -220,4 +220,75 @@ export async function fetchVaultProviderModels(
 
 function headerContextLength(row: Record<string, unknown>): number | undefined {
   return typeof row.context_length === "number" ? row.context_length : undefined;
+}
+
+/**
+ * Web search credentials vault.
+ *
+ * Mirrors the agents platform: exactly three providers (Tavily, Brave, Exa),
+ * one encrypted API key per provider stored evals-side, pushed to the target
+ * server at deploy time via `PUT /v1/web-search`. Profiles only name the
+ * provider; keys never appear in profiles or exports.
+ */
+export interface StoredWebSearchCredential {
+  provider: WebSearchProviderId;
+  encryptedKey: string;
+  baseUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const WEB_SEARCH_PROVIDER_PRESETS: Array<{ id: WebSearchProviderId; name: string; defaultBaseUrl: string }> = [
+  { id: "tavily", name: "Tavily", defaultBaseUrl: "https://api.tavily.com" },
+  { id: "brave", name: "Brave Search", defaultBaseUrl: "https://api.search.brave.com" },
+  { id: "exa", name: "Exa", defaultBaseUrl: "https://api.exa.ai" },
+];
+
+export function isWebSearchProviderId(value: unknown): value is WebSearchProviderId {
+  return WEB_SEARCH_PROVIDER_PRESETS.some((preset) => preset.id === value);
+}
+
+export function publicWebSearchCredential(record: StoredWebSearchCredential | undefined, provider: WebSearchProviderId): WebSearchCredentialRecord {
+  return {
+    provider,
+    hasApiKey: Boolean(record?.encryptedKey),
+    maskedKey: record?.encryptedKey ? maskedKeyFor(record.encryptedKey) : null,
+    baseUrl: record?.baseUrl ?? "",
+  };
+}
+
+export interface SaveWebSearchCredentialInput {
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export async function saveWebSearchCredential(
+  store: EvalStore,
+  provider: string,
+  input: SaveWebSearchCredentialInput,
+): Promise<StoredWebSearchCredential> {
+  if (!isWebSearchProviderId(provider)) throw new Error(`unsupported web search provider: ${provider}`);
+  const existing = await store.getWebSearchCredential(provider);
+  const encryptedKey = input.apiKey ? encryptSecret(input.apiKey) : existing?.encryptedKey ?? "";
+  if (!encryptedKey) throw new Error(`an API key is required for ${provider}`);
+  const now = new Date().toISOString();
+  const record: StoredWebSearchCredential = {
+    provider,
+    encryptedKey,
+    baseUrl: input.baseUrl !== undefined ? input.baseUrl.trim() : existing?.baseUrl ?? "",
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  await store.saveWebSearchCredential(record);
+  return record;
+}
+
+export async function resolveWebSearchCredential(
+  store: EvalStore,
+  provider: string,
+): Promise<{ provider: WebSearchProviderId; apiKey: string; baseUrl: string } | undefined> {
+  if (!isWebSearchProviderId(provider)) return undefined;
+  const record = await store.getWebSearchCredential(provider);
+  if (!record?.encryptedKey) return undefined;
+  return { provider, apiKey: decryptSecret(record.encryptedKey), baseUrl: record.baseUrl };
 }

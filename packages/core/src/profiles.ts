@@ -24,6 +24,9 @@ export interface AgentProfile {
     tools?: Record<string, unknown>[];
     toolIds?: string[];
     toolConfigIds?: string[];
+    webSearchProvider?: "tavily" | "brave" | "exa";
+    mcpConnectionConfigIds?: string[];
+    mcpCatalogueIds?: string[];
     knowledgeBases?: AgentProfileKnowledge[];
     citationMode?: "none" | "document" | "link" | "detailed";
     sessionPolicy?: Record<string, unknown>;
@@ -93,6 +96,9 @@ export function validateAgentProfile(raw: unknown): AgentProfile {
       ...(Array.isArray(agent.tools) ? { tools: agent.tools.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object") } : {}),
       ...(Array.isArray(agent.toolIds) ? { toolIds: agent.toolIds.map(String).filter(Boolean) } : {}),
       ...(Array.isArray(agent.toolConfigIds) ? { toolConfigIds: agent.toolConfigIds.map(String).filter(Boolean) } : {}),
+      ...(agent.webSearchProvider === "tavily" || agent.webSearchProvider === "brave" || agent.webSearchProvider === "exa" ? { webSearchProvider: agent.webSearchProvider } : {}),
+      ...(Array.isArray(agent.mcpConnectionConfigIds) ? { mcpConnectionConfigIds: agent.mcpConnectionConfigIds.map(String).filter(Boolean) } : {}),
+      ...(Array.isArray(agent.mcpCatalogueIds) ? { mcpCatalogueIds: agent.mcpCatalogueIds.map(String).filter(Boolean) } : {}),
       ...(knowledgeBases ? { knowledgeBases } : {}),
       ...(agent.citationMode ? { citationMode: agent.citationMode as AgentProfile["agent"]["citationMode"] } : {}),
       ...(agent.sessionPolicy && typeof agent.sessionPolicy === "object" ? { sessionPolicy: agent.sessionPolicy as Record<string, unknown> } : {}),
@@ -225,6 +231,7 @@ export async function deployAgentProfile(options: {
     instructions: profile.agent.instructions,
     model: profile.agent.model,
     ...(profile.agent.builtinTools ? { builtinTools: profile.agent.builtinTools } : {}),
+    ...(profile.agent.webSearchProvider ? { webSearchProvider: profile.agent.webSearchProvider } : {}),
     ...(profile.agent.tools ? { tools: profile.agent.tools } : {}),
     ...(profile.agent.toolIds?.length ? { toolIds: profile.agent.toolIds } : {}),
     ...(knowledgeBaseIds.length ? { knowledgeBaseIds } : {}),

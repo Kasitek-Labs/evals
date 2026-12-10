@@ -76,7 +76,8 @@ export interface SaveAnnotationInput {
   reviewer?: string;
 }
 
-import type { StoredProviderConfig } from "../secrets.js";
+import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
+import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 import type { StoredToolConfig } from "../tool-configs.js";
 
 export interface EvalStore {
@@ -114,6 +115,14 @@ export interface EvalStore {
   getToolConfig(id: string): Promise<StoredToolConfig | undefined>;
   listToolConfigs(): Promise<StoredToolConfig[]>;
   deleteToolConfig(id: string): Promise<boolean>;
+  saveWebSearchCredential(record: StoredWebSearchCredential): Promise<void>;
+  getWebSearchCredential(provider: string): Promise<StoredWebSearchCredential | undefined>;
+  listWebSearchCredentials(): Promise<StoredWebSearchCredential[]>;
+  deleteWebSearchCredential(provider: string): Promise<boolean>;
+  saveMcpConnectionConfig(record: StoredMcpConnectionConfig): Promise<void>;
+  getMcpConnectionConfig(id: string): Promise<StoredMcpConnectionConfig | undefined>;
+  listMcpConnectionConfigs(): Promise<StoredMcpConnectionConfig[]>;
+  deleteMcpConnectionConfig(id: string): Promise<boolean>;
   close(): void | Promise<void>;
 }
 

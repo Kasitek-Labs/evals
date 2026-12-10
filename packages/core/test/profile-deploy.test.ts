@@ -8,7 +8,8 @@ import { LocalArtifactStore } from "../src/artifacts/local.js";
 import type { AgentServerClient } from "../src/agent-server.js";
 import { deployStoredProfile, preflightProfileDeploy } from "../src/profile-deploy.js";
 import { SqliteEvalStore } from "../src/store/sqlite.js";
-import { createProviderConfig } from "../src/secrets.js";
+import { createProviderConfig, saveWebSearchCredential } from "../src/secrets.js";
+import { createMcpConnectionConfig } from "../src/mcp-connections.js";
 import { createToolConfig } from "../src/tool-configs.js";
 
 process.env.EVALS_SECRETS_KEY ??= "test-vault-key";
@@ -63,6 +64,37 @@ class FakeClient {
   async knowledgeDocuments() { return []; }
   async knowledgeJobs() { return []; }
   async tools() { return this.toolRows; }
+  webSearchView: Record<string, unknown> = {
+    provider: "tavily",
+    enabled: true,
+    providers: [{ id: "tavily", hasApiKey: true }, { id: "brave", hasApiKey: false }, { id: "exa", hasApiKey: false }],
+  };
+  savedWebSearch: Array<Record<string, unknown>> = [];
+  async webSearch() { return this.webSearchView; }
+  async saveWebSearch(input: Record<string, unknown>) {
+    this.savedWebSearch.push(input);
+    this.webSearchView = { ...this.webSearchView, provider: String(input.provider ?? this.webSearchView.provider), enabled: input.enabled === true };
+    return this.webSearchView;
+  }
+  mcpConnectionRows: Array<Record<string, unknown>> = [];
+  createdMcpConnections: Array<Record<string, unknown>> = [];
+  discoveredMcpIds: string[] = [];
+  async mcpConnections() { return this.mcpConnectionRows; }
+  async createMcpConnection(input: Record<string, unknown>) {
+    this.createdMcpConnections.push(input);
+    const id = `mcp-conn-${this.createdMcpConnections.length}`;
+    const slug = String(input.name).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "mcp";
+    const row = { id, name: String(input.name), status: "connected", tool_count: 2 };
+    this.mcpConnectionRows.push(row);
+    this.toolRows.push({ id: `mcp-tool-${this.createdMcpConnections.length}`, name: `mcp_${slug}`, kind: "mcp", config: { mcp: { connectionId: id } } });
+    return row;
+  }
+  async discoverMcpConnection(id: string) {
+    this.discoveredMcpIds.push(id);
+    const row = this.mcpConnectionRows.find((item) => item.id === id);
+    if (row) row.status = "connected";
+    return row ?? { id, status: "connected" };
+  }
   async agents() { return this.agentsList; }
   async agent(id: string) {
     const agent = this.agentsList.find((item) => item.id === id);
@@ -497,6 +529,210 @@ describe("stored profile deploy", () => {
       expect(sentConfig.toolConfigIds).toBeUndefined();
       expect(JSON.stringify(await store.getAgentProfile("faq-agent"))).not.toContain("tool-secret-5555");
       expect(JSON.stringify(await store.listProfileDeployments({ profileId: "faq-agent" }))).not.toContain("tool-secret-5555");
+    } finally {
+      store.close();
+    }
+  });
+  it("preflight and deploy push the vault web search key and enable the provider", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        builtinTools: ["web_search", "web_fetch"],
+        webSearchProvider: "tavily",
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const credentials = { apiKey: "tvly-tool-2468" };
+      await saveWebSearchCredential(store, "tavily", credentials);
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+
+      const fake = new FakeClient();
+      fake.webSearchView = { provider: "exa", enabled: false, providers: [{ id: "tavily", hasApiKey: false }, { id: "exa", hasApiKey: true }] };
+      const preflight = await preflightProfileDeploy({
+        stored,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+        store,
+      });
+      expect(preflight.ok).toBe(true);
+      expect(preflight.checks.find((c) => c.name === "webSearch")?.detail).toContain("key in vault");
+
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(fake.savedWebSearch).toHaveLength(1);
+      expect(fake.savedWebSearch[0]?.provider).toBe("tavily");
+      expect(fake.savedWebSearch[0]?.apiKey).toBe("tvly-tool-2468");
+      expect(fake.savedWebSearch[0]?.enabled).toBe(true);
+      const sentConfig = fake.configs[0] as { webSearchProvider?: string; builtinTools?: string[] };
+      expect(sentConfig.webSearchProvider).toBe("tavily");
+      expect(sentConfig.builtinTools).toEqual(expect.arrayContaining(["web_search", "web_fetch"]));
+      expect(JSON.stringify(await store.getAgentProfile("faq-agent"))).not.toContain("tvly-tool-2468");
+      expect(JSON.stringify(await store.listProfileDeployments({ profileId: "faq-agent" }))).not.toContain("tvly-tool-2468");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("fails web search preflight for server-default when the server has no enabled key", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        builtinTools: ["web_search"],
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: [], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      const fake = new FakeClient();
+      fake.webSearchView = { provider: "brave", enabled: false, providers: [{ id: "brave", hasApiKey: true }] };
+      const preflight = await preflightProfileDeploy({
+        stored,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(preflight.ok).toBe(false);
+      expect(preflight.checks.find((c) => c.name === "webSearch")?.detail).toContain("not enabled");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("connects vault MCP servers on the target server at deploy and attaches their tools", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const mcp = await createMcpConnectionConfig(store, {
+        name: "Linear (API key)",
+        serverUrl: "https://mcp.linear.app/mcp",
+        authType: "bearer",
+        token: "mcp-token-1357",
+        includeTools: ["search_issues"],
+      });
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      await store.saveAgentProfile({
+        ...stored,
+        agent: { ...stored.agent, mcpConnectionConfigIds: [mcp.id] },
+      });
+      const current = (await store.getAgentProfile("faq-agent"))!;
+
+      const fake = new FakeClient();
+      const preflight = await preflightProfileDeploy({
+        stored: current,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+        store,
+      });
+      expect(preflight.ok).toBe(true);
+      expect(preflight.checks.find((c) => c.name.startsWith("mcpConnection:"))?.detail).toContain("will be connected");
+
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(fake.createdMcpConnections).toHaveLength(1);
+      expect(fake.createdMcpConnections[0]?.token).toBe("mcp-token-1357");
+      expect(fake.createdMcpConnections[0]?.includeTools).toEqual(["search_issues"]);
+      const sentConfig = fake.configs[0] as { toolIds?: string[]; mcpConnectionConfigIds?: string[] };
+      expect(sentConfig.toolIds).toContain("mcp-tool-1");
+      expect(sentConfig.mcpConnectionConfigIds).toBeUndefined();
+      expect(JSON.stringify(await store.getAgentProfile("faq-agent"))).not.toContain("mcp-token-1357");
+      expect(JSON.stringify(await store.listProfileDeployments({ profileId: "faq-agent" }))).not.toContain("mcp-token-1357");
+
+      await store.saveAgentProfile({
+        ...current,
+        agent: { ...current.agent, mcpConnectionConfigIds: ["missing-mcp-id"] },
+      });
+      const missing = await preflightProfileDeploy({
+        stored: (await store.getAgentProfile("faq-agent"))!,
+        connection,
+        artifacts,
+        client: new FakeClient() as unknown as AgentServerClient,
+        store,
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.checks.find((c) => c.name === "mcpConnection:missing-mcp-id")?.detail).toContain("not found in vault");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("fails catalogue MCP preflight when the server has no connected catalogue connection", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        mcpCatalogueIds: ["linear"],
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      const fake = new FakeClient();
+      const preflight = await preflightProfileDeploy({
+        stored,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+        store,
+      });
+      expect(preflight.ok).toBe(false);
+      expect(preflight.checks.find((c) => c.name === "mcpCatalogue:linear")?.detail).toContain("not connected on this server");
+
+      fake.mcpConnectionRows = [{ id: "conn-linear", catalogue_id: "linear", name: "Linear", status: "connected" }];
+      fake.toolRows.push({ id: "mcp-tool-linear", name: "mcp_linear", kind: "mcp", config: { mcp: { connectionId: "conn-linear" } } });
+      const connected = await preflightProfileDeploy({
+        stored,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+        store,
+      });
+      expect(connected.checks.find((c) => c.name === "mcpCatalogue:linear")?.ok).toBe(true);
     } finally {
       store.close();
     }

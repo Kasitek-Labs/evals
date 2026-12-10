@@ -1570,6 +1570,141 @@ export function createUiServer(options = {}) {
         return send(response, 200, { deleted: true });
       }
 
+      if (url.pathname === "/api/settings/web-search" && request.method === "GET") {
+        const store = await getStore();
+        const records = await store.listWebSearchCredentials();
+        const providers = core.WEB_SEARCH_PROVIDER_PRESETS.map((preset) => ({
+          ...preset,
+          ...core.publicWebSearchCredential(records.find((record) => record.provider === preset.id), preset.id),
+        }));
+        return send(response, 200, { secretsConfigured: core.secretsConfigured(), providers });
+      }
+      if (url.pathname.startsWith("/api/settings/web-search/") && url.pathname.endsWith("/test") && request.method === "POST") {
+        const provider = decodeURIComponent(url.pathname.slice("/api/settings/web-search/".length, -"/test".length));
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const transport = (await core.loadConnections(connectionsPath(root)))[0];
+          if (!transport) return send(response, 400, { error: "connect a server first to test web search through it" });
+          const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
+          const saved = await core.resolveWebSearchCredential(store, provider);
+          const result = await client.testWebSearch({
+            provider,
+            apiKey: String(input.apiKey ?? saved?.apiKey ?? ""),
+            baseUrl: String(input.baseUrl ?? saved?.baseUrl ?? ""),
+          });
+          return send(response, 200, result);
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/web-search/") && request.method === "PUT") {
+        const provider = decodeURIComponent(url.pathname.slice("/api/settings/web-search/".length));
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.saveWebSearchCredential(store, provider, {
+            apiKey: input.apiKey ? String(input.apiKey) : undefined,
+            baseUrl: input.baseUrl !== undefined ? String(input.baseUrl) : undefined,
+          });
+          return send(response, 200, { credential: core.publicWebSearchCredential(record, record.provider) });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /unsupported/.test(message) ? 400 : 400, { error: message });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/web-search/") && request.method === "DELETE") {
+        const provider = decodeURIComponent(url.pathname.slice("/api/settings/web-search/".length));
+        const store = await getStore();
+        const deleted = await store.deleteWebSearchCredential(provider);
+        if (!deleted) return send(response, 404, { error: "web search credential not found" });
+        return send(response, 200, { deleted: true });
+      }
+
+      if (url.pathname === "/api/settings/mcp-connections" && request.method === "GET") {
+        const store = await getStore();
+        const connections = (await store.listMcpConnectionConfigs()).map((record) => core.publicMcpConnectionConfig(record));
+        return send(response, 200, { secretsConfigured: core.secretsConfigured(), connections });
+      }
+      if (url.pathname === "/api/settings/mcp-connections" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.createMcpConnectionConfig(store, {
+            name: String(input.name ?? ""),
+            serverUrl: String(input.serverUrl ?? ""),
+            transport: input.transport !== undefined ? String(input.transport) : undefined,
+            authType: input.authType !== undefined ? String(input.authType) : undefined,
+            catalogueId: input.catalogueId !== undefined ? String(input.catalogueId) : undefined,
+            includeTools: Array.isArray(input.includeTools) ? input.includeTools.map(String) : undefined,
+            risk: input.risk !== undefined ? String(input.risk) : undefined,
+            token: input.token ? String(input.token) : undefined,
+          });
+          return send(response, 201, { connection: core.publicMcpConnectionConfig(record) });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/mcp-connections/") && url.pathname.endsWith("/test") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/mcp-connections/".length, -"/test".length));
+        const store = await getStore();
+        try {
+          const resolved = await core.resolveMcpConnectionCredentials(store, id);
+          if (!resolved) return send(response, 404, { error: "MCP connection config not found" });
+          const transport = (await core.loadConnections(connectionsPath(root)))[0];
+          if (!transport) return send(response, 400, { error: "connect a server first to test MCP connections through it" });
+          const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
+          const toolId = await core.ensureMcpConnectionOnServer(client, resolved);
+          const connections = await client.mcpConnections();
+          const connection = connections.find((row) => String(row.id ?? "") && String(row.name ?? "").toLowerCase() === resolved.name.toLowerCase());
+          return send(response, 200, { ok: true, toolId, connectionName: resolved.name, status: String(connection?.status ?? "connected"), toolCount: Number(connection?.tool_count ?? 0) });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/mcp-connections/") && request.method === "PUT") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/mcp-connections/".length));
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.updateMcpConnectionConfig(store, id, {
+            name: input.name !== undefined ? String(input.name) : undefined,
+            serverUrl: input.serverUrl !== undefined ? String(input.serverUrl) : undefined,
+            transport: input.transport !== undefined ? String(input.transport) : undefined,
+            authType: input.authType !== undefined ? String(input.authType) : undefined,
+            catalogueId: input.catalogueId !== undefined ? String(input.catalogueId) : undefined,
+            includeTools: Array.isArray(input.includeTools) ? input.includeTools.map(String) : undefined,
+            risk: input.risk !== undefined ? String(input.risk) : undefined,
+            token: input.token ? String(input.token) : undefined,
+            clearToken: input.clearToken === true,
+          });
+          return send(response, 200, { connection: core.publicMcpConnectionConfig(record) });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /not found/.test(message) ? 404 : 400, { error: message });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/mcp-connections/") && request.method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/mcp-connections/".length));
+        const store = await getStore();
+        const deleted = await store.deleteMcpConnectionConfig(id);
+        if (!deleted) return send(response, 404, { error: "MCP connection config not found" });
+        return send(response, 200, { deleted: true });
+      }
+
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/mcp") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/mcp".length));
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        const client = new core.AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+        try {
+          const [connections, catalogue] = await Promise.all([client.mcpConnections(), client.mcpCatalogue()]);
+          return send(response, 200, { connections, catalogue });
+        } catch (error) {
+          return send(response, 502, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
         const input = await body(request);
         const connectionId = String(input.connectionId ?? "");

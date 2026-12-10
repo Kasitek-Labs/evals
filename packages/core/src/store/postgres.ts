@@ -25,11 +25,12 @@ import type {
   SetBaselineInput,
 } from "./types.js";
 
-import type { StoredProviderConfig } from "../secrets.js";
+import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
+import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 import type { StoredToolConfig } from "../tool-configs.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const SCHEMA = `
   create table if not exists schema_migrations (
@@ -195,6 +196,26 @@ const SCHEMA = `
     requires_approval boolean not null,
     timeout_ms integer,
     encrypted_credentials_json jsonb not null,
+    created_at text not null,
+    updated_at text not null
+  );
+  create table if not exists eval_web_search_credentials (
+    provider text primary key,
+    encrypted_key text not null,
+    base_url text not null,
+    created_at text not null,
+    updated_at text not null
+  );
+  create table if not exists eval_mcp_connection_configs (
+    id text primary key,
+    name text not null,
+    server_url text not null,
+    transport text not null,
+    auth_type text not null,
+    catalogue_id text not null,
+    include_tools_json jsonb not null,
+    risk text not null,
+    encrypted_token text not null,
     created_at text not null,
     updated_at text not null
   );
@@ -849,6 +870,102 @@ export class PostgresEvalStore implements EvalStore {
       requiresApproval: value.requires_approval === true,
       ...(value.timeout_ms !== null && value.timeout_ms !== undefined ? { timeoutMs: Number(value.timeout_ms) } : {}),
       encryptedCredentials: jsonValue<Record<string, string>>(value.encrypted_credentials_json, {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveWebSearchCredential(record: StoredWebSearchCredential): Promise<void> {
+    await this.query(`
+      insert into eval_web_search_credentials(provider, encrypted_key, base_url, created_at, updated_at)
+      values (?, ?, ?, ?, ?)
+      on conflict(provider) do update set
+        encrypted_key = excluded.encrypted_key,
+        base_url = excluded.base_url,
+        updated_at = excluded.updated_at
+    `, [record.provider, record.encryptedKey, record.baseUrl, record.createdAt, record.updatedAt]);
+  }
+
+  async getWebSearchCredential(provider: string): Promise<StoredWebSearchCredential | undefined> {
+    const rows = await this.query("select * from eval_web_search_credentials where provider = ?", [provider]);
+    return rows[0] ? this.webSearchCredentialFromRow(rows[0]) : undefined;
+  }
+
+  async listWebSearchCredentials(): Promise<StoredWebSearchCredential[]> {
+    const rows = await this.query("select * from eval_web_search_credentials order by provider");
+    return rows.map((value) => this.webSearchCredentialFromRow(value));
+  }
+
+  async deleteWebSearchCredential(provider: string): Promise<boolean> {
+    const rows = await this.query("delete from eval_web_search_credentials where provider = ? returning provider", [provider]);
+    return rows.length > 0;
+  }
+
+  private webSearchCredentialFromRow(value: Record<string, unknown>): StoredWebSearchCredential {
+    return {
+      provider: String(value.provider) as StoredWebSearchCredential["provider"],
+      encryptedKey: String(value.encrypted_key),
+      baseUrl: String(value.base_url ?? ""),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveMcpConnectionConfig(record: StoredMcpConnectionConfig): Promise<void> {
+    await this.query(`
+      insert into eval_mcp_connection_configs(id, name, server_url, transport, auth_type, catalogue_id, include_tools_json, risk, encrypted_token, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        server_url = excluded.server_url,
+        transport = excluded.transport,
+        auth_type = excluded.auth_type,
+        catalogue_id = excluded.catalogue_id,
+        include_tools_json = excluded.include_tools_json,
+        risk = excluded.risk,
+        encrypted_token = excluded.encrypted_token,
+        updated_at = excluded.updated_at
+    `, [
+      record.id,
+      record.name,
+      record.serverUrl,
+      record.transport,
+      record.authType,
+      record.catalogueId,
+      JSON.stringify(record.includeTools),
+      record.risk,
+      record.encryptedToken,
+      record.createdAt,
+      record.updatedAt,
+    ]);
+  }
+
+  async getMcpConnectionConfig(id: string): Promise<StoredMcpConnectionConfig | undefined> {
+    const rows = await this.query("select * from eval_mcp_connection_configs where id = ?", [id]);
+    return rows[0] ? this.mcpConnectionConfigFromRow(rows[0]) : undefined;
+  }
+
+  async listMcpConnectionConfigs(): Promise<StoredMcpConnectionConfig[]> {
+    const rows = await this.query("select * from eval_mcp_connection_configs order by name");
+    return rows.map((value) => this.mcpConnectionConfigFromRow(value));
+  }
+
+  async deleteMcpConnectionConfig(id: string): Promise<boolean> {
+    const rows = await this.query("delete from eval_mcp_connection_configs where id = ? returning id", [id]);
+    return rows.length > 0;
+  }
+
+  private mcpConnectionConfigFromRow(value: Record<string, unknown>): StoredMcpConnectionConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      serverUrl: String(value.server_url),
+      transport: String(value.transport),
+      authType: String(value.auth_type),
+      catalogueId: String(value.catalogue_id ?? ""),
+      includeTools: jsonValue<string[]>(value.include_tools_json, []),
+      risk: String(value.risk ?? ""),
+      encryptedToken: String(value.encrypted_token ?? ""),
       createdAt: String(value.created_at),
       updatedAt: String(value.updated_at),
     };

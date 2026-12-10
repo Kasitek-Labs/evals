@@ -127,7 +127,19 @@
         </section>
         <section class="panel builder-step" data-step="tools">
           <div class="panel-head"><h2>Tools &amp; credentials</h2></div>
-          <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="web_search, code_execution" autocomplete="off"></label>
+          <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="system_health" autocomplete="off"></label>
+          <div class="field"><span>Web access</span>
+            <label><input type="checkbox" id="builder-web-access"> Allow live web search and page reading</label>
+            <label class="field">Web search provider<select id="builder-web-provider">
+              <option value="">Server default</option>
+              <option value="tavily">Tavily</option>
+              <option value="brave">Brave Search</option>
+              <option value="exa">Exa</option>
+            </select></label>
+            <p class="field-hint" id="builder-web-hint"></p>
+          </div>
+          <div class="field"><span>MCP servers</span><div id="builder-mcp-connections"></div></div>
+          <div class="field"><span>MCP catalogue (OAuth)</span><div id="builder-mcp-catalogue"></div></div>
           <div class="field"><span>Catalog tools</span><div id="builder-tool-configs"></div></div>
           <p class="field-hint">Pick tools from the global catalog in Settings. Their definitions and encrypted credentials are stored once there and pushed to the server at deploy time — nothing secret is stored in the profile.</p>
           <div id="builder-legacy-tools" hidden>
@@ -601,16 +613,14 @@
       </form>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>Tools</h2><button type="button" id="tool-add" class="button primary">+ Add tool</button></div>
+      <div class="panel-head"><h2>Custom tools</h2><button type="button" id="tool-add" class="button primary">+ Add tool</button></div>
       <div id="settings-tools"></div>
       <form id="vault-tool-form" hidden>
         <div class="form-grid">
           <label class="field">Tool name<input id="settings-tool-name" autocomplete="off" placeholder="web_search_api"></label>
           <label class="field">Kind<select id="settings-tool-kind">
-            <option value="custom">custom</option>
             <option value="http">http</option>
-            <option value="echo">echo</option>
-            <option value="mcp">mcp</option>
+            <option value="custom">custom</option>
           </select></label>
         </div>
         <label class="field">Description<input id="settings-tool-description" autocomplete="off"></label>
@@ -629,6 +639,65 @@
         <div class="actions">
           <button type="button" id="settings-tool-cancel" class="button secondary">Cancel</button>
           <button type="submit" id="settings-tool-save" class="button primary">Save tool</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Web search</h2></div>
+      <p class="sub">Live web search for agents. Pick a provider and save its API key once; profiles enable web access and pick a provider, and deploy pushes the key to the server.</p>
+      <div id="settings-websearch"></div>
+      <form id="vault-websearch-form" hidden>
+        <div class="form-grid">
+          <label class="field">Provider<select id="settings-web-provider">
+            <option value="tavily">Tavily</option>
+            <option value="brave">Brave Search</option>
+            <option value="exa">Exa</option>
+          </select></label>
+          <label class="field">API key<input id="settings-web-key" type="password" autocomplete="off"></label>
+        </div>
+        <label class="field">Endpoint override (optional)<input id="settings-web-baseurl" autocomplete="off" placeholder="Leave blank for the provider default"></label>
+        <p id="settings-websearch-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-web-test" class="button secondary">Test connection</button>
+          <button type="button" id="settings-web-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-web-save" class="button primary">Save web search provider</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>MCP servers</h2><button type="button" id="mcp-add" class="button primary">+ Add MCP server</button></div>
+      <p class="sub">Connect an MCP server once. The agent server discovers its tools at deploy time; profiles just pick the connection. OAuth catalogue servers (Linear, Notion…) are connected on the agent server itself.</p>
+      <div id="settings-mcp-connections"></div>
+      <form id="vault-mcp-form" hidden>
+        <div class="form-grid">
+          <label class="field">Name<input id="settings-mcp-name" autocomplete="off" placeholder="Linear (API key)"></label>
+          <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp"></label>
+        </div>
+        <div class="form-grid">
+          <label class="field">Transport<select id="settings-mcp-transport">
+            <option value="streamable_http">streamable_http</option>
+            <option value="sse">sse</option>
+          </select></label>
+          <label class="field">Auth<select id="settings-mcp-auth">
+            <option value="none">none</option>
+            <option value="bearer">bearer token</option>
+          </select></label>
+        </div>
+        <div class="form-grid">
+          <label class="field">Bearer token<input id="settings-mcp-token" type="password" autocomplete="off"></label>
+          <label class="field">Risk<select id="settings-mcp-risk">
+            <option value="">default</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select></label>
+        </div>
+        <label class="field">Tools to include (comma separated, optional)<input id="settings-mcp-include" autocomplete="off" placeholder="Leave blank for all tools"></label>
+        <p id="settings-mcp-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-mcp-test" class="button secondary">Connect &amp; test</button>
+          <button type="button" id="settings-mcp-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-mcp-save" class="button primary">Save MCP server</button>
         </div>
       </form>
     </section>

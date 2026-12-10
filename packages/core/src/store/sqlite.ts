@@ -28,9 +28,10 @@ import {
   type SetBaselineInput,
 } from "./types.js";
 import type { StoredToolConfig } from "../tool-configs.js";
-import type { StoredProviderConfig } from "../secrets.js";
+import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
+import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string" || !value) return fallback;
@@ -241,6 +242,26 @@ export class SqliteEvalStore implements EvalStore {
         requires_approval integer not null,
         timeout_ms integer,
         encrypted_credentials_json text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_web_search_credentials (
+        provider text primary key,
+        encrypted_key text not null,
+        base_url text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_mcp_connection_configs (
+        id text primary key,
+        name text not null,
+        server_url text not null,
+        transport text not null,
+        auth_type text not null,
+        catalogue_id text not null,
+        include_tools_json text not null,
+        risk text not null,
+        encrypted_token text not null,
         created_at text not null,
         updated_at text not null
       );
@@ -828,6 +849,102 @@ export class SqliteEvalStore implements EvalStore {
       requiresApproval: Number(value.requires_approval ?? 0) !== 0,
       ...(value.timeout_ms !== null && value.timeout_ms !== undefined ? { timeoutMs: Number(value.timeout_ms) } : {}),
       encryptedCredentials: parseJson<Record<string, string>>(value.encrypted_credentials_json, {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveWebSearchCredential(record: StoredWebSearchCredential): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_web_search_credentials(provider, encrypted_key, base_url, created_at, updated_at)
+      values (?, ?, ?, ?, ?)
+      on conflict(provider) do update set
+        encrypted_key = excluded.encrypted_key,
+        base_url = excluded.base_url,
+        updated_at = excluded.updated_at
+    `).run(record.provider, record.encryptedKey, record.baseUrl, record.createdAt, record.updatedAt);
+  }
+
+  async getWebSearchCredential(provider: string): Promise<StoredWebSearchCredential | undefined> {
+    const value = this.requireDb().prepare("select * from eval_web_search_credentials where provider = ?").get(provider);
+    return value ? this.webSearchCredentialFromRow(row(value)) : undefined;
+  }
+
+  async listWebSearchCredentials(): Promise<StoredWebSearchCredential[]> {
+    const values = this.requireDb().prepare("select * from eval_web_search_credentials order by provider").all();
+    return values.map((value) => this.webSearchCredentialFromRow(row(value)));
+  }
+
+  async deleteWebSearchCredential(provider: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_web_search_credentials where provider = ?").run(provider);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private webSearchCredentialFromRow(value: Record<string, unknown>): StoredWebSearchCredential {
+    return {
+      provider: String(value.provider) as StoredWebSearchCredential["provider"],
+      encryptedKey: String(value.encrypted_key),
+      baseUrl: String(value.base_url ?? ""),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveMcpConnectionConfig(record: StoredMcpConnectionConfig): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_mcp_connection_configs(id, name, server_url, transport, auth_type, catalogue_id, include_tools_json, risk, encrypted_token, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        server_url = excluded.server_url,
+        transport = excluded.transport,
+        auth_type = excluded.auth_type,
+        catalogue_id = excluded.catalogue_id,
+        include_tools_json = excluded.include_tools_json,
+        risk = excluded.risk,
+        encrypted_token = excluded.encrypted_token,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.name,
+      record.serverUrl,
+      record.transport,
+      record.authType,
+      record.catalogueId,
+      JSON.stringify(record.includeTools),
+      record.risk,
+      record.encryptedToken,
+      record.createdAt,
+      record.updatedAt,
+    );
+  }
+
+  async getMcpConnectionConfig(id: string): Promise<StoredMcpConnectionConfig | undefined> {
+    const value = this.requireDb().prepare("select * from eval_mcp_connection_configs where id = ?").get(id);
+    return value ? this.mcpConnectionConfigFromRow(row(value)) : undefined;
+  }
+
+  async listMcpConnectionConfigs(): Promise<StoredMcpConnectionConfig[]> {
+    const values = this.requireDb().prepare("select * from eval_mcp_connection_configs order by name").all();
+    return values.map((value) => this.mcpConnectionConfigFromRow(row(value)));
+  }
+
+  async deleteMcpConnectionConfig(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_mcp_connection_configs where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private mcpConnectionConfigFromRow(value: Record<string, unknown>): StoredMcpConnectionConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      serverUrl: String(value.server_url),
+      transport: String(value.transport),
+      authType: String(value.auth_type),
+      catalogueId: String(value.catalogue_id ?? ""),
+      includeTools: parseJson<string[]>(value.include_tools_json, []),
+      risk: String(value.risk ?? ""),
+      encryptedToken: String(value.encrypted_token ?? ""),
       createdAt: String(value.created_at),
       updatedAt: String(value.updated_at),
     };

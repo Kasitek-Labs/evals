@@ -287,6 +287,66 @@ export class AgentServerClient {
     return { ok: value.ok === true, models: Number(value.models ?? 0) };
   }
 
+  async webSearch(): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/web-search");
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async saveWebSearch(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/web-search", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async testWebSearch(input: { provider: string; apiKey?: string; baseUrl?: string }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/web-search/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async mcpConnections(): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request("/v1/mcp/connections");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.connections) ? value.connections : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async mcpCatalogue(): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request("/v1/mcp/catalogue");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.entries) ? value.entries : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async createMcpConnection(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/mcp/connections", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.connection && typeof value.connection === "object" ? value.connection as Record<string, unknown> : value;
+  }
+
+  async discoverMcpConnection(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/discover`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.connection && typeof value.connection === "object" ? value.connection as Record<string, unknown> : value;
+  }
+
+  async mcpConnectionTools(id: string): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/tools`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.tools) ? value.tools : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
   async createTool(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/tools", {
       method: "POST",

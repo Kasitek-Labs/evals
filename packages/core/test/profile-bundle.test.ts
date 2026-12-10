@@ -280,4 +280,44 @@ describe("profile bundles", () => {
       store.close();
     }
   });
+
+  it("preserves web search and MCP references (without secrets) through import and export", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-webmcp-"));
+    const store = new SqliteEvalStore({ path: join(dir, "evals.db") });
+    await store.init();
+    const artifacts = new LocalArtifactStore(join(dir, "results"));
+    try {
+      const manifest = manifestFor("web-agent");
+      manifest.profile.agent = {
+        ...manifest.profile.agent,
+        builtinTools: ["web_search", "web_fetch"],
+        webSearchProvider: "tavily",
+        toolConfigIds: ["tool-cfg-1"],
+        mcpConnectionConfigIds: ["mcp-cfg-1"],
+        mcpCatalogueIds: ["linear"],
+      };
+      const docs = new Map([
+        ["documents/Eval FAQ policies/refund-policy.md", REFUND],
+        ["documents/Eval FAQ policies/shipping-policy.md", SHIPPING],
+      ]);
+      const bundleDir = join(dir, "bundle");
+      await writeBundle(bundleDir, manifest, docs);
+      const imported = await importProfileBundle(store, artifacts, bundleDir);
+      expect(imported.profile.agent.webSearchProvider).toBe("tavily");
+      expect(imported.profile.agent.builtinTools).toEqual(["web_search", "web_fetch"]);
+      expect(imported.profile.agent.toolConfigIds).toEqual(["tool-cfg-1"]);
+      expect(imported.profile.agent.mcpConnectionConfigIds).toEqual(["mcp-cfg-1"]);
+      expect(imported.profile.agent.mcpCatalogueIds).toEqual(["linear"]);
+
+      const outDir = join(dir, "out");
+      await exportProfileBundle(store, artifacts, "web-agent", outDir);
+      const exported = JSON.parse(await readFile(join(outDir, "manifest.json"), "utf8")) as ProfileBundleManifest;
+      expect(exported.profile.agent.webSearchProvider).toBe("tavily");
+      expect(exported.profile.agent.mcpConnectionConfigIds).toEqual(["mcp-cfg-1"]);
+      expect(exported.profile.agent.mcpCatalogueIds).toEqual(["linear"]);
+      expect(exported.profile.agent.toolConfigIds).toEqual(["tool-cfg-1"]);
+    } finally {
+      store.close();
+    }
+  });
 });

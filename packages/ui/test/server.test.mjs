@@ -1013,6 +1013,83 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("stores web search and MCP connection credentials via the settings API", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const stamp = Date.now();
+    try {
+      const webCreated = await json("/api/settings/web-search/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: "tvly-ui-4321", baseUrl: "" }),
+      });
+      expect(webCreated.response.status).toBe(200);
+      expect(webCreated.body.credential.maskedKey).toBe("••••4321");
+      expect(JSON.stringify(webCreated.body)).not.toContain("tvly-ui-4321");
+
+      const webListed = await json("/api/settings/web-search");
+      const tavily = webListed.body.providers.find((p) => p.provider === "tavily");
+      expect(tavily.hasApiKey).toBe(true);
+      expect(tavily.maskedKey).toBe("••••4321");
+      expect(webListed.body.providers.map((p) => p.provider)).toEqual(expect.arrayContaining(["tavily", "brave", "exa"]));
+
+      const webKept = await json("/api/settings/web-search/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: "https://proxy.example.com" }),
+      });
+      expect(webKept.body.credential.maskedKey).toBe("••••4321");
+      expect(webKept.body.credential.baseUrl).toBe("https://proxy.example.com");
+
+      const webDeleted = await json("/api/settings/web-search/tavily", { method: "DELETE" });
+      expect(webDeleted.body.deleted).toBe(true);
+
+      const unsupported = await json("/api/settings/web-search/duckduckgo", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: "x" }),
+      });
+      expect(unsupported.response.status).toBe(400);
+
+      const mcpName = `Linear API ${stamp}`;
+      const mcpCreated = await json("/api/settings/mcp-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: mcpName,
+          serverUrl: "https://mcp.linear.app/mcp",
+          transport: "streamable_http",
+          authType: "bearer",
+          includeTools: ["search_issues"],
+          token: "lin-ui-8765",
+        }),
+      });
+      expect(mcpCreated.response.status).toBe(201);
+      const mcpId = mcpCreated.body.connection.id;
+      expect(mcpCreated.body.connection.maskedToken).toBe("••••8765");
+      expect(JSON.stringify(mcpCreated.body)).not.toContain("lin-ui-8765");
+
+      const mcpListed = await json("/api/settings/mcp-connections");
+      expect(mcpListed.body.connections.some((c) => c.id === mcpId)).toBe(true);
+
+      const mcpUpdated = await json(`/api/settings/mcp-connections/${mcpId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ includeTools: ["search_issues", "get_issue"] }),
+      });
+      expect(mcpUpdated.body.connection.includeTools).toEqual(["search_issues", "get_issue"]);
+      expect(mcpUpdated.body.connection.maskedToken).toBe("••••8765");
+
+      const mcpDeleted = await json(`/api/settings/mcp-connections/${mcpId}`, { method: "DELETE" });
+      expect(mcpDeleted.body.deleted).toBe(true);
+      const mcpRelisted = await json("/api/settings/mcp-connections");
+      expect(mcpRelisted.body.connections.some((c) => c.id === mcpId)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
   it("runs from a standalone data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
     await mkdir(join(dir, "suites"), { recursive: true });
