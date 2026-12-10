@@ -1193,7 +1193,7 @@ export function createUiServer(options = {}) {
           : [".txt", ".md", ".yaml", ".yml", ".log", ".csv", ".sha256"].includes(extname(file))
             ? "text/plain; charset=utf-8"
             : "application/octet-stream";
-        response.writeHead(200, { "content-type": type });
+        response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
         response.end(Buffer.from(bytes));
         return;
       }
@@ -2308,7 +2308,7 @@ async function serveStaticFor(publicDir, request, response) {
     if (!info.isFile()) throw new Error("not found");
     const content = await readFile(file);
     const type = extname(file) === ".html" ? "text/html; charset=utf-8" : extname(file) === ".css" ? "text/css; charset=utf-8" : extname(file) === ".js" ? "text/javascript; charset=utf-8" : "application/octet-stream";
-    response.writeHead(200, { "content-type": type });
+    response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
     response.end(content);
   } catch {
     response.writeHead(404);
