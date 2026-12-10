@@ -487,6 +487,156 @@ export async function exportProfileBundle(
   return { target, files };
 }
 
+export interface StoredAgentProfileDraft {
+  id: string;
+  title: string;
+  description?: string;
+  agent: StoredAgentProfile["agent"];
+  credentials?: CredentialSlot[];
+  requires?: FeatureRequirements;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Validate a stored-profile draft (as produced by the manual builder).
+ * The agent spec itself is validated by the same rules as file profiles;
+ * knowledge-base documents must already be stored document references.
+ */
+export function validateStoredProfileDraft(raw: unknown): StoredAgentProfileDraft {
+  if (!isRecord(raw)) throw new Error("agent profile draft must be an object");
+  const agentRaw = isRecord(raw.agent) ? raw.agent : undefined;
+  if (!agentRaw) throw new Error("agent profile draft requires an agent object");
+
+  const rawBases = Array.isArray(agentRaw.knowledgeBases) ? agentRaw.knowledgeBases : [];
+  const storedBases: StoredKnowledgeBase[] = [];
+  for (const [index, entry] of rawBases.entries()) {
+    if (!isRecord(entry)) throw new Error(`agent.knowledgeBases[${index}] must be an object`);
+    const kbName = typeof entry.name === "string" ? entry.name : "";
+    if (!kbName) throw new Error(`agent.knowledgeBases[${index}].name is required`);
+    const rawDocs = Array.isArray(entry.documents) ? entry.documents : [];
+    const documents: StoredDocumentRef[] = [];
+    for (const [docIndex, doc] of rawDocs.entries()) {
+      if (!isRecord(doc)) {
+        throw new Error(`agent.knowledgeBases[${index}].documents[${docIndex}] must be a stored document reference (upload the document first)`);
+      }
+      const name = typeof doc.name === "string" ? doc.name : "";
+      const sha256 = typeof doc.sha256 === "string" ? doc.sha256 : "";
+      const artifactKey = typeof doc.artifactKey === "string" ? doc.artifactKey : "";
+      if (!name || !/^[a-f0-9]{64}$/i.test(sha256) || typeof doc.sizeBytes !== "number" || !(doc.sizeBytes >= 0) || typeof doc.mimeType !== "string" || !artifactKey) {
+        throw new Error(`agent.knowledgeBases[${index}].documents[${docIndex}] is not a valid stored document reference`);
+      }
+      documents.push({ name, sha256: sha256.toLowerCase(), sizeBytes: doc.sizeBytes, mimeType: doc.mimeType, artifactKey });
+    }
+    storedBases.push({
+      name: kbName,
+      ...(typeof entry.description === "string" && entry.description ? { description: entry.description } : {}),
+      ...(entry.citationMode ? { citationMode: entry.citationMode as StoredKnowledgeBase["citationMode"] } : {}),
+      documents,
+    });
+  }
+
+  const candidate = {
+    schemaVersion: "1.0",
+    id: raw.id,
+    title: raw.title,
+    ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
+    agent: {
+      ...agentRaw,
+      knowledgeBases: storedBases.map((kb) => ({ ...kb, documents: kb.documents.map((doc) => doc.name) })),
+    },
+  };
+  const validated = validateAgentProfile(candidate);
+
+  let credentials: CredentialSlot[] | undefined;
+  if (raw.credentials !== undefined) {
+    if (!Array.isArray(raw.credentials)) throw new Error("credentials must be an array of credential slots");
+    const seen = new Set<string>();
+    credentials = raw.credentials.map((entry, index) => {
+      if (!isRecord(entry)) throw new Error(`credentials[${index}] must be an object`);
+      const name = typeof entry.name === "string" ? entry.name.trim() : "";
+      const label = typeof entry.label === "string" ? entry.label.trim() : "";
+      const target = typeof entry.target === "string" ? entry.target.trim() : "";
+      if (!name || !label || !target) throw new Error(`credentials[${index}] requires name, label, and target`);
+      if (seen.has(name)) throw new Error(`duplicate credential slot: ${name}`);
+      seen.add(name);
+      return { name, label, required: entry.required === true, target };
+    });
+  }
+
+  let requires: FeatureRequirements | undefined;
+  if (raw.requires !== undefined) {
+    if (!isRecord(raw.requires)) throw new Error("requires must be an object");
+    requires = {
+      ...(Array.isArray(raw.requires.features) ? { features: raw.requires.features.map(String).filter(Boolean) } : {}),
+      ...(Array.isArray(raw.requires.toolRefs) ? { toolRefs: raw.requires.toolRefs.map(String).filter(Boolean) } : {}),
+    };
+  }
+
+  return {
+    id: validated.id,
+    title: validated.title,
+    ...(validated.description ? { description: validated.description } : {}),
+    agent: {
+      name: validated.agent.name,
+      instructions: validated.agent.instructions,
+      model: validated.agent.model,
+      ...(validated.agent.builtinTools ? { builtinTools: validated.agent.builtinTools } : {}),
+      ...(validated.agent.tools ? { tools: validated.agent.tools as StoredAgentProfile["agent"]["tools"] } : {}),
+      ...(storedBases.length > 0 ? { knowledgeBases: storedBases } : {}),
+      ...(validated.agent.citationMode ? { citationMode: validated.agent.citationMode } : {}),
+      ...(validated.agent.sessionPolicy ? { sessionPolicy: validated.agent.sessionPolicy as StoredAgentProfile["agent"]["sessionPolicy"] } : {}),
+      ...(validated.agent.limits ? { limits: validated.agent.limits as StoredAgentProfile["agent"]["limits"] } : {}),
+      ...(validated.agent.metadata ? { metadata: validated.agent.metadata as StoredAgentProfile["agent"]["metadata"] } : {}),
+    },
+    ...(credentials ? { credentials } : {}),
+    ...(requires ? { requires } : {}),
+  };
+}
+
+export interface SaveStoredProfileDraftResult {
+  profile: StoredAgentProfile;
+  createdRevision: boolean;
+}
+
+/** Persist a validated manual draft as a new revision only when content changed. */
+export async function saveStoredProfileDraft(
+  store: EvalStore,
+  draft: StoredAgentProfileDraft,
+  options: { source?: StoredAgentProfile["source"]; now?: string } = {},
+): Promise<SaveStoredProfileDraftResult> {
+  const contentHash = storedProfileHash({
+    id: draft.id,
+    title: draft.title,
+    ...(draft.description ? { description: draft.description } : {}),
+    agent: draft.agent,
+    ...(draft.credentials ? { credentials: draft.credentials } : {}),
+    ...(draft.requires ? { requires: draft.requires } : {}),
+  });
+  const existing = await store.getAgentProfile(draft.id);
+  if (existing?.contentHash === contentHash) {
+    return { profile: existing, createdRevision: false };
+  }
+  const now = options.now ?? new Date().toISOString();
+  const record: StoredAgentProfile = {
+    id: draft.id,
+    revision: (existing?.revision ?? 0) + 1,
+    contentHash,
+    title: draft.title,
+    ...(draft.description ? { description: draft.description } : {}),
+    agent: draft.agent,
+    ...(draft.credentials ? { credentials: draft.credentials } : {}),
+    ...(draft.requires ? { requires: draft.requires } : {}),
+    source: options.source ?? "manual",
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  await store.saveAgentProfile(record);
+  return { profile: record, createdRevision: true };
+}
+
 export interface ImportFileProfilesResult {
   profiles: StoredAgentProfile[];
   revisionsCreated: number;

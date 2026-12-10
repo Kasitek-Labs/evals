@@ -518,6 +518,12 @@ td.bad { color: var(--bad); }
 .menu-item:hover { background: var(--hover); }
 #server-empty { padding: 6px 0 0; }
 #connection-key-field[hidden], #connection-submit[hidden], #connection-key-toggle[hidden] { display: none; }
+.builder-checks { display: flex; gap: 16px; flex-wrap: wrap; text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--ink); }
+.builder-kb { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.builder-doc-row, .builder-slot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.builder-doc-row .doc-name { font-weight: 600; font-size: 13px; }
+.builder-slot-row .field { flex: 1 1 160px; margin-bottom: 0; }
+.builder-remove { flex: none; }
 .runtime-start-card { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--hover); }
 .runtime-start-head { display: flex; align-items: center; gap: 9px; width: 100%; background: none; border: 0; color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; padding: 0; text-align: left; }
 .runtime-start-dot { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: runtime-spin .8s linear infinite; flex: none; }

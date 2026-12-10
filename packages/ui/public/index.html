@@ -52,6 +52,7 @@
         </div>
         <div class="actions">
           <button type="button" id="profiles-refresh" class="button secondary">Refresh</button>
+          <a class="button primary" href="#/profiles/new">New profile</a>
         </div>
       </div>
 
@@ -73,6 +74,66 @@
           </table>
         </div>
       </details>
+    </section>
+
+    <section id="view-profile-builder" class="view" hidden>
+      <div class="breadcrumb"><a href="#/agents">Agents</a><span>/</span><span id="builder-breadcrumb">New profile</span></div>
+      <div class="page-head compact">
+        <div>
+          <p class="kicker">Agent profile</p>
+          <h1 id="builder-title">New profile</h1>
+          <p class="sub" id="builder-sub">Create a stored agent profile, then deploy it to a server when ready.</p>
+        </div>
+        <div class="actions">
+          <label class="button secondary" for="builder-import-file">Import bundle</label>
+          <input id="builder-import-file" type="file" accept=".zip,.json" hidden>
+          <button type="button" id="builder-export" class="button secondary" disabled>Export bundle</button>
+          <button type="button" id="builder-validate" class="button secondary">Validate</button>
+          <button type="button" id="builder-save" class="button primary">Save profile</button>
+        </div>
+      </div>
+      <p id="builder-status" class="field-hint" hidden></p>
+      <form id="builder-form">
+        <section class="panel">
+          <div class="panel-head"><h2>Basics</h2></div>
+          <div class="form-grid three">
+            <label class="field">Profile ID<input id="builder-id" placeholder="faq-agent" autocomplete="off"></label>
+            <label class="field">Title<input id="builder-title-input" autocomplete="off"></label>
+            <label class="field">Agent name<input id="builder-agent-name" autocomplete="off"></label>
+          </div>
+          <label class="field">Model<input id="builder-model" placeholder="openrouter/free" autocomplete="off"></label>
+          <label class="field">Instructions<textarea id="builder-instructions" rows="5"></textarea></label>
+          <label class="field">Description<input id="builder-description" autocomplete="off"></label>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Tools &amp; credentials</h2></div>
+          <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="web_search, code_execution" autocomplete="off"></label>
+          <label class="field">Custom tools (JSON array)<textarea id="builder-tools-json" rows="4" spellcheck="false"></textarea></label>
+          <div id="builder-slots"></div>
+          <button type="button" id="builder-add-slot" class="button secondary">Add credential slot</button>
+          <p class="field-hint">Slots declare where a secret is needed. Values are only asked for at deploy time and are never stored in the profile or exports.</p>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Knowledge</h2><button type="button" id="builder-add-kb" class="button secondary">Add knowledge base</button></div>
+          <div id="builder-kbs"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Options &amp; requirements</h2></div>
+          <div class="form-grid">
+            <label class="field">Limits (JSON)<textarea id="builder-limits" rows="3" spellcheck="false"></textarea></label>
+            <label class="field">Session policy (JSON)<textarea id="builder-session" rows="3" spellcheck="false"></textarea></label>
+          </div>
+          <label class="field">Eval suite ID<input id="builder-eval-suite" placeholder="faq" autocomplete="off"></label>
+          <div class="field"><span>Required server features</span>
+            <div class="builder-checks">
+              <label><input type="checkbox" class="builder-feature" value="knowledge_bases"> Knowledge bases</label>
+              <label><input type="checkbox" class="builder-feature" value="tools"> Tools</label>
+              <label><input type="checkbox" class="builder-feature" value="agents"> Agents</label>
+            </div>
+          </div>
+          <label class="field">Required tool refs (comma separated)<input id="builder-toolrefs" autocomplete="off"></label>
+        </section>
+      </form>
     </section>
 
     <section id="view-agent" class="view" hidden>

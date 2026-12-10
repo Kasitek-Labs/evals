@@ -1,7 +1,8 @@
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -76,6 +77,17 @@ async function body(request) {
   }
   if (!chunks.length) return {};
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+async function rawBody(request, maxBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > maxBytes) throw Object.assign(new Error("body too large"), { statusCode: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 function send(response, status, value) {
@@ -1205,6 +1217,106 @@ export function createUiServer(options = {}) {
         });
         response.end(Buffer.from(bytes));
         return;
+      }
+
+      if (url.pathname === "/api/agent-profiles" && request.method === "GET") {
+        const store = await getStore();
+        return send(response, 200, { profiles: await store.listAgentProfiles() });
+      }
+      if (url.pathname === "/api/agent-profiles" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const draft = core.validateStoredProfileDraft(input.draft ?? input);
+          const saved = await core.saveStoredProfileDraft(store, draft);
+          return send(response, 201, { profile: saved.profile, createdRevision: saved.createdRevision });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname === "/api/agent-profiles/validate" && request.method === "POST") {
+        const input = await body(request);
+        try {
+          const draft = core.validateStoredProfileDraft(input.draft ?? input);
+          return send(response, 200, { ok: true, draft });
+        } catch (error) {
+          return send(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname === "/api/agent-profiles/import" && request.method === "POST") {
+        const raw = await rawBody(request, 110 * 1024 * 1024);
+        let bytes = raw;
+        const head = raw.subarray(0, 200).toString("utf8").trimStart();
+        if (head.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(raw.toString("utf8"));
+            const encoded = parsed.zipBase64 || parsed.bundleBase64;
+            if (encoded) bytes = Buffer.from(encoded, "base64");
+          } catch {
+            // Fall through with the raw bytes; bundle parsing will report the error.
+          }
+        }
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        try {
+          const result = await core.importProfileBundle(store, artifacts, new Uint8Array(bytes));
+          return send(response, 201, { profile: result.profile, createdRevision: result.createdRevision });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/documents") && request.method === "POST") {
+        const filename = basename(decodeURIComponent(url.searchParams.get("filename") ?? ""));
+        if (!filename || filename === "." || filename === "..") {
+          return send(response, 400, { error: "documents upload requires a filename query parameter" });
+        }
+        const bytes = await rawBody(request, core.PROFILE_BUNDLE_LIMITS.maxFileBytes + 1024 * 1024);
+        if (bytes.byteLength === 0) return send(response, 400, { error: "document upload is empty" });
+        if (bytes.byteLength > core.PROFILE_BUNDLE_LIMITS.maxFileBytes) {
+          return send(response, 413, { error: "document exceeds the per-file size limit" });
+        }
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const artifacts = await getArtifactStore();
+        const stored = await artifacts.put(`documents/${sha256}/${filename}`, bytes);
+        return send(response, 201, {
+          document: {
+            name: filename,
+            sha256,
+            sizeBytes: bytes.byteLength,
+            mimeType: core.mimeTypeForName(filename),
+            artifactKey: stored.key,
+          },
+        });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/export") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/export".length));
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        const dir = await mkdtemp(join(tmpdir(), "evals-profile-export-"));
+        try {
+          const zipPath = join(dir, `${id}.bundle.zip`);
+          await core.exportProfileBundle(store, artifacts, id, zipPath);
+          const bytes = await readFile(zipPath);
+          response.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename="${id}.bundle.zip"`,
+          });
+          response.end(bytes);
+          return;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /not found/.test(message) ? 404 : 400, { error: message });
+        } finally {
+          await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length));
+        if (!id || id.includes("/")) return send(response, 404, { error: "agent profile not found" });
+        const store = await getStore();
+        const profile = await store.getAgentProfile(id);
+        if (!profile) return send(response, 404, { error: "agent profile not found" });
+        return send(response, 200, { profile });
       }
 
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
