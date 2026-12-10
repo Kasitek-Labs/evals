@@ -125,6 +125,12 @@ function shortBundle(bundle) {
 }
 
 function displayServerLabel(connection) {
+  if (connection?.id && (state.runtimes || []).some((runtime) => runtime.connectionId === connection.id)) {
+    return "Local Docker server";
+  }
+  if (/^managed (lite|full) runtime$/i.test(String(connection?.label || "").trim())) {
+    return "Local Docker server";
+  }
   const label = String(connection?.label || connection?.baseUrl || "Server")
     .replace(/\bruntime\b/gi, "server")
     .replace(/\bmanaged\b/gi, "")
@@ -542,10 +548,9 @@ function renderConnectSheet() {
   for (const runtime of state.runtimes) {
     const row = document.createElement("tr");
     const serverCell = el("td");
-    serverCell.appendChild(el("div", "row-title", `Local ${runtime.profile} server`));
+    serverCell.appendChild(el("div", "row-title", "Local Docker server"));
     serverCell.appendChild(el("div", "row-sub", runtime.id));
     row.appendChild(serverCell);
-    row.appendChild(el("td", "", runtime.profile === "full" ? "Full" : "Lite"));
     row.appendChild(el("td", "", runtime.status));
     row.appendChild(el("td", "row-sub", runtime.baseUrl || "—"));
     const actions = el("td");
@@ -597,8 +602,8 @@ function renderConnectSheet() {
   }
   if (state.runtimes.length === 0) {
     const row = document.createElement("tr");
-    const cell = el("td", "empty", "No local servers running.");
-    cell.colSpan = 5;
+    const cell = el("td", "empty", "No local Docker server running.");
+    cell.colSpan = 4;
     row.appendChild(cell);
     runtimes.appendChild(row);
   }
@@ -2976,9 +2981,9 @@ function bind() {
     try {
       const result = await api("/api/runtimes/start", {
         method: "POST",
-        body: { profile: $("runtime-profile").value },
+        body: {},
       });
-      toast(`Local ${result.runtime.profile} server ${result.runtime.id} is ready.`);
+      toast(`Local Docker server ${result.runtime.id} is ready.`);
       await loadBase({ freshHealth: true });
       renderConnectSheet();
       await refreshCurrentAgent();
@@ -2986,7 +2991,7 @@ function bind() {
       toast(translateServerError(error.message));
     } finally {
       button.disabled = false;
-      button.textContent = "Start";
+      button.textContent = "Start local Docker server";
     }
   });
   $("runtime-refresh").addEventListener("click", async () => {

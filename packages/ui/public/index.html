@@ -398,19 +398,15 @@
     </section>
 
     <section class="panel">
-      <div class="panel-head"><h2>Start a local server</h2></div>
-      <p class="field-hint">Lite runs the API and workers. Full adds the execution engine. Docker or Podman is required.</p>
+      <div class="panel-head"><h2>Or start one here with Docker</h2></div>
+      <p class="field-hint">Starts the Agent Server stack in Docker on this machine. No server URL or sign-in is needed.</p>
       <div class="actions">
-        <select id="runtime-profile" class="inline-select">
-          <option value="lite">Lite</option>
-          <option value="full">Full</option>
-        </select>
-        <button type="button" id="runtime-start" class="button secondary">Start</button>
+        <button type="button" id="runtime-start" class="button secondary">Start local Docker server</button>
         <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Server</th><th>Mode</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
+          <thead><tr><th>Server</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
           <tbody id="runtime-list"></tbody>
         </table>
       </div>

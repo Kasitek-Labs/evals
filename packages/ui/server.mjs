@@ -90,6 +90,10 @@ function connectionsPath(root) {
   return join(root, ".runtime", "connections.json");
 }
 
+function runtimesPathFor(root) {
+  return join(root, ".runtime", "runtimes.json");
+}
+
 let cliScriptOverride = process.env.EVALS_CLI_PATH ?? null;
 
 function cliPath(root) {
@@ -543,7 +547,7 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/runtimes" && request.method === "GET") {
         const core = await coreModule();
-        return send(response, 200, { runtimes: await core.listManagedRuntimes() });
+        return send(response, 200, { runtimes: await core.listManagedRuntimes(runtimesPathFor(root)) });
       }
       if (url.pathname === "/api/runtimes/start" && request.method === "POST") {
         const input = await body(request);
@@ -552,6 +556,7 @@ export function createUiServer(options = {}) {
           profile: input.profile === "full" ? "full" : "lite",
           keepVolumes: input.keep === true,
           connectionsPath: connectionsPath(root),
+          runtimesPath: runtimesPathFor(root),
         });
         return send(response, 201, {
           runtime: result.runtime,
@@ -562,12 +567,12 @@ export function createUiServer(options = {}) {
       if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/stop") && request.method === "POST") {
         const id = decodeURIComponent(url.pathname.slice("/api/runtimes/".length, -"/stop".length));
         const core = await coreModule();
-        return send(response, 200, { runtime: await core.stopManagedRuntime(id) });
+        return send(response, 200, { runtime: await core.stopManagedRuntime(id, { runtimesPath: runtimesPathFor(root) }) });
       }
       if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/logs") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/runtimes/".length, -"/logs".length));
         const core = await coreModule();
-        return send(response, 200, { logs: await core.managedRuntimeLogs(id) });
+        return send(response, 200, { logs: await core.managedRuntimeLogs(id, { runtimesPath: runtimesPathFor(root) }) });
       }
       if (url.pathname === "/api/profiles" && request.method === "GET") {
         const core = await coreModule();

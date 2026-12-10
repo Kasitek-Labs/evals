@@ -246,7 +246,7 @@ export async function startManagedRuntime(options: {
     const connected = await connectAgentServer({
       baseUrl: record.baseUrl,
       apiKey,
-      label: options.label ?? `Managed ${profile} runtime`,
+      label: options.label ?? "Local Docker server",
       authType: "apiKey",
       ...(options.connectionsPath ? { path: options.connectionsPath } : {}),
     });
