@@ -1314,7 +1314,8 @@ export function createUiServer(options = {}) {
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/deployments") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/deployments".length));
         const store = await getStore();
-        return send(response, 200, { deployments: await store.listProfileDeployments({ profileId: id, limit: 50 }) });
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50));
+        return send(response, 200, { deployments: await store.listProfileDeployments({ profileId: id, limit }) });
       }
       if (url.pathname.startsWith("/api/agent-profiles/") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length));

@@ -94,6 +94,7 @@ function usage(): string {
   evals agents [--connection ID] [--json]
   evals profile list [--json]
   evals profile show <id> [--json]
+  evals profile deployments <id> [--limit N] [--json]
   evals profile import <bundleDirOrZipOrJson> [--json]
   evals profile export <id> [--out DIR_OR_ZIP] [--json]
   evals profile apply <fileOrProfileId> --connection <id> [--set-credential name=value] [--preflight-only] [--json]
@@ -340,6 +341,25 @@ async function profileCommand(parsed: Parsed): Promise<number> {
       else if (profiles.length === 0) console.log("no agent profiles");
       else for (const profile of profiles) {
         console.log(`${profile.id}  r${profile.revision}  ${profile.title}  ${profile.agent}  ${profile.model}  ${profile.contentHash.slice(0, 8)}`);
+      }
+      return 0;
+    }
+
+    if (action === "deployments") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile deployments requires <id>", 2);
+      const deployments = await store.listProfileDeployments({
+        profileId: id,
+        limit: Math.max(1, Math.min(1000, Number(flag(parsed.flags, "limit") ?? 50) || 50)),
+      });
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: { deployments } }));
+      } else if (deployments.length === 0) {
+        console.log(`no deployments for ${id}`);
+      } else {
+        for (const record of deployments) {
+          console.log(`${record.deployedAt}  ${record.status}  r${record.revision}  ${record.connectionId.slice(0, 8)}  agent=${record.agentId.slice(0, 8) || "—"}  v${record.version ?? "—"}${record.error ? `  (${record.error})` : ""}`);
+        }
       }
       return 0;
     }

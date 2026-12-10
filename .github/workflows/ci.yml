@@ -98,6 +98,13 @@ jobs:
           run_id=$(echo "$body" | jq -r '.summary.runId')
           curl -fsS -H "$auth" "http://127.0.0.1:4320/api/runs/${run_id}/artifacts" | jq -e '.files | length > 0'
           curl -fsS -H "$auth" "http://127.0.0.1:4320/api/store/runs" | jq -e '.runs | length > 0'
+          curl -fsS -H "$auth" "http://127.0.0.1:4320/api/agent-profiles" | jq -e '.profiles | type == "array"'
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$auth" -H 'content-type: application/json' -d '{"draft":{"id":"bad","title":"","agent":{"name":"","instructions":"","model":{"model":""}}}}' http://127.0.0.1:4320/api/agent-profiles/validate)
+          test "$code" = "400"
+          curl -fsS -X POST -H "$auth" -H 'content-type: application/json' -d '{"draft":{"id":"ci-smoke-agent","title":"CI Smoke","agent":{"name":"CI Smoke","instructions":"Help.","model":{"model":"openrouter/free"}}}}' http://127.0.0.1:4320/api/agent-profiles | jq -e '.profile.id == "ci-smoke-agent"'
+          curl -fsS -H "$auth" "http://127.0.0.1:4320/api/agent-profiles/ci-smoke-agent/export" -o /tmp/ci-smoke.bundle.zip
+          python3 -c "d=open('/tmp/ci-smoke.bundle.zip','rb').read(2); assert d==b'PK', d"
+          curl -fsS -X POST -H "$auth" -H 'content-type: application/octet-stream' --data-binary @/tmp/ci-smoke.bundle.zip http://127.0.0.1:4320/api/agent-profiles/import | jq -e '.profile.id == "ci-smoke-agent"'
       - name: Stop the hosted stack
         if: always()
         run: docker compose down -v

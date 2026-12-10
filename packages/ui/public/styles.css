@@ -542,3 +542,6 @@ td.bad { color: var(--bad); }
 .deploy-checks li.ok { color: var(--good); }
 .deploy-checks li.fail { color: var(--bad); }
 .builder-slot-row input, .builder-kb input, .builder-kb textarea, #deploy-credentials input { flex: 1 1 160px; width: 100%; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14px; padding: 9px 10px; }
+.builder-deployment-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 12px; }
+.builder-deployment-row .row-sub { display: block; margin-top: 2px; }
+.builder-deployment-row .row-error { color: var(--bad); }
