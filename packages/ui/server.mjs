@@ -13,6 +13,7 @@ const PUBLIC_DIR = join(CODE_DIR, "public");
 const DEFAULT_DATA_DIR = resolve(process.env.EVALS_DATA_DIR ?? process.cwd());
 const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
+const RUNTIME_START_JOBS = new Map();
 const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -552,16 +553,62 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/runtimes/start" && request.method === "POST") {
         const input = await body(request);
         const core = await coreModule();
-        const result = await core.startManagedRuntime({
+        for (const [jobId, job] of RUNTIME_START_JOBS) {
+          if (job.status !== "running") RUNTIME_START_JOBS.delete(jobId);
+        }
+        const job = {
+          id: randomUUID(),
+          status: "running",
+          phase: "Preparing",
+          percent: 0,
+          lines: [],
+          error: null,
+          runtime: null,
+          connection: null,
+          agents: [],
+        };
+        RUNTIME_START_JOBS.set(job.id, job);
+        core.startManagedRuntime({
           profile: input.profile === "full" ? "full" : "lite",
           keepVolumes: input.keep === true,
           connectionsPath: connectionsPath(root),
           runtimesPath: runtimesPathFor(root),
+          onProgress: (event) => {
+            job.phase = event.phase;
+            job.percent = event.percent;
+            if (event.line) {
+              job.lines.push(event.line);
+              if (job.lines.length > 300) job.lines.splice(0, job.lines.length - 300);
+            }
+          },
+        }).then((result) => {
+          job.status = "ready";
+          job.phase = "Ready";
+          job.percent = 100;
+          job.runtime = result.runtime;
+          job.connection = core.publicConnection(result.connection);
+          job.agents = result.agents;
+        }).catch((error) => {
+          job.status = "error";
+          job.phase = "Failed";
+          job.error = error instanceof Error ? error.message : String(error);
         });
-        return send(response, 201, {
-          runtime: result.runtime,
-          connection: core.publicConnection(result.connection),
-          agents: result.agents,
+        return send(response, 202, { jobId: job.id, status: job.status, phase: job.phase, percent: job.percent });
+      }
+      if (url.pathname.startsWith("/api/runtimes/start/") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runtimes/start/".length));
+        const job = RUNTIME_START_JOBS.get(id);
+        if (!job) return send(response, 404, { error: "runtime start job not found" });
+        return send(response, 200, {
+          jobId: job.id,
+          status: job.status,
+          phase: job.phase,
+          percent: job.percent,
+          lines: job.lines,
+          error: job.error,
+          runtime: job.runtime,
+          connection: job.connection,
+          agents: job.agents,
         });
       }
       if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/stop") && request.method === "POST") {

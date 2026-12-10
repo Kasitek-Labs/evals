@@ -46,6 +46,44 @@ describe("managed agent-server runtime", () => {
     expect(calls.some((call) => call.includes("api") && call.includes("knowledge-worker"))).toBe(true);
   });
 
+  it("streams compose lines as monotonic progress events", async () => {
+    dir = await mkdtemp(join(tmpdir(), "evals-runtime-"));
+    const agentDir = join(dir, "agent-server");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, "docker-compose.yml"), "services: {}\n", "utf8");
+    const runtimesPath = join(dir, "runtimes.json");
+    const runner = async (
+      command: string,
+      args: string[],
+      options?: { onLine?: (line: string, stream: "stdout" | "stderr") => void },
+    ) => {
+      if (args[0] === "info") return { code: 0, stdout: "info", stderr: "" };
+      if (args[0] === "compose" && args[1] === "version") return { code: 0, stdout: "compose version", stderr: "" };
+      if (args.includes("up")) {
+        options?.onLine?.("Image pgvector/pgvector Pulling", "stderr");
+        options?.onLine?.(" Container evals-test-postgres-1 Creating", "stdout");
+        options?.onLine?.(" Container evals-test-postgres-1 Started", "stdout");
+        return { code: 1, stdout: "", stderr: "boom" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const events: Array<{ phase: string; percent: number; line?: string }> = [];
+    await expect(startManagedRuntime({
+      agentServerDir: agentDir,
+      runtimesPath,
+      profile: "lite",
+      runner,
+      onProgress: (event) => events.push(event),
+    })).rejects.toThrow(/boom/);
+    expect(events.length).toBeGreaterThan(3);
+    const percents = events.map((event) => event.percent);
+    expect(percents).toEqual([...percents].sort((a, b) => a - b));
+    expect(events.at(-1)?.phase).toBe("Failed");
+    expect(events.some((event) => event.phase === "Pulling images")).toBe(true);
+    expect(events.some((event) => event.line?.includes("Creating"))).toBe(true);
+    expect(events.some((event) => event.line?.includes("Started"))).toBe(true);
+  });
+
   it("force-removes leftover project containers and networks after down", async () => {
     dir = await mkdtemp(join(tmpdir(), "evals-runtime-"));
     const runtimesPath = join(dir, "runtimes.json");

@@ -268,7 +268,21 @@ async function runtimeCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0] ?? "list";
   if (action === "start") {
     const profile = flag(parsed.flags, "profile") === "full" ? "full" : "lite";
-    const result = await startManagedRuntime({ profile, keepVolumes: has(parsed.flags, "keep") });
+    let lastBucket = -1;
+    let lastPhase = "";
+    const result = await startManagedRuntime({
+      profile,
+      keepVolumes: has(parsed.flags, "keep"),
+      onProgress: (event) => {
+        if (jsonMode(parsed.flags)) return;
+        const bucket = Math.floor(event.percent / 10);
+        if (event.phase !== lastPhase || bucket !== lastBucket) {
+          lastPhase = event.phase;
+          lastBucket = bucket;
+          console.error(`${event.phase}… ${event.percent}%`);
+        }
+      },
+    });
     if (jsonMode(parsed.flags)) {
       console.log(JSON.stringify({
         ok: true,

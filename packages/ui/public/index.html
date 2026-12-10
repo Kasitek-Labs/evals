@@ -395,6 +395,16 @@
         <button type="button" id="runtime-start" class="button primary">+ Start local Docker server</button>
         <button type="button" id="server-connect-toggle" class="button secondary" aria-expanded="false" aria-controls="connection-panel">Connect a server URL ›</button>
       </div>
+      <div id="runtime-start-card" class="runtime-start-card" hidden>
+        <button type="button" id="runtime-start-toggle" class="runtime-start-head" aria-expanded="false" aria-controls="runtime-start-logs">
+          <span class="runtime-start-dot"></span>
+          <span id="runtime-start-phase">Starting local Docker server…</span>
+          <span id="runtime-start-percent">0%</span>
+          <span class="runtime-start-chev">›</span>
+        </button>
+        <div class="runtime-start-track"><div id="runtime-start-bar" class="runtime-start-bar"></div></div>
+        <pre id="runtime-start-logs" class="log" hidden></pre>
+      </div>
       <pre id="runtime-logs" class="log" hidden></pre>
     </section>
 

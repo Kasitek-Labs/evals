@@ -2999,20 +2999,54 @@ function bind() {
       toast(translateServerError(error.message));
     }
   });
+  $("runtime-start-toggle").addEventListener("click", () => {
+    const toggle = $("runtime-start-toggle");
+    const logs = $("runtime-start-logs");
+    logs.hidden = !logs.hidden;
+    toggle.setAttribute("aria-expanded", String(!logs.hidden));
+    if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
+  });
   $("runtime-start").addEventListener("click", async () => {
     const button = $("runtime-start");
+    const card = $("runtime-start-card");
+    const phaseEl = $("runtime-start-phase");
+    const percentEl = $("runtime-start-percent");
+    const bar = $("runtime-start-bar");
+    const logs = $("runtime-start-logs");
     button.disabled = true;
     button.textContent = "Starting…";
+    card.hidden = false;
+    logs.hidden = true;
+    $("runtime-start-toggle").setAttribute("aria-expanded", "false");
+    logs.textContent = "";
+    phaseEl.textContent = "Preparing…";
+    percentEl.textContent = "0%";
+    bar.style.width = "0%";
     try {
-      const result = await api("/api/runtimes/start", {
-        method: "POST",
-        body: {},
-      });
-      toast(`Local Docker server ${result.runtime.id} is ready.`);
-      await loadBase({ freshHealth: true });
-      renderConnectSheet();
-      await refreshCurrentAgent();
+      const started = await api("/api/runtimes/start", { method: "POST", body: {} });
+      let job;
+      for (;;) {
+        job = await api(`/api/runtimes/start/${encodeURIComponent(started.jobId)}`);
+        phaseEl.textContent = job.status === "error" ? `Failed — ${job.error || "see logs"}` : `${job.phase}…`;
+        percentEl.textContent = `${job.percent}%`;
+        bar.style.width = `${job.percent}%`;
+        logs.textContent = (job.lines || []).join("\n");
+        if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
+        if (job.status === "ready" || job.status === "error") break;
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      if (job.status === "ready") {
+        toast(`Local Docker server ${job.runtime.id} is ready.`);
+        await loadBase({ freshHealth: true });
+        renderConnectSheet();
+        await refreshCurrentAgent();
+      } else {
+        logs.hidden = false;
+        $("runtime-start-toggle").setAttribute("aria-expanded", "true");
+        toast(job.error || "Local Docker server failed to start.");
+      }
     } catch (error) {
+      phaseEl.textContent = "Failed";
       toast(translateServerError(error.message));
     } finally {
       button.disabled = false;
