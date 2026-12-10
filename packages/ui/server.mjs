@@ -1647,10 +1647,17 @@ export function createUiServer(options = {}) {
           const discovery = await core.discoverMcpOAuth(serverUrl);
           const redirectUri = `http://${request.headers.host}/api/settings/mcp-connections/oauth/callback`;
           const clientId = await core.registerMcpOAuthClient(discovery, redirectUri, name);
-          const existingByName = (await store.listMcpConnectionConfigs()).find((item) => item.name.toLowerCase() === name.toLowerCase());
-          const record = existingByName && existingByName.serverUrl === serverUrl
-            ? (existingByName.authType === "oauth" ? existingByName : await core.updateMcpConnectionConfig(store, existingByName.id, { authType: "oauth" }))
-            : await core.createMcpConnectionConfig(store, { name, serverUrl, authType: "oauth" });
+          let record;
+          if (input.configId) {
+            const existing = await store.getMcpConnectionConfig(String(input.configId));
+            if (!existing) return send(response, 404, { error: "MCP connection config not found" });
+            record = await core.updateMcpConnectionConfig(store, existing.id, { name, serverUrl, authType: "oauth" });
+          } else {
+            const existingByName = (await store.listMcpConnectionConfigs()).find((item) => item.name.toLowerCase() === name.toLowerCase());
+            record = existingByName && existingByName.serverUrl === serverUrl
+              ? (existingByName.authType === "oauth" ? existingByName : await core.updateMcpConnectionConfig(store, existingByName.id, { authType: "oauth" }))
+              : await core.createMcpConnectionConfig(store, { name, serverUrl, authType: "oauth" });
+          }
           const verifier = randomBytes(48).toString("base64url");
           const challenge = createHash("sha256").update(verifier).digest("base64url");
           const state = randomBytes(24).toString("hex");

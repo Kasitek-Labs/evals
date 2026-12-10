@@ -4309,6 +4309,11 @@ function renderSettingsMcp() {
       el("span", "mcp-card-url", conn.serverUrl),
     );
     card.append(mcpIconNode(null, (conn.name || "?").slice(0, 1)), main);
+    const editBtn = el("button", "button secondary mcp-test-btn", "Edit");
+    editBtn.type = "button";
+    editBtn.title = `Edit ${conn.name}`;
+    editBtn.addEventListener("click", () => openMcpForm(conn));
+    card.appendChild(editBtn);
     const testBtn = el("button", "button secondary mcp-test-btn", "Test");
     testBtn.type = "button";
     testBtn.title = `Probe ${conn.name} directly (no server needed)`;
@@ -4417,12 +4422,18 @@ function deriveMcpName(serverUrl) {
   }
 }
 
-function openMcpForm() {
-  $("settings-mcp-name").value = "";
-  $("settings-mcp-auth").value = "bearer";
-  $("settings-mcp-key-field").hidden = false;
-  $("settings-mcp-url").value = "";
-  $("settings-mcp-token").value = "";
+function openMcpForm(record) {
+  state.mcpEditingId = record?.id || "";
+  state.mcpEditingHasToken = record?.hasToken === true;
+  $("mcp-dialog-title").textContent = record ? "Edit MCP server" : "Add custom MCP server";
+  $("settings-mcp-name").value = record?.name || "";
+  const auth = record?.authType === "oauth" ? "oauth" : record ? (record.authType || "bearer") : "bearer";
+  $("settings-mcp-auth").value = auth;
+  $("settings-mcp-key-field").hidden = auth !== "bearer";
+  $("settings-mcp-url").value = record?.serverUrl || "";
+  const tokenInput = $("settings-mcp-token");
+  tokenInput.value = "";
+  tokenInput.placeholder = record?.hasToken && auth === "bearer" ? "Leave blank to keep saved key" : "API key";
   $("settings-mcp-risk").checked = false;
   openDialog("mcp-custom-dialog");
   setTimeout(() => $("settings-mcp-name").focus(), 0);
@@ -4431,7 +4442,11 @@ function openMcpForm() {
 async function startOAuthMcp(name, serverUrl) {
   try {
     mcpSettingsStatus(`Starting sign-in for ${name}…`);
-    const started = await api("/api/settings/mcp-connections/oauth/start", { method: "POST", body: { name, serverUrl } });
+    const started = await api("/api/settings/mcp-connections/oauth/start", {
+      method: "POST",
+      body: { name, serverUrl, ...(state.mcpEditingId ? { configId: state.mcpEditingId } : {}) },
+    });
+    state.mcpEditingId = "";
     closeDialog("mcp-custom-dialog");
     window.open(started.authorizationUrl, "_blank", "noopener");
     mcpSettingsStatus(`Waiting for sign-in for ${name}…`);
@@ -4468,9 +4483,25 @@ async function saveMcpForm() {
   }
   const token = $("settings-mcp-token").value;
   const baseName = $("settings-mcp-name").value.trim() || deriveMcpName(serverUrl);
+  if (selectedAuth === "bearer" && !token && state.mcpEditingId && !state.mcpEditingHasToken) {
+    mcpSettingsStatus("Enter an API key, or switch authentication to OAuth.", true);
+    return;
+  }
   try {
     let saved = null;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (state.mcpEditingId) {
+      const result = await api(`/api/settings/mcp-connections/${encodeURIComponent(state.mcpEditingId)}`, {
+        method: "PUT",
+        body: {
+          name: baseName,
+          serverUrl,
+          authType: selectedAuth,
+          ...(selectedAuth === "bearer" && token ? { token } : {}),
+        },
+      });
+      saved = result.connection;
+      state.mcpEditingId = "";
+    } else for (let attempt = 0; attempt < 5; attempt += 1) {
       const name = attempt === 0 ? baseName : `${baseName}-${attempt + 1}`;
       try {
         const result = await api("/api/settings/mcp-connections", {

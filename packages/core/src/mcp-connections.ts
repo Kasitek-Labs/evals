@@ -162,7 +162,13 @@ export async function updateMcpConnectionConfig(
     catalogueId: input.catalogueId !== undefined ? input.catalogueId.trim() : existing.catalogueId,
     includeTools: input.includeTools !== undefined ? input.includeTools.map((value) => value.trim()).filter(Boolean) : existing.includeTools,
     risk: input.risk !== undefined ? input.risk.trim().toLowerCase() : existing.risk,
-    encryptedToken: input.clearToken ? "" : input.token ? encryptSecret(input.token) : existing.encryptedToken,
+    encryptedToken: input.clearToken
+      ? ""
+      : input.token
+        ? encryptSecret(input.token)
+        : authType !== existing.authType && authType !== "oauth"
+          ? ""
+          : existing.encryptedToken,
     updatedAt: new Date().toISOString(),
   };
   await store.saveMcpConnectionConfig(record);
