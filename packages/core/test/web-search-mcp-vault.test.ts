@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import {
   publicWebSearchCredential,
   resolveWebSearchCredential,
   saveWebSearchCredential,
+  testWebSearchProvider,
 } from "../src/secrets.js";
 import { SqliteEvalStore } from "../src/store/sqlite.js";
 
@@ -113,5 +115,61 @@ describe("MCP connection vault", () => {
         store.close();
       }
     });
+  });
+});
+
+describe("testWebSearchProvider (direct provider test)", () => {
+  it("tests Tavily, Brave, and Exa keys directly against stub provider APIs", async () => {
+    const seen: Array<{ provider: string; auth?: string; token?: string }> = [];
+    const stub = createServer((request, response) => {
+      const url = request.url ?? "";
+      response.writeHead(200, { "content-type": "application/json" });
+      if (url.startsWith("/brave")) {
+        seen.push({ provider: "brave", token: String(request.headers["x-subscription-token"] ?? "") });
+        response.end(JSON.stringify({ web: { results: [{ title: "Kasitek" }] } }));
+      } else if (url.startsWith("/exa")) {
+        seen.push({ provider: "exa", auth: String(request.headers.authorization ?? "") });
+        response.end(JSON.stringify({ results: [{ title: "Kasitek" }] }));
+      } else {
+        seen.push({ provider: "tavily", auth: String(request.headers.authorization ?? "") });
+        response.end(JSON.stringify({ results: [{ title: "Kasitek" }] }));
+      }
+    });
+    await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = stub.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const tavily = await testWebSearchProvider("tavily", "tvly-test-1", `http://127.0.0.1:${port}/tavily`);
+      expect(tavily).toMatchObject({ ok: true, provider: "tavily", resultCount: 1 });
+      const brave = await testWebSearchProvider("brave", "brave-test-1", `http://127.0.0.1:${port}/brave`);
+      expect(brave).toMatchObject({ ok: true, provider: "brave", resultCount: 1 });
+      const exa = await testWebSearchProvider("exa", "exa-test-1", `http://127.0.0.1:${port}/exa`);
+      expect(exa).toMatchObject({ ok: true, provider: "exa", resultCount: 1 });
+      expect(seen).toEqual([
+        { provider: "tavily", auth: "Bearer tvly-test-1" },
+        { provider: "brave", token: "brave-test-1" },
+        { provider: "exa", auth: "Bearer exa-test-1" },
+      ]);
+      await expect(testWebSearchProvider("exa", "", `http://127.0.0.1:${port}/exa`)).rejects.toThrow(/API key is required/);
+      await expect(testWebSearchProvider("bogus", "x")).rejects.toThrow(/unsupported web search provider/);
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+    }
+  });
+
+  it("surfaces provider rejections without leaking the key", async () => {
+    const stub = createServer((_request, response) => {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "Unauthorized" }));
+    });
+    await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = stub.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      await expect(testWebSearchProvider("tavily", "bad-key-9999", `http://127.0.0.1:${port}`))
+        .rejects.toThrow(/Tavily rejected the test request \(HTTP 401\)/);
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+    }
   });
 });

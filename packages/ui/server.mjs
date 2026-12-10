@@ -218,6 +218,19 @@ async function connectionHealth(connection, options = {}) {
   return value;
 }
 
+async function firstOnlineConnection(coreLib, connectionsFile) {
+  const connections = await coreLib.loadConnections(connectionsFile);
+  for (const connection of connections) {
+    try {
+      const health = await connectionHealth(connection, { fresh: true });
+      if (health.status === "online") return connection;
+    } catch {
+      // Try the next saved connection.
+    }
+  }
+  return undefined;
+}
+
 async function requestConnectionProvider(connection, options = {}) {
   const method = options.method ?? "GET";
   const response = await fetch(new URL(options.path ?? "/v1/providers", connection.baseUrl), {
@@ -1443,8 +1456,8 @@ export function createUiServer(options = {}) {
         const input = await body(request);
         const core2 = await coreModule();
         try {
-          const transport = (await core2.loadConnections(connectionsPath(root)))[0];
-          if (!transport) return send(response, 400, { error: "connect a server first to test provider connections through it" });
+          const transport = await firstOnlineConnection(core2, connectionsPath(root));
+          if (!transport) return send(response, 400, { error: "no online server connection — start/connect a server first to test through it" });
           const client = new core2.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
           const result = await client.testProvider({
             provider: String(input.preset ?? input.provider ?? ""),
@@ -1462,8 +1475,8 @@ export function createUiServer(options = {}) {
         try {
           const resolved = await core.resolveProviderCredentials(store, id);
           if (!resolved) return send(response, 404, { error: "provider config not found" });
-          const transport = (await core.loadConnections(connectionsPath(root)))[0];
-          if (!transport) return send(response, 400, { error: "connect a server first to test provider connections through it" });
+          const transport = await firstOnlineConnection(core, connectionsPath(root));
+          if (!transport) return send(response, 400, { error: "no online server connection — start/connect a server first to test through it" });
           const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
           const result = await client.testProvider({ provider: resolved.preset, baseUrl: resolved.baseUrl, apiKey: resolved.apiKey });
           return send(response, 200, result);
@@ -1584,15 +1597,12 @@ export function createUiServer(options = {}) {
         const input = await body(request);
         const store = await getStore();
         try {
-          const transport = (await core.loadConnections(connectionsPath(root)))[0];
-          if (!transport) return send(response, 400, { error: "connect a server first to test web search through it" });
-          const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
           const saved = await core.resolveWebSearchCredential(store, provider);
-          const result = await client.testWebSearch({
+          const result = await core.testWebSearchProvider(
             provider,
-            apiKey: String(input.apiKey ?? saved?.apiKey ?? ""),
-            baseUrl: String(input.baseUrl ?? saved?.baseUrl ?? ""),
-          });
+            String(input.apiKey || saved?.apiKey || ""),
+            String(input.baseUrl ?? saved?.baseUrl ?? ""),
+          );
           return send(response, 200, result);
         } catch (error) {
           return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -1651,8 +1661,8 @@ export function createUiServer(options = {}) {
         try {
           const resolved = await core.resolveMcpConnectionCredentials(store, id);
           if (!resolved) return send(response, 404, { error: "MCP connection config not found" });
-          const transport = (await core.loadConnections(connectionsPath(root)))[0];
-          if (!transport) return send(response, 400, { error: "connect a server first to test MCP connections through it" });
+          const transport = await firstOnlineConnection(core, connectionsPath(root));
+          if (!transport) return send(response, 400, { error: "no online server connection — start/connect a server first to test through it" });
           const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
           const toolId = await core.ensureMcpConnectionOnServer(client, resolved);
           const connections = await client.mcpConnections();

@@ -292,3 +292,83 @@ export async function resolveWebSearchCredential(
   if (!record?.encryptedKey) return undefined;
   return { provider, apiKey: decryptSecret(record.encryptedKey), baseUrl: record.baseUrl };
 }
+
+export interface WebSearchTestResult {
+  ok: boolean;
+  provider: WebSearchProviderId;
+  resultCount: number;
+  latencyMs: number;
+}
+
+function countResults(payload: unknown, provider: WebSearchProviderId): number {
+  const root = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  if (provider === "brave") {
+    const web = root.web && typeof root.web === "object" ? root.web as Record<string, unknown> : {};
+    return Array.isArray(web.results) ? web.results.length : 0;
+  }
+  return Array.isArray(root.results) ? root.results.length : 0;
+}
+
+/**
+ * Test a web search provider key directly against the provider API (mirrors
+ * the agents platform provider test calls). Runs evals-side, so it works from
+ * the Settings form before saving and with no agent server connected.
+ */
+export async function testWebSearchProvider(
+  provider: string,
+  apiKey: string,
+  baseUrl?: string,
+): Promise<WebSearchTestResult> {
+  if (!isWebSearchProviderId(provider)) throw new Error(`unsupported web search provider: ${provider}`);
+  if (!apiKey.trim()) throw new Error(`an API key is required to test ${provider}`);
+  const preset = WEB_SEARCH_PROVIDER_PRESETS.find((item) => item.id === provider)!;
+  const base = (baseUrl?.trim() || preset.defaultBaseUrl).replace(/\/+$/, "");
+  const started = Date.now();
+  let url: string;
+  let init: RequestInit;
+  if (provider === "tavily") {
+    url = `${base}/search`;
+    init = {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ query: "Kasitek", search_depth: "basic", include_answer: false, max_results: 1 }),
+    };
+  } else if (provider === "brave") {
+    url = `${base}/res/v1/web/search?q=Kasitek&count=1`;
+    init = { headers: { accept: "application/json", "x-subscription-token": apiKey } };
+  } else {
+    url = `${base}/search`;
+    init = {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ query: "Kasitek", type: "auto", numResults: 1, contents: { highlights: true } }),
+    };
+  }
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    throw new Error(`${preset.name} unreachable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const message = parsed.error && typeof parsed.error === "object"
+        ? (parsed.error as Record<string, unknown>).message
+        : parsed.message ?? parsed.error;
+      detail = typeof message === "string" ? `: ${message}` : "";
+    } catch {
+      detail = text.trim() ? `: ${text.trim().slice(0, 160)}` : "";
+    }
+    throw new Error(`${preset.name} rejected the test request (HTTP ${response.status})${detail}`);
+  }
+  let payload: unknown = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = {};
+  }
+  return { ok: true, provider, resultCount: countResults(payload, provider), latencyMs: Date.now() - started };
+}
