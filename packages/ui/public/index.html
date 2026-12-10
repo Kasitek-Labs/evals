@@ -382,49 +382,31 @@
     <div class="sheet-head">
       <div>
         <p class="kicker">Server connection</p>
-        <h2>Connect a server</h2>
+        <h2>Choose a server</h2>
       </div>
       <button type="button" class="sheet-close" data-close-dialog="connect-dialog" aria-label="Close">×</button>
     </div>
 
     <section class="panel">
-      <div class="panel-head"><h2>Saved servers</h2><button type="button" id="connections-refresh" class="button secondary">Refresh</button></div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Server</th><th>Status</th><th>Agents</th><th class="actions-col">Actions</th></tr></thead>
-          <tbody id="connection-list"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head"><h2>Or start one here with Docker</h2></div>
-      <p class="field-hint">Starts the Agent Server stack in Docker on this machine. No server URL or sign-in is needed.</p>
-      <div class="actions">
-        <button type="button" id="runtime-start" class="button secondary">Start local Docker server</button>
-        <button type="button" id="runtime-refresh" class="button secondary">Refresh</button>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Server</th><th>Status</th><th>URL</th><th class="actions-col">Actions</th></tr></thead>
-          <tbody id="runtime-list"></tbody>
-        </table>
+      <div class="panel-head"><h2>Servers</h2><button type="button" id="connections-refresh" class="button secondary">Refresh</button></div>
+      <div id="server-list" class="server-list"></div>
+      <p id="server-empty" class="empty" hidden>No servers yet.</p>
+      <div class="server-add-actions">
+        <button type="button" id="runtime-start" class="button primary">+ Start local Docker server</button>
+        <button type="button" id="server-connect-toggle" class="button secondary" aria-expanded="false" aria-controls="connection-panel">Connect a server URL ›</button>
       </div>
       <pre id="runtime-logs" class="log" hidden></pre>
     </section>
 
-    <section class="panel">
-      <div class="panel-head"><h2>Connect to an existing server</h2></div>
+    <section class="panel" id="connection-panel" hidden>
       <form id="connection-form">
-        <div class="form-grid three">
-          <label class="field">Server URL<input id="connection-url" value="http://127.0.0.1:3100" placeholder="http://127.0.0.1:3100" autocomplete="off"></label>
+        <div class="form-grid">
+          <label class="field">Server URL<input id="connection-url" placeholder="https://your-server.example.com" autocomplete="off"></label>
           <label class="field">API key<input id="connection-key" type="password" placeholder="sk_..." autocomplete="off"></label>
-          <label class="field">Label<input id="connection-label" placeholder="Local agent server" autocomplete="off"></label>
         </div>
         <div class="actions">
-          <button type="submit" class="button primary">Connect with API key</button>
-          <button type="button" id="connection-local" class="button secondary">Connect local</button>
-          <button type="button" id="connection-oauth" class="button secondary">Sign in with browser</button>
+          <button type="button" id="connection-oauth" class="button primary">Sign in with browser</button>
+          <button type="submit" class="button secondary">Connect with API key</button>
           <span id="connection-status" class="field-hint"></span>
         </div>
       </form>
