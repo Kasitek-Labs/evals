@@ -13,6 +13,7 @@ const PUBLIC_DIR = join(CODE_DIR, "public");
 const DEFAULT_DATA_DIR = resolve(process.env.EVALS_DATA_DIR ?? process.cwd());
 const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
+const RUNTIME_START_JOBS = new Map();
 const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
 const HEALTH_TIMEOUT_MS = 1_000;
@@ -88,6 +89,10 @@ async function coreModule() {
 
 function connectionsPath(root) {
   return join(root, ".runtime", "connections.json");
+}
+
+function runtimesPathFor(root) {
+  return join(root, ".runtime", "runtimes.json");
 }
 
 let cliScriptOverride = process.env.EVALS_CLI_PATH ?? null;
@@ -314,6 +319,42 @@ function profileRunsFor(profile, settings, suiteId, results, links) {
   return results.filter((result) => profileRunMatches(profile, settings, suiteId, result, links));
 }
 
+function hygieneFromRuns(runs) {
+  const tasks = new Map();
+  for (const run of runs) {
+    for (const task of run.summary.tasks ?? []) {
+      const attempts = Number(task.attempts ?? 0);
+      const passed = Number(task.passed ?? 0);
+      const current = tasks.get(task.taskId) ?? { runRates: [], passed: 0, total: 0 };
+      current.runRates.push(attempts > 0 ? passed / attempts : 0);
+      current.total += attempts;
+      current.passed += passed;
+      tasks.set(task.taskId, current);
+    }
+  }
+  const flaky = [];
+  const chronicallyFailing = [];
+  const saturated = [];
+  for (const [taskId, item] of tasks) {
+    const runsCount = item.runRates.length;
+    if (runsCount < 1 || item.total < 2) continue;
+    const passRate = item.total > 0 ? item.passed / item.total : 0;
+    const mean = runsCount > 0 ? item.runRates.reduce((sum, rate) => sum + rate, 0) / runsCount : passRate;
+    const variance = runsCount > 1
+      ? item.runRates.reduce((sum, rate) => sum + (rate - mean) ** 2, 0) / runsCount
+      : passRate * (1 - passRate);
+    const oscillates = item.passed > 0 && item.passed < item.total;
+    if (oscillates || variance > 0.0001) flaky.push({ taskId, runs: runsCount, passRate, variance });
+    if (passRate <= 0.2) chronicallyFailing.push({ taskId, runs: runsCount, passRate });
+    if (passRate >= 0.95) saturated.push({ taskId, runs: runsCount, passRate });
+  }
+  return {
+    flaky: flaky.sort((a, b) => b.variance - a.variance),
+    chronicallyFailing: chronicallyFailing.sort((a, b) => a.passRate - b.passRate),
+    saturated: saturated.sort((a, b) => a.passRate - b.passRate),
+  };
+}
+
 function profileSummary(entry, settings, suitePath, suite, runs) {
   const latest = runs[0] ?? null;
   const previous = runs[1] ?? null;
@@ -507,31 +548,77 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/runtimes" && request.method === "GET") {
         const core = await coreModule();
-        return send(response, 200, { runtimes: await core.listManagedRuntimes() });
+        return send(response, 200, { runtimes: await core.listManagedRuntimes(runtimesPathFor(root)) });
       }
       if (url.pathname === "/api/runtimes/start" && request.method === "POST") {
         const input = await body(request);
         const core = await coreModule();
-        const result = await core.startManagedRuntime({
-          profile: input.profile === "full" ? "full" : "lite",
+        for (const [jobId, job] of RUNTIME_START_JOBS) {
+          if (job.status !== "running") RUNTIME_START_JOBS.delete(jobId);
+        }
+        const job = {
+          id: randomUUID(),
+          status: "running",
+          phase: "Preparing",
+          percent: 0,
+          lines: [],
+          error: null,
+          runtime: null,
+          connection: null,
+          agents: [],
+        };
+        RUNTIME_START_JOBS.set(job.id, job);
+        core.startManagedRuntime({
           keepVolumes: input.keep === true,
           connectionsPath: connectionsPath(root),
+          runtimesPath: runtimesPathFor(root),
+          onProgress: (event) => {
+            job.phase = event.phase;
+            job.percent = event.percent;
+            if (event.line) {
+              job.lines.push(event.line);
+              if (job.lines.length > 300) job.lines.splice(0, job.lines.length - 300);
+            }
+          },
+        }).then((result) => {
+          job.status = "ready";
+          job.phase = "Ready";
+          job.percent = 100;
+          job.runtime = result.runtime;
+          job.connection = core.publicConnection(result.connection);
+          job.agents = result.agents;
+        }).catch((error) => {
+          job.status = "error";
+          job.phase = "Failed";
+          job.error = error instanceof Error ? error.message : String(error);
         });
-        return send(response, 201, {
-          runtime: result.runtime,
-          connection: core.publicConnection(result.connection),
-          agents: result.agents,
+        return send(response, 202, { jobId: job.id, status: job.status, phase: job.phase, percent: job.percent });
+      }
+      if (url.pathname.startsWith("/api/runtimes/start/") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/runtimes/start/".length));
+        const job = RUNTIME_START_JOBS.get(id);
+        if (!job) return send(response, 404, { error: "runtime start job not found" });
+        return send(response, 200, {
+          jobId: job.id,
+          status: job.status,
+          phase: job.phase,
+          percent: job.percent,
+          lines: job.lines,
+          error: job.error,
+          runtime: job.runtime,
+          connection: job.connection,
+          agents: job.agents,
         });
       }
       if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/stop") && request.method === "POST") {
         const id = decodeURIComponent(url.pathname.slice("/api/runtimes/".length, -"/stop".length));
         const core = await coreModule();
-        return send(response, 200, { runtime: await core.stopManagedRuntime(id) });
+        return send(response, 200, { runtime: await core.stopManagedRuntime(id, { runtimesPath: runtimesPathFor(root) }) });
       }
       if (url.pathname.startsWith("/api/runtimes/") && url.pathname.endsWith("/logs") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/runtimes/".length, -"/logs".length));
         const core = await coreModule();
-        return send(response, 200, { logs: await core.managedRuntimeLogs(id) });
+        return send(response, 200, { logs: await core.managedRuntimeLogs(id, { runtimesPath: runtimesPathFor(root) }) });
       }
       if (url.pathname === "/api/profiles" && request.method === "GET") {
         const core = await coreModule();
@@ -854,40 +941,42 @@ export function createUiServer(options = {}) {
 
       if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/trends") && request.method === "GET") {
         const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/trends".length));
-        const suiteId = url.searchParams.get("suite") ?? await profileSuiteId(root, profileId);
-        const store = await getStore();
-        const records = (await store.listRuns({ profileId, ...(suiteId ? { suiteId } : {}), limit: 200 })).reverse();
-        const trends = records.map((record) => {
-          const summary = record.summary;
-          return {
-            runId: record.runId,
-            startedAt: record.startedAt,
-            completedAt: record.completedAt ?? null,
-            experimentId: record.manifest.experimentId ?? null,
-            tags: record.manifest.tags ?? [],
-            passAt1: summary?.passAt1 ?? null,
-            passAtK: summary?.passAtK ?? null,
-            meanScore: summary?.meanScore ?? null,
-            costUsd: summary?.costUsd ?? null,
-            latencyP50Ms: summary?.latencyP50Ms ?? null,
-            totalTokens: summary?.totalTokens ?? null,
-            infraErrorCount: summary?.infraErrorCount ?? 0,
-            dimensions: summary?.dimensions ?? {},
-            failureBuckets: summary?.failureBuckets ?? {},
-          };
-        });
+        const detail = await profileDetailFor(root, profileId);
+        const suiteId = url.searchParams.get("suite") ?? detail.suite?.id ?? null;
+        const trends = detail.runs
+          .filter((run) => !suiteId || run.summary.suiteId === suiteId)
+          .slice()
+          .reverse()
+          .map((run) => {
+            const summary = run.summary;
+            return {
+              runId: summary.runId,
+              bundle: run.bundle,
+              startedAt: summary.startedAt,
+              completedAt: summary.completedAt ?? null,
+              experimentId: run.experimentId ?? null,
+              tags: run.tags ?? [],
+              passAt1: summary.passAt1 ?? null,
+              passAtK: summary.passAtK ?? null,
+              meanScore: summary.meanScore ?? null,
+              costUsd: summary.costUsd ?? null,
+              latencyP50Ms: summary.latencyP50Ms ?? null,
+              totalTokens: summary.totalTokens ?? null,
+              infraErrorCount: summary.infraErrorCount ?? 0,
+              dimensions: summary.dimensions ?? {},
+              failureBuckets: summary.failureBuckets ?? {},
+            };
+          });
         return send(response, 200, { trends });
       }
 
       if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/hygiene") && request.method === "GET") {
         const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/hygiene".length));
-        const suiteId = url.searchParams.get("suite") ?? await profileSuiteId(root, profileId);
-        const store = await getStore();
-        const report = await core.analyzeTaskHygiene(store, {
-          profileId,
-          ...(suiteId ? { suiteId } : {}),
-        });
-        return send(response, 200, { report });
+        const detail = await profileDetailFor(root, profileId);
+        const suiteId = url.searchParams.get("suite") ?? detail.suite?.id ?? null;
+        const runs = detail.runs.filter((run) => !suiteId || run.summary.suiteId === suiteId);
+        const report = hygieneFromRuns(runs);
+        return send(response, 200, { report: { ...report, profileId, ...(suiteId ? { suiteId } : {}) } });
       }
 
       if (url.pathname === "/api/regressions" && request.method === "GET") {

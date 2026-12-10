@@ -125,6 +125,12 @@ function shortBundle(bundle) {
 }
 
 function displayServerLabel(connection) {
+  if (connection?.id && (state.runtimes || []).some((runtime) => runtime.connectionId === connection.id)) {
+    return "Local Docker server";
+  }
+  if (/^managed .* runtime$/i.test(String(connection?.label || "").trim())) {
+    return "Local Docker server";
+  }
   const label = String(connection?.label || connection?.baseUrl || "Server")
     .replace(/\bruntime\b/gi, "server")
     .replace(/\bmanaged\b/gi, "")
@@ -259,18 +265,26 @@ function onlineConnections() {
   return state.connections.filter((connection) => connection.health?.status === "online");
 }
 
+function currentConnection() {
+  const preferredId = state.profile?.settings?.connectionId;
+  return state.connections.find((connection) => connection.id === preferredId && connection.health?.status === "online")
+    || onlineConnections()[0];
+}
+
 function renderConnectStatus() {
   const online = onlineConnections();
-  const label = online.length > 0
-    ? (online.length === 1 ? "Connected" : `${online.length} connected`)
+  const current = currentConnection();
+  const label = current
+    ? `Connected · ${displayServerLabel(current)}`
     : (state.connections.length > 0 ? "Reconnect" : "Connect");
   const button = $("connect-open");
   $("connect-label").textContent = label;
+  button.title = current ? current.baseUrl : "";
   $("connect-dot").className = `status-dot ${online.length > 0 ? "online" : ""}`;
   button.classList.toggle("primary", online.length === 0);
   button.classList.toggle("secondary", online.length > 0);
   if (!state.profile?.profile?.id) return;
-  const selected = state.connections.find((connection) => connection.id === state.profile.settings?.connectionId);
+  const selected = state.connections.find((connection) => connection.id === state.profile.settings?.connectionId) || current;
   const selectedOnline = selected?.health?.status === "online";
   $("agent-connect-label").textContent = selected
     ? (selectedOnline ? `Connected · ${displayServerLabel(selected)}` : "Reconnect")
@@ -460,37 +474,102 @@ async function useConnection(connection) {
   }
 }
 
+function showApiKeyForm() {
+  $("connection-key-field").hidden = false;
+  $("connection-submit").hidden = false;
+  const toggle = $("connection-key-toggle");
+  toggle.hidden = true;
+  toggle.setAttribute("aria-expanded", "true");
+  $("connection-key").focus();
+}
+
 function renderConnectSheet() {
-  const connections = $("connection-list");
-  connections.replaceChildren();
-  for (const connection of state.connections) {
-    const status = connectionStatus(connection);
-    const row = document.createElement("tr");
-    const serverCell = el("td");
-    serverCell.appendChild(el("div", "row-title", displayServerLabel(connection)));
-    serverCell.appendChild(el("div", "row-sub", connection.baseUrl));
-    if (status.health?.error && status.health.status !== "online") {
-      serverCell.appendChild(el("div", "row-sub row-error", translateServerError(status.health.error)));
+  const list = $("server-list");
+  if (!list) return;
+  list.replaceChildren();
+  const current = currentConnection();
+  const runtimeByConnection = new Map(
+    (state.runtimes || []).filter((runtime) => runtime.connectionId).map((runtime) => [runtime.connectionId, runtime]),
+  );
+  const entries = [];
+  for (const connection of state.connections || []) {
+    const runtime = runtimeByConnection.get(connection.id);
+    if (runtime?.status === "stopped") continue;
+    entries.push({ connection, runtime });
+  }
+  for (const runtime of state.runtimes || []) {
+    if (runtime.status === "stopped") continue;
+    if (!entries.some((entry) => entry.runtime === runtime)) entries.push({ connection: undefined, runtime });
+  }
+
+  for (const entry of entries) {
+    const { connection, runtime } = entry;
+    const selected = Boolean(connection && current?.id === connection.id);
+    const row = el("div", `server-row${selected ? " selected" : ""}`);
+    row.appendChild(el("span", `server-radio${selected ? " on" : ""}`));
+
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", connection ? displayServerLabel(connection) : "Local Docker server"));
+    let statusClass = "warning";
+    let statusText = runtime ? runtime.status : "unknown";
+    let agentsText = "";
+    if (connection) {
+      const status = connectionStatus(connection);
+      statusClass = status.status;
+      statusText = status.text;
+      if (status.health?.agentCount !== undefined) {
+        agentsText = `${status.health.agentCount} agent${status.health.agentCount === 1 ? "" : "s"}`;
+      }
+      if (status.health?.error && status.health.status !== "online") {
+        main.appendChild(el("div", "row-sub row-error", translateServerError(status.health.error)));
+      }
+    } else if (runtime?.status === "ready") {
+      statusClass = "completed";
+      statusText = "Online";
     }
-    row.appendChild(serverCell);
+    const subline = [connection?.baseUrl || runtime?.baseUrl || "", statusText, agentsText].filter(Boolean).join(" · ");
+    main.appendChild(el("div", "row-sub", subline));
+    row.appendChild(main);
 
-    const statusCell = el("td");
-    const statusPill = pill(status.status, status.text);
-    if (status.health?.error) statusPill.title = status.health.error;
-    statusCell.appendChild(statusPill);
-    row.appendChild(statusCell);
+    const statusPill = pill(statusClass, statusText);
+    if (connection?.health?.error) statusPill.title = connection.health.error;
+    row.appendChild(statusPill);
 
-    row.appendChild(el("td", "", status.health?.agentCount !== undefined ? String(status.health.agentCount) : "—"));
+    const removeConnection = async () => {
+      try {
+        await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
+        toast("Server removed.");
+        await loadBase({ freshHealth: true });
+        renderConnectSheet();
+        await refreshCurrentAgent();
+      } catch (error) {
+        toast(translateServerError(error.message));
+      }
+    };
 
-    const actions = el("td");
     const group = el("div", "row-actions");
-    if (status.health?.status === "online" && state.profile?.profile?.id) {
-      const use = el("button", "button secondary", "Use");
-      use.type = "button";
-      use.addEventListener("click", () => void useConnection(connection));
-      group.appendChild(use);
+    if (connection?.health?.status === "online") {
+      if (selected) {
+        const inUse = el("button", "button primary", "In use");
+        inUse.type = "button";
+        inUse.disabled = true;
+        group.appendChild(inUse);
+        const disconnect = el("button", "button secondary", "Disconnect");
+        disconnect.type = "button";
+        disconnect.addEventListener("click", async () => {
+          disconnect.disabled = true;
+          disconnect.textContent = "Disconnecting…";
+          await removeConnection();
+        });
+        group.appendChild(disconnect);
+      } else if (state.profile?.profile?.id) {
+        const use = el("button", "button secondary", "Use");
+        use.type = "button";
+        use.addEventListener("click", () => void useConnection(connection));
+        group.appendChild(use);
+      }
     }
-    if (status.health?.status !== "online") {
+    if (connection && connection.health?.status !== "online") {
       const reconnect = el("button", "button secondary", "Reconnect");
       reconnect.type = "button";
       reconnect.addEventListener("click", async () => {
@@ -504,63 +583,18 @@ function renderConnectSheet() {
           toast(`Connected to ${displayServerLabel(updated)}.`);
         } else {
           $("connection-url").value = connection.baseUrl;
-          $("connection-label").value = connection.label;
-          $("connection-key").focus();
+          $("connection-panel").hidden = false;
+          $("server-connect-toggle")?.setAttribute("aria-expanded", "true");
+          showApiKeyForm();
           toast(translateServerError(updated?.health?.error) || "The server is still offline.");
         }
       });
       group.appendChild(reconnect);
     }
-    const remove = el("button", "button secondary", status.health?.status === "online" ? "Disconnect" : "Remove");
-    remove.type = "button";
-    remove.addEventListener("click", async () => {
-      try {
-        await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
-        toast("Server removed.");
-        await loadBase({ freshHealth: true });
-        renderConnectSheet();
-        await refreshCurrentAgent();
-      } catch (error) {
-        toast(translateServerError(error.message));
-      }
-    });
-    group.appendChild(remove);
-    actions.appendChild(group);
-    row.appendChild(actions);
-    connections.appendChild(row);
-  }
-  if (state.connections.length === 0) {
-    const row = document.createElement("tr");
-    const cell = el("td", "empty", "No servers connected yet.");
-    cell.colSpan = 4;
-    row.appendChild(cell);
-    connections.appendChild(row);
-  }
 
-  const runtimes = $("runtime-list");
-  runtimes.replaceChildren();
-  for (const runtime of state.runtimes) {
-    const row = document.createElement("tr");
-    const serverCell = el("td");
-    serverCell.appendChild(el("div", "row-title", `Local ${runtime.profile} server`));
-    serverCell.appendChild(el("div", "row-sub", runtime.id));
-    row.appendChild(serverCell);
-    row.appendChild(el("td", "", runtime.profile === "full" ? "Full" : "Lite"));
-    row.appendChild(el("td", "", runtime.status));
-    row.appendChild(el("td", "row-sub", runtime.baseUrl || "—"));
-    const actions = el("td");
-    const group = el("div", "row-actions");
-    if (runtime.status === "ready" && runtime.connectionId && state.profile?.profile?.id) {
-      const use = el("button", "button secondary", "Use");
-      use.type = "button";
-      use.addEventListener("click", () => {
-        const connection = state.connections.find((item) => item.id === runtime.connectionId);
-        if (connection) void useConnection(connection);
-      });
-      group.appendChild(use);
-    }
-    if (runtime.status !== "stopped") {
-      const stop = el("button", "button secondary", "Stop");
+    const menuItems = [];
+    if (runtime && runtime.status !== "stopped") {
+      const stop = el("button", "menu-item", "Stop");
       stop.type = "button";
       stop.addEventListener("click", async () => {
         stop.disabled = true;
@@ -576,35 +610,57 @@ function renderConnectSheet() {
           stop.textContent = "Stop";
         }
       });
-      group.appendChild(stop);
+      menuItems.push(stop);
     }
-    const logs = el("button", "button secondary", "Logs");
-    logs.type = "button";
-    logs.addEventListener("click", async () => {
-      try {
-        const result = await api(`/api/runtimes/${encodeURIComponent(runtime.id)}/logs`);
-        const pre = $("runtime-logs");
-        pre.hidden = false;
-        pre.textContent = result.logs || "(no logs)";
-      } catch (error) {
-        toast(error.message);
-      }
-    });
-    group.appendChild(logs);
-    actions.appendChild(group);
-    row.appendChild(actions);
-    runtimes.appendChild(row);
+    let menu;
+    if (runtime) {
+      const logs = el("button", "menu-item", "Logs");
+      logs.type = "button";
+      logs.addEventListener("click", async () => {
+        try {
+          const result = await api(`/api/runtimes/${encodeURIComponent(runtime.id)}/logs`);
+          const pre = $("runtime-logs");
+          pre.hidden = false;
+          pre.textContent = result.logs || "(no logs)";
+          menu?.removeAttribute("open");
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+      menuItems.push(logs);
+    }
+    if (connection && !(selected && connection.health?.status === "online")) {
+      const remove = el("button", "menu-item", connection.health?.status === "online" ? "Disconnect" : "Remove");
+      remove.type = "button";
+      remove.addEventListener("click", () => void removeConnection());
+      menuItems.push(remove);
+    }
+    if (menuItems.length > 0) {
+      menu = el("details", "row-menu");
+      const summary = el("summary", "button secondary more", "···");
+      summary.title = "More actions";
+      const pop = el("div", "row-menu-pop");
+      for (const item of menuItems) pop.appendChild(item);
+      menu.append(summary, pop);
+      group.appendChild(menu);
+    }
+    row.appendChild(group);
+    list.appendChild(row);
   }
-  if (state.runtimes.length === 0) {
-    const row = document.createElement("tr");
-    const cell = el("td", "empty", "No local servers running.");
-    cell.colSpan = 5;
-    row.appendChild(cell);
-    runtimes.appendChild(row);
-  }
+
+  $("server-empty").hidden = entries.length > 0;
+  const dockerRunning = (state.runtimes || []).some((runtime) => runtime.status === "ready" || runtime.status === "starting");
+  $("runtime-start").hidden = dockerRunning;
+  const toggle = $("server-connect-toggle");
+  if (toggle) toggle.textContent = entries.length > 0 ? "Connect another server URL ›" : "Connect a server URL ›";
 }
 
 async function openConnect() {
+  const startCard = $("runtime-start-card");
+  if (startCard) {
+    startCard.hidden = true;
+    startCard.classList.remove("done", "failed");
+  }
   await loadBase();
   renderConnectSheet();
   openDialog("connect-dialog");
@@ -1452,17 +1508,23 @@ function openRunDialog() {
   }
 
   const connectionSelect = $("run-connection");
-  connectionSelect.replaceChildren();
-  option(connectionSelect, "", "Choose a server");
-  for (const connection of state.connections) {
-    const online = connection.health?.status === "online";
-    const item = option(connectionSelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
-    item.disabled = !online;
-  }
-  const preferred = state.connections.find((connection) =>
-    connection.id === detail.settings?.connectionId && connection.health?.status === "online",
-  );
-  connectionSelect.value = preferred?.id || "";
+  const populateConnections = () => {
+    const current = connectionSelect.value;
+    connectionSelect.replaceChildren();
+    option(connectionSelect, "", "Choose a server");
+    for (const connection of state.connections) {
+      const online = connection.health?.status === "online";
+      const item = option(connectionSelect, connection.id, `${displayServerLabel(connection)}${online ? "" : " (offline)"}`);
+      item.disabled = !online;
+    }
+    const preferred = state.connections.find((connection) =>
+      connection.id === detail.settings?.connectionId && connection.health?.status === "online",
+    );
+    const currentConnection = state.connections.find((connection) => connection.id === current);
+    connectionSelect.value = currentConnection?.id || preferred?.id || onlineConnections()[0]?.id || "";
+    updatePreflight();
+  };
+  populateConnections();
   $("run-trials").value = String(detail.settings?.trials || 1);
   $("run-concurrency").value = String(detail.settings?.concurrency || 4);
   connectionSelect.onchange = updatePreflight;
@@ -1470,6 +1532,13 @@ function openRunDialog() {
   $("run-start").textContent = "Start run";
   updatePreflight();
   openDialog("run-dialog");
+  if (onlineConnections().length === 0) {
+    void loadBase({ freshHealth: true })
+      .then(() => {
+        if ($("run-dialog")?.open) populateConnections();
+      })
+      .catch(() => undefined);
+  }
 }
 
 async function startProfileRun(event) {
@@ -2863,33 +2932,9 @@ function bind() {
         body: {
           baseUrl: $("connection-url").value.trim(),
           apiKey: $("connection-key").value.trim(),
-          label: $("connection-label").value.trim(),
         },
       });
       $("connection-key").value = "";
-      await loadBase({ freshHealth: true });
-      renderConnectSheet();
-      await refreshCurrentAgent();
-      status.textContent = `Connected · ${result.agents.length} agent${result.agents.length === 1 ? "" : "s"}`;
-      toast(`Connected to ${displayServerLabel(result.connection)}.`);
-    } catch (error) {
-      status.textContent = translateServerError(error.message);
-      status.classList.add("warn");
-    }
-  });
-  $("connection-local").addEventListener("click", async () => {
-    const status = $("connection-status");
-    status.hidden = false;
-    status.classList.remove("warn");
-    status.textContent = "Connecting to the local agent server…";
-    try {
-      const result = await api("/api/connections/local", {
-        method: "POST",
-        body: {
-          baseUrl: $("connection-url").value.trim(),
-          label: $("connection-label").value.trim(),
-        },
-      });
       await loadBase({ freshHealth: true });
       renderConnectSheet();
       await refreshCurrentAgent();
@@ -2910,7 +2955,6 @@ function bind() {
         method: "POST",
         body: {
           baseUrl: $("connection-url").value.trim(),
-          label: $("connection-label").value.trim(),
         },
       });
       const windowRef = window.open(started.authUrl, "_blank", "noopener,noreferrer");
@@ -2947,6 +2991,13 @@ function bind() {
       status.classList.add("warn");
     }
   });
+  $("server-connect-toggle").addEventListener("click", () => {
+    const panel = $("connection-panel");
+    panel.hidden = !panel.hidden;
+    $("server-connect-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) $("connection-url").focus();
+  });
+  $("connection-key-toggle").addEventListener("click", () => showApiKeyForm());
   $("connections-refresh").addEventListener("click", async () => {
     try {
       await loadBase({ freshHealth: true });
@@ -2956,33 +3007,65 @@ function bind() {
       toast(translateServerError(error.message));
     }
   });
+  $("runtime-start-toggle").addEventListener("click", () => {
+    const toggle = $("runtime-start-toggle");
+    const logs = $("runtime-start-logs");
+    logs.hidden = !logs.hidden;
+    toggle.setAttribute("aria-expanded", String(!logs.hidden));
+    if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
+  });
   $("runtime-start").addEventListener("click", async () => {
     const button = $("runtime-start");
+    const card = $("runtime-start-card");
+    const phaseEl = $("runtime-start-phase");
+    const percentEl = $("runtime-start-percent");
+    const bar = $("runtime-start-bar");
+    const logs = $("runtime-start-logs");
     button.disabled = true;
     button.textContent = "Starting…";
+    card.hidden = false;
+    card.classList.remove("done", "failed");
+    logs.hidden = true;
+    $("runtime-start-toggle").setAttribute("aria-expanded", "false");
+    logs.textContent = "";
+    phaseEl.textContent = "Preparing…";
+    percentEl.textContent = "0%";
+    bar.style.width = "0%";
     try {
-      const result = await api("/api/runtimes/start", {
-        method: "POST",
-        body: { profile: $("runtime-profile").value },
-      });
-      toast(`Local ${result.runtime.profile} server ${result.runtime.id} is ready.`);
-      await loadBase({ freshHealth: true });
-      renderConnectSheet();
-      await refreshCurrentAgent();
+      const started = await api("/api/runtimes/start", { method: "POST", body: {} });
+      let job;
+      for (;;) {
+        job = await api(`/api/runtimes/start/${encodeURIComponent(started.jobId)}`);
+        phaseEl.textContent = job.status === "error"
+          ? `Failed — ${job.error || "see logs"}`
+          : job.status === "ready" ? "Ready" : `${job.phase}…`;
+        percentEl.textContent = `${job.percent}%`;
+        bar.style.width = `${job.percent}%`;
+        logs.textContent = (job.lines || []).join("\n");
+        if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
+        if (job.status === "ready" || job.status === "error") break;
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      if (job.status === "ready") {
+        card.classList.add("done");
+        toast(`Local Docker server ${job.runtime.id} is ready.`);
+        await loadBase({ freshHealth: true });
+        renderConnectSheet();
+        await refreshCurrentAgent();
+        setTimeout(() => { card.hidden = true; }, 1500);
+      } else {
+        card.classList.add("failed");
+        logs.hidden = false;
+        $("runtime-start-toggle").setAttribute("aria-expanded", "true");
+        toast(job.error || "Local Docker server failed to start.");
+      }
     } catch (error) {
+      card.classList.add("failed");
+      phaseEl.textContent = "Failed";
       toast(translateServerError(error.message));
     } finally {
       button.disabled = false;
-      button.textContent = "Start";
-    }
-  });
-  $("runtime-refresh").addEventListener("click", async () => {
-    try {
-      await loadBase({ freshHealth: true });
-      renderConnectSheet();
-      toast("Local servers refreshed.");
-    } catch (error) {
-      toast(translateServerError(error.message));
+      button.textContent = "+ Start local Docker server";
     }
   });
   window.addEventListener("hashchange", () => { void route(); });

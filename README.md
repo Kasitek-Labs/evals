@@ -107,7 +107,7 @@ pnpm exec evals baseline show
 
 Runs persist to `.runtime/evals.db` by default and copy bundles to `results/runs/<runId>/`. Use `--no-db` for a one-off run, or `--db <path>` to choose another SQLite file.
 
-To launch a local managed KasiTek Agents stack (requires Docker or Podman and a sibling `agents` checkout), run `pnpm exec evals runtime start --profile lite`.
+To launch a local managed KasiTek Agents stack (requires Docker or Podman and a sibling `agents` checkout), run `pnpm exec evals runtime start`.
 
 ## Related projects
 

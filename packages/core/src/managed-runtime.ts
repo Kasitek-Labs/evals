@@ -6,14 +6,11 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { connectAgentServer, type AgentConnection } from "./connections.js";
 
-export type RuntimeProfile = "lite" | "full";
-
 export interface ManagedRuntimeRecord {
   id: string;
   projectName: string;
   composeFile: string;
   overrideFile: string;
-  profile: RuntimeProfile;
   hostPort: number;
   baseUrl: string;
   connectionId?: string;
@@ -30,7 +27,18 @@ interface CommandResult {
   stderr: string;
 }
 
-type CommandRunner = (command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string }) => Promise<CommandResult>;
+export interface RuntimeStartProgress {
+  phase: string;
+  percent: number;
+  line?: string;
+  elapsedMs: number;
+}
+
+type CommandRunner = (
+  command: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; onLine?: (line: string, stream: "stdout" | "stderr") => void },
+) => Promise<CommandResult>;
 
 function runtimeFile(): string {
   return process.env.EVALS_RUNTIMES_FILE ?? join(process.cwd(), ".runtime", "runtimes.json");
@@ -52,7 +60,11 @@ async function saveRecords(records: ManagedRuntimeRecord[], path = runtimeFile()
   await chmod(path, 0o600).catch(() => undefined);
 }
 
-function defaultRunner(command: string, args: string[], options: { env?: NodeJS.ProcessEnv; cwd?: string }): Promise<CommandResult> {
+function defaultRunner(
+  command: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; onLine?: (line: string, stream: "stdout" | "stderr") => void },
+): Promise<CommandResult> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, {
       cwd: options.cwd,
@@ -61,10 +73,28 @@ function defaultRunner(command: string, args: string[], options: { env?: NodeJS.
     });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
-    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    const buffers: Record<"stdout" | "stderr", string> = { stdout: "", stderr: "" };
+    const feed = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+      const text = chunk.toString();
+      if (stream === "stdout") stdout += text;
+      else stderr += text;
+      buffers[stream] += text;
+      const lines = buffers[stream].split(/\r?\n/);
+      buffers[stream] = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.trim()) options.onLine?.(line, stream);
+      }
+    };
+    child.stdout.on("data", feed("stdout"));
+    child.stderr.on("data", feed("stderr"));
     child.on("error", reject);
-    child.on("close", (code) => resolvePromise({ code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() }));
+    child.on("close", (code) => {
+      for (const stream of ["stdout", "stderr"] as const) {
+        const rest = buffers[stream].trim();
+        if (rest) options.onLine?.(rest, stream);
+      }
+      resolvePromise({ code: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
   });
 }
 
@@ -141,10 +171,10 @@ async function forceRemoveProject(
   }
 }
 
-async function writeOverride(file: string, port: number, profile: RuntimeProfile): Promise<void> {
+async function writeOverride(file: string, port: number): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const executionMode = profile === "full" ? "engine" : "inline";
-  const workerInline = profile === "full" ? "true" : "false";
+  const executionMode = "inline";
+  const workerInline = "false";
   const environment = `environment:
       SERVER_API_KEY: \${EVALS_RUNTIME_API_KEY}
       SERVER_TENANT_ID: \${EVALS_RUNTIME_TENANT_ID}
@@ -155,18 +185,13 @@ async function writeOverride(file: string, port: number, profile: RuntimeProfile
       EXECUTION_MODE: ${executionMode}
       WORKER_INLINE: "${workerInline}"
       KNOWLEDGE_WORKER_INLINE: "false"`;
-  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n  engine:\n    ports: !override []\n`;
+  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n`;
   await writeFile(file, content, "utf8");
 }
 
-function profileServices(profile: RuntimeProfile): string[] {
-  return profile === "full"
-    ? ["postgres", "api", "worker", "knowledge-worker", "engine"]
-    : ["postgres", "api", "worker", "knowledge-worker"];
-}
+const LOCAL_SERVER_SERVICES = ["postgres", "api", "worker", "knowledge-worker"];
 
 export async function startManagedRuntime(options: {
-  profile?: RuntimeProfile;
   agentServerDir?: string;
   label?: string;
   keepVolumes?: boolean;
@@ -175,9 +200,42 @@ export async function startManagedRuntime(options: {
   connectionsPath?: string;
   runner?: CommandRunner;
   timeoutMs?: number;
+  onProgress?: (event: RuntimeStartProgress) => void;
 } = {}): Promise<{ runtime: ManagedRuntimeRecord; connection: AgentConnection; agents: Awaited<ReturnType<typeof connectAgentServer>>["agents"] }> {
   const runner = options.runner ?? defaultRunner;
-  const profile = options.profile ?? "lite";
+  const progressStartedAt = Date.now();
+  let percent = 0;
+  let phase = "Preparing";
+  const emit = (nextPhase: string, target: number, line?: string) => {
+    phase = nextPhase;
+    percent = target >= 100 ? 100 : Math.max(percent, Math.min(99, target));
+    options.onProgress?.({
+      phase,
+      percent,
+      ...(line ? { line } : {}),
+      elapsedMs: Date.now() - progressStartedAt,
+    });
+  };
+  const handleComposeLine = (line: string) => {
+    let target = percent;
+    if (/pull|download/i.test(line)) {
+      phase = "Pulling images";
+      target = Math.max(target, 30);
+    } else if (/build|bake/i.test(line)) {
+      phase = "Building images";
+      target = Math.max(target, 58);
+    } else if (/creat/i.test(line)) {
+      phase = "Creating containers";
+      target = Math.max(target, 76);
+    } else if (/start|running|healthy/i.test(line)) {
+      phase = "Starting containers";
+      target = Math.max(target, 89);
+    } else {
+      target = Math.min(57, target + 1);
+    }
+    emit(phase, target, line);
+  };
+  emit("Preparing", 5);
   const explicitDir = options.agentServerDir ?? process.env.AGENT_SERVER_DIR;
   let agentServerDir: string;
   if (explicitDir) {
@@ -196,7 +254,7 @@ export async function startManagedRuntime(options: {
   const projectName = `evals-${randomUUID().slice(0, 8)}`;
   const overrideFile = join(process.cwd(), ".runtime", "compose", `${projectName}.yaml`);
   const apiKey = `sk_eval_bootstrap_${randomUUID().replace(/-/g, "")}`;
-  await writeOverride(overrideFile, port, profile);
+  await writeOverride(overrideFile, port);
   const tenantId = `eval-${projectName}`;
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -204,7 +262,7 @@ export async function startManagedRuntime(options: {
     AGENT_API_PORT: String(port),
     EVALS_RUNTIME_API_KEY: apiKey,
     EVALS_RUNTIME_TENANT_ID: tenantId,
-    WORKER_INLINE: profile === "full" ? "true" : "false",
+    WORKER_INLINE: "false",
     KNOWLEDGE_WORKER_INLINE: "false",
     UI_SESSION_SECRET: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
     SECRETS_KEY: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
@@ -214,7 +272,6 @@ export async function startManagedRuntime(options: {
     projectName,
     composeFile,
     overrideFile,
-    profile,
     hostPort: port,
     baseUrl: `http://127.0.0.1:${port}`,
     status: "starting",
@@ -224,17 +281,19 @@ export async function startManagedRuntime(options: {
   };
   const records = await loadRecords(options.runtimesPath);
   await saveRecords([...records, record], options.runtimesPath);
+  emit("Building images", 10);
   const up = await runner(command, [
     "compose",
     "-f", composeFile,
     "-f", overrideFile,
     "-p", projectName,
     "up", "-d", "--build",
-    ...profileServices(profile),
-  ], { env, cwd: agentServerDir });
+    ...LOCAL_SERVER_SERVICES,
+  ], { env, cwd: agentServerDir, onLine: handleComposeLine });
   if (up.code !== 0) {
     record.status = "failed";
     record.error = up.stderr || up.stdout || "docker compose up failed";
+    emit("Failed", percent, (record.error.split("\n").filter(Boolean).at(-1) ?? "").slice(0, 300));
     record.updatedAt = new Date().toISOString();
     await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
     await runner(command, ["compose", "-f", composeFile, "-f", overrideFile, "-p", projectName, "down", "-v"], { env, cwd: agentServerDir }).catch(() => undefined);
@@ -242,11 +301,13 @@ export async function startManagedRuntime(options: {
     throw new Error(record.error);
   }
   try {
+    emit("Waiting for health", 92);
     await waitForHealth(record.baseUrl, options.timeoutMs);
+    emit("Connecting", 97);
     const connected = await connectAgentServer({
       baseUrl: record.baseUrl,
       apiKey,
-      label: options.label ?? `Managed ${profile} runtime`,
+      label: options.label ?? "Local Docker server",
       authType: "apiKey",
       ...(options.connectionsPath ? { path: options.connectionsPath } : {}),
     });
@@ -254,10 +315,12 @@ export async function startManagedRuntime(options: {
     record.connectionId = connected.connection.id;
     record.updatedAt = new Date().toISOString();
     await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
+    emit("Ready", 100);
     return { runtime: record, connection: connected.connection, agents: connected.agents };
   } catch (error) {
     record.status = "failed";
     record.error = error instanceof Error ? error.message : String(error);
+    emit("Failed", percent, record.error.slice(0, 300));
     record.updatedAt = new Date().toISOString();
     await saveRecords([...records.filter((item) => item.id !== record.id), record], options.runtimesPath);
     await runner(command, ["compose", "-f", composeFile, "-f", overrideFile, "-p", projectName, "down", "-v"], { env, cwd: agentServerDir }).catch(() => undefined);

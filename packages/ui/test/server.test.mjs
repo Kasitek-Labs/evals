@@ -553,6 +553,11 @@ describe("Evals UI server", () => {
     expect(multiple.summary.toolCalls).toBeGreaterThan(0);
   });
 
+  it("returns 404 for an unknown runtime start job", async () => {
+    const result = await json("/api/runtimes/start/does-not-exist");
+    expect(result.response.status).toBe(404);
+  });
+
   it("checks health and rejects path traversal", async () => {
     const health = await json("/api/health?target=targets/fixture.yaml");
     expect(health.body.code).toBe(0);

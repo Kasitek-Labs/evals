@@ -87,7 +87,7 @@ function usage(): string {
   evals agents [--connection ID] [--json]
   evals profile list [--json]
   evals profile apply <file> --connection <id> [--json]
-  evals runtime start [--profile lite|full] [--keep] [--json]
+  evals runtime start [--keep] [--json]
   evals runtime list [--json]
   evals runtime stop <id> [--keep-volumes] [--json]
   evals runtime logs <id> [--json]
@@ -267,8 +267,20 @@ async function profileCommand(parsed: Parsed): Promise<number> {
 async function runtimeCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0] ?? "list";
   if (action === "start") {
-    const profile = flag(parsed.flags, "profile") === "full" ? "full" : "lite";
-    const result = await startManagedRuntime({ profile, keepVolumes: has(parsed.flags, "keep") });
+    let lastBucket = -1;
+    let lastPhase = "";
+    const result = await startManagedRuntime({
+      keepVolumes: has(parsed.flags, "keep"),
+      onProgress: (event) => {
+        if (jsonMode(parsed.flags)) return;
+        const bucket = Math.floor(event.percent / 10);
+        if (event.phase !== lastPhase || bucket !== lastBucket) {
+          lastPhase = event.phase;
+          lastBucket = bucket;
+          console.error(`${event.phase}… ${event.percent}%`);
+        }
+      },
+    });
     if (jsonMode(parsed.flags)) {
       console.log(JSON.stringify({
         ok: true,
@@ -284,7 +296,7 @@ async function runtimeCommand(parsed: Parsed): Promise<number> {
     const runtimes = await listManagedRuntimes();
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { runtimes } }));
     else if (runtimes.length === 0) console.log("no managed runtimes");
-    else for (const runtime of runtimes) console.log(`${runtime.id}  ${runtime.profile}  ${runtime.status}  ${runtime.baseUrl}`);
+    else for (const runtime of runtimes) console.log(`${runtime.id}  ${runtime.status}  ${runtime.baseUrl}`);
     return 0;
   }
   if (action === "stop") {
