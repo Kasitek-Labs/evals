@@ -1508,6 +1508,68 @@ export function createUiServer(options = {}) {
         return send(response, 200, { deleted: true });
       }
 
+      if (url.pathname === "/api/settings/tools" && request.method === "GET") {
+        const store = await getStore();
+        const tools = (await store.listToolConfigs()).map((record) => core.publicToolConfig(record));
+        return send(response, 200, { secretsConfigured: core.secretsConfigured(), tools });
+      }
+      if (url.pathname === "/api/settings/tools" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.createToolConfig(store, {
+            name: String(input.name ?? ""),
+            kind: input.kind !== undefined ? String(input.kind) : undefined,
+            description: input.description !== undefined ? String(input.description) : undefined,
+            url: input.url !== undefined ? String(input.url) : undefined,
+            inputSchema: input.inputSchema,
+            config: input.config,
+            requiredGrants: Array.isArray(input.requiredGrants) ? input.requiredGrants.map(String) : [],
+            requiresApproval: input.requiresApproval === true,
+            timeoutMs: input.timeoutMs !== undefined ? Number(input.timeoutMs) : undefined,
+            credentials: input.credentials && typeof input.credentials === "object" && !Array.isArray(input.credentials)
+              ? Object.fromEntries(Object.entries(input.credentials).map(([key, value]) => [key, String(value ?? "")]))
+              : undefined,
+          });
+          return send(response, 201, { tool: core.publicToolConfig(record) });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/tools/") && request.method === "PUT") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/tools/".length));
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const record = await core.updateToolConfig(store, id, {
+            name: input.name !== undefined ? String(input.name) : undefined,
+            kind: input.kind !== undefined ? String(input.kind) : undefined,
+            description: input.description !== undefined ? String(input.description) : undefined,
+            url: input.url !== undefined ? String(input.url) : undefined,
+            inputSchema: input.inputSchema,
+            config: input.config,
+            requiredGrants: Array.isArray(input.requiredGrants) ? input.requiredGrants.map(String) : undefined,
+            requiresApproval: input.requiresApproval !== undefined ? input.requiresApproval === true : undefined,
+            timeoutMs: input.timeoutMs !== undefined && input.timeoutMs !== null && input.timeoutMs !== "" ? Number(input.timeoutMs) : undefined,
+            credentials: input.credentials && typeof input.credentials === "object" && !Array.isArray(input.credentials)
+              ? Object.fromEntries(Object.entries(input.credentials).map(([key, value]) => [key, String(value ?? "")]))
+              : undefined,
+            removedCredentials: Array.isArray(input.removedCredentials) ? input.removedCredentials.map(String) : undefined,
+          });
+          return send(response, 200, { tool: core.publicToolConfig(record) });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return send(response, /not found/.test(message) ? 404 : 400, { error: message });
+        }
+      }
+      if (url.pathname.startsWith("/api/settings/tools/") && request.method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/settings/tools/".length));
+        const store = await getStore();
+        const deleted = await store.deleteToolConfig(id);
+        if (!deleted) return send(response, 404, { error: "tool config not found" });
+        return send(response, 200, { deleted: true });
+      }
+
       if (url.pathname === "/api/captures/session" && request.method === "POST") {
         const input = await body(request);
         const connectionId = String(input.connectionId ?? "");

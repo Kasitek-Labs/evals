@@ -603,6 +603,8 @@ export interface StoredAgentConfig {
   model: { model: string; provider?: string; providerConfigId?: string };
   builtinTools?: string[];
   tools?: JsonObject[];
+  /** Vault tool-config ids selected for this profile; resolved and pushed to the server at deploy time. */
+  toolConfigIds?: string[];
   knowledgeBases?: StoredKnowledgeBase[];
   citationMode?: "none" | "document" | "link" | "detailed";
   sessionPolicy?: JsonObject;
@@ -632,6 +634,26 @@ export interface ProviderConfigRecord {
   model: string;
   hasApiKey: boolean;
   maskedKey: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ToolKind = "echo" | "http" | "mcp" | "custom";
+
+export interface ToolConfigRecord {
+  id: string;
+  name: string;
+  kind: ToolKind;
+  description?: string;
+  url?: string;
+  inputSchema: JsonObject;
+  config?: JsonObject;
+  requiredGrants?: string[];
+  requiresApproval?: boolean;
+  timeoutMs?: number;
+  credentialNames: string[];
+  maskedCredentials: Record<string, string | null>;
+  hasCredentials: boolean;
   createdAt: string;
   updatedAt: string;
 }

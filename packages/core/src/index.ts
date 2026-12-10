@@ -17,6 +17,7 @@ export * from "./trace-diff.js";
 export * from "./capture.js";
 export * from "./profile-bundle.js";
 export * from "./secrets.js";
+export * from "./tool-configs.js";
 export * from "./profile-deploy.js";
 export * from "./datasets.js";
 export * from "./compare.js";

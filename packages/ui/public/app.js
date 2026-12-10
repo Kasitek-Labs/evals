@@ -37,6 +37,10 @@ const state = {
   vaultModels: [],
   vaultModelsProviderConfigId: null,
   providerEditingId: "",
+  vaultTools: [],
+  toolEditingId: "",
+  toolFormCredentials: [],
+  toolFormRemoved: [],
   serverModels: [],
   serverModelsProvider: null,
 };
@@ -309,7 +313,7 @@ function renderConnectStatus() {
 
 async function loadBase(options = {}) {
   const healthPath = options.freshHealth ? "/api/connections/health?fresh=1" : "/api/connections/health";
-  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles, vaultPayload] = await Promise.all([
+  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles, vaultPayload, vaultToolsPayload] = await Promise.all([
     optionalApi("/api/profiles", { profiles: [] }),
     optionalApi("/api/suites", { suites: [] }),
     optionalApi(healthPath, null),
@@ -317,6 +321,7 @@ async function loadBase(options = {}) {
     optionalApi("/api/results", { results: [] }),
     optionalApi("/api/agent-profiles", { profiles: [] }),
     optionalApi("/api/settings/providers", { providers: [], secretsConfigured: false }),
+    optionalApi("/api/settings/tools", { tools: [] }),
   ]);
   const fallbackConnections = connectionPayload?.connections ? null : await optionalApi("/api/connections", { connections: [] });
   state.profiles = profiles.profiles || [];
@@ -325,6 +330,7 @@ async function loadBase(options = {}) {
   state.runtimes = runtimes.runtimes || [];
   state.agentProfiles = storedProfiles?.profiles || [];
   state.vaultProviders = vaultPayload?.providers || [];
+  state.vaultTools = vaultToolsPayload?.tools || [];
   state.secretsConfigured = vaultPayload?.secretsConfigured === true;
   state.results = results.results || [];
   renderConnectStatus();
@@ -2802,6 +2808,7 @@ function emptyBuilderDraft() {
       model: { model: "" },
       builtinTools: [],
       tools: [],
+      toolConfigIds: [],
       knowledgeBases: [],
       metadata: {},
     },
@@ -2815,6 +2822,7 @@ function builderFromStored(profile) {
   draft.agent = draft.agent || {};
   draft.agent.knowledgeBases = draft.agent.knowledgeBases || [];
   draft.agent.model = draft.agent.model || { model: "" };
+  draft.agent.toolConfigIds = draft.agent.toolConfigIds || [];
   draft.credentials = draft.credentials || [];
   draft.requires = draft.requires || { features: [], toolRefs: [] };
   return draft;
@@ -2840,6 +2848,49 @@ async function uploadBuilderDocument(blob, filename) {
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   state.builderDirty = true;
   return payload.document;
+}
+
+function renderBuilderToolConfigs() {
+  const host = $("builder-tool-configs");
+  if (!host) return;
+  host.replaceChildren();
+  const draft = state.builder;
+  if (!draft) return;
+  draft.agent.toolConfigIds = draft.agent.toolConfigIds || [];
+  const tools = state.vaultTools || [];
+  if (tools.length === 0) {
+    host.appendChild(el("p", "field-hint", "No catalog tools yet. Add one in Settings \u2192 Tools, then pick it here."));
+  }
+  for (const tool of tools) {
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = draft.agent.toolConfigIds.includes(tool.id);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!draft.agent.toolConfigIds.includes(tool.id)) draft.agent.toolConfigIds.push(tool.id);
+      } else {
+        draft.agent.toolConfigIds = draft.agent.toolConfigIds.filter((id) => id !== tool.id);
+      }
+      state.builderDirty = true;
+      renderBuilderPreview();
+    });
+    const credText = tool.hasCredentials ? ` \u00b7 credentials: ${tool.credentialNames.join(", ")}` : "";
+    label.append(box, el("span", "", `${tool.name} (${tool.kind})${tool.description ? ` \u2014 ${tool.description}` : ""}${credText}`));
+    host.appendChild(label);
+  }
+  for (const id of draft.agent.toolConfigIds) {
+    if (tools.some((tool) => tool.id === id)) continue;
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    box.disabled = true;
+    label.append(box, el("span", "", `${id} (missing in vault \u2014 recreate it in Settings)`));
+    host.appendChild(label);
+  }
+  const legacy = $("builder-legacy-tools");
+  if (legacy) legacy.hidden = !((draft.agent.tools || []).length || (draft.credentials || []).length);
 }
 
 function renderBuilderSlots() {
@@ -3085,14 +3136,19 @@ function renderBuilderPreview() {
 
   const tools = previewSection("Tools & credentials", "tools");
   previewRow(tools, "Built-in tools", $("builder-builtins")?.value || "—");
-  let customCount = "—";
-  try {
-    const parsedTools = JSON.parse($("builder-tools-json")?.value || "[]");
-    customCount = Array.isArray(parsedTools) ? `${parsedTools.length} custom tool(s)` : "Not an array";
-  } catch {
-    customCount = "Invalid JSON";
+  const catalogIds = draft.agent?.toolConfigIds || [];
+  const catalogNames = catalogIds.map((id) => (state.vaultTools || []).find((tool) => tool.id === id)?.name || id);
+  previewRow(tools, "Catalog tools", catalogNames.length ? catalogNames.join(", ") : "None selected");
+  if ((draft.agent?.tools || []).length) {
+    let customCount = "—";
+    try {
+      const parsedTools = JSON.parse($("builder-tools-json")?.value || "[]");
+      customCount = Array.isArray(parsedTools) ? `${parsedTools.length} custom tool(s)` : "Not an array";
+    } catch {
+      customCount = "Invalid JSON";
+    }
+    previewRow(tools, "Custom tools (legacy inline)", customCount);
   }
-  previewRow(tools, "Custom tools", customCount);
   const slots = draft.credentials || [];
   previewRow(tools, "Credential slots", slots.length ? slots.map((slot) => `${slot.label || slot.name}${slot.required ? " (required)" : ""}`).join(", ") : "None declared");
   host.appendChild(tools);
@@ -3270,6 +3326,7 @@ function renderBuilder() {
   $("builder-export").disabled = !savedId;
   $("builder-deploy").hidden = !savedId;
   $("builder-deploy").disabled = !savedId;
+  renderBuilderToolConfigs();
   renderBuilderSlots();
   renderBuilderKnowledge();
   $("builder-layout").hidden = choosing;
@@ -3299,6 +3356,8 @@ function collectBuilderDraft() {
   if (evalSuite) metadata.evalSuite = evalSuite;
   else delete metadata.evalSuite;
   const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
+  const toolConfigIds = [...(draft.agent?.toolConfigIds || [])];
+  if (toolConfigIds.length > 0 && !features.includes("tools")) features.push("tools");
   const toolRefs = $("builder-toolrefs").value.split(",").map((value) => value.trim()).filter(Boolean);
   return {
     id: state.builderSavedId || slugifyProfileId($("builder-agent-name").value),
@@ -3316,6 +3375,7 @@ function collectBuilderDraft() {
       },
       builtinTools: $("builder-builtins").value.split(",").map((value) => value.trim()).filter(Boolean),
       ...(tools !== undefined ? { tools } : {}),
+      ...(toolConfigIds.length ? { toolConfigIds } : {}),
       knowledgeBases: draft.agent.knowledgeBases || [],
       ...(limits !== undefined ? { limits } : {}),
       ...(sessionPolicy !== undefined ? { sessionPolicy } : {}),
@@ -3346,6 +3406,7 @@ async function openProfileBuilder(id) {
     state.builderSavedId = "";
   }
   await refreshBuilderProviders().catch(() => undefined);
+  await refreshVaultTools().catch(() => undefined);
   renderBuilder();
   void refreshDeployStateLine();
 }
@@ -3643,7 +3704,7 @@ function openProviderForm(record) {
   const keyInput = $("settings-prov-key");
   keyInput.value = "";
   keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
-  $("provider-form").hidden = false;
+  $("vault-provider-form").hidden = false;
   providerStatus(record ? "Editing provider — leave the API key blank to keep the saved key." : "");
   $("settings-prov-name").focus();
 }
@@ -3662,7 +3723,7 @@ async function saveProviderForm() {
       ? `/api/settings/providers/${encodeURIComponent(state.providerEditingId)}`
       : "/api/settings/providers";
     const result = await api(path, { method: state.providerEditingId ? "PUT" : "POST", body });
-    $("provider-form").hidden = true;
+    $("vault-provider-form").hidden = true;
     state.providerEditingId = "";
     providerStatus(`Saved provider ${result.provider.name}.`);
     toast(`Saved provider ${result.provider.name}.`);
@@ -3692,6 +3753,183 @@ async function testProviderForm() {
     providerStatus(result.ok ? `Connection OK — ${result.models} model(s) available.` : "Provider test failed — check the details and try again.", !result.ok);
   } catch (error) {
     providerStatus(error.message, true);
+  }
+}
+
+async function refreshVaultTools() {
+  try {
+    const payload = await api("/api/settings/tools");
+    state.vaultTools = payload.tools || [];
+    if (payload.secretsConfigured === true) state.secretsConfigured = true;
+  } catch {
+    state.vaultTools = [];
+  }
+}
+
+function toolStatus(message, warn = false) {
+  const element = $("settings-tool-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+function renderSettingsTools() {
+  const host = $("settings-tools");
+  if (!host) return;
+  host.replaceChildren();
+  const list = state.vaultTools || [];
+  if (list.length === 0) {
+    host.appendChild(el("p", "empty", "No tools configured yet. Add one to pick it in profiles."));
+    return;
+  }
+  for (const tool of list) {
+    const row = el("div", "settings-provider-row");
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", tool.name));
+    const credText = tool.hasCredentials
+      ? tool.credentialNames.map((name) => `${name}=${tool.maskedCredentials?.[name] || "saved"}`).join(", ")
+      : "no credentials";
+    main.appendChild(el("span", "row-sub", `${tool.kind} · ${tool.url || "no URL"} · ${credText}`));
+    row.appendChild(main);
+    const actions = el("div", "row-actions");
+    const edit = el("button", "button secondary", "Edit");
+    edit.type = "button";
+    edit.addEventListener("click", () => openToolForm(tool));
+    const remove = el("button", "button secondary", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const confirmed = await confirmAction({
+        title: "Delete tool?",
+        message: `Delete tool config ${tool.name}? Profiles referencing it will fail preflight until updated.`,
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/settings/tools/${encodeURIComponent(tool.id)}`, { method: "DELETE" });
+        await refreshVaultTools();
+        renderSettingsTools();
+        renderBuilderToolConfigs();
+        toast("Tool deleted.");
+      } catch (error) {
+        toolStatus(error.message, true);
+      }
+    });
+    actions.append(edit, remove);
+    row.appendChild(actions);
+    host.appendChild(row);
+  }
+}
+
+function renderToolCredentialRows() {
+  const host = $("settings-tool-credentials");
+  if (!host) return;
+  host.replaceChildren();
+  state.toolFormCredentials.forEach((cred, index) => {
+    const row = el("div", "tool-cred-row");
+    const nameInput = document.createElement("input");
+    nameInput.placeholder = "Credential name (e.g. apiKey)";
+    nameInput.value = cred.name || "";
+    nameInput.disabled = cred.existing === true;
+    nameInput.addEventListener("input", () => { cred.name = nameInput.value; });
+    const valueInput = document.createElement("input");
+    valueInput.type = "password";
+    valueInput.value = cred.value || "";
+    valueInput.placeholder = cred.existing ? "Leave blank to keep the saved value" : "Value";
+    valueInput.setAttribute("autocomplete", "off");
+    valueInput.addEventListener("input", () => { cred.value = valueInput.value; });
+    const remove = el("button", "button secondary builder-remove", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      if (cred.existing && cred.name) state.toolFormRemoved.push(cred.name);
+      state.toolFormCredentials.splice(index, 1);
+      renderToolCredentialRows();
+    });
+    row.append(nameInput, valueInput, remove);
+    host.appendChild(row);
+  });
+  if (state.toolFormCredentials.length === 0) {
+    host.appendChild(el("p", "field-hint", "No credentials for this tool. Add one if the config template uses {{credentials.NAME}}."));
+  }
+}
+
+function openToolForm(record) {
+  state.toolEditingId = record?.id || "";
+  state.toolFormRemoved = [];
+  state.toolFormCredentials = (record?.credentialNames || []).map((name) => ({
+    name,
+    value: "",
+    existing: true,
+  }));
+  $("settings-tool-name").value = record?.name || "";
+  $("settings-tool-kind").value = record?.kind || "custom";
+  $("settings-tool-description").value = record?.description || "";
+  $("settings-tool-url").value = record?.url || "";
+  $("settings-tool-grants").value = (record?.requiredGrants || []).join(", ");
+  $("settings-tool-timeout").value = record?.timeoutMs ?? "";
+  $("settings-tool-approval").checked = record?.requiresApproval === true;
+  $("settings-tool-schema").value = JSON.stringify(record?.inputSchema || { type: "object", properties: {} }, null, 2);
+  $("settings-tool-config").value = JSON.stringify(record?.config || {}, null, 2);
+  $("vault-tool-form").hidden = false;
+  renderToolCredentialRows();
+  toolStatus(record ? "Editing tool — leave existing credential values blank to keep them." : "");
+  $("settings-tool-name").focus();
+}
+
+async function saveToolForm() {
+  let inputSchema;
+  let config;
+  try {
+    const schemaText = $("settings-tool-schema").value.trim();
+    inputSchema = schemaText ? JSON.parse(schemaText) : { type: "object", properties: {} };
+    if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema)) throw new Error("Input schema must be a JSON object.");
+    const configText = $("settings-tool-config").value.trim();
+    config = configText ? JSON.parse(configText) : {};
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Config template must be a JSON object.");
+  } catch (error) {
+    toolStatus(error.message, true);
+    return;
+  }
+  const credentials = {};
+  const seen = new Set();
+  for (const cred of state.toolFormCredentials) {
+    const name = (cred.name || "").trim();
+    if (!name) {
+      if (cred.value) { toolStatus("Every credential needs a name.", true); return; }
+      continue;
+    }
+    if (seen.has(name)) { toolStatus(`Duplicate credential name: ${name}`, true); return; }
+    seen.add(name);
+    if (cred.value) credentials[name] = cred.value;
+  }
+  const timeoutText = $("settings-tool-timeout").value.trim();
+  const body = {
+    name: $("settings-tool-name").value.trim(),
+    kind: $("settings-tool-kind").value,
+    description: $("settings-tool-description").value.trim(),
+    url: $("settings-tool-url").value.trim(),
+    requiredGrants: $("settings-tool-grants").value.split(",").map((value) => value.trim()).filter(Boolean),
+    requiresApproval: $("settings-tool-approval").checked,
+    ...(timeoutText ? { timeoutMs: Number(timeoutText) } : {}),
+    inputSchema,
+    config,
+    credentials,
+    removedCredentials: state.toolFormRemoved,
+  };
+  try {
+    const path = state.toolEditingId
+      ? `/api/settings/tools/${encodeURIComponent(state.toolEditingId)}`
+      : "/api/settings/tools";
+    const result = await api(path, { method: state.toolEditingId ? "PUT" : "POST", body });
+    $("vault-tool-form").hidden = true;
+    state.toolEditingId = "";
+    toolStatus(`Saved tool ${result.tool.name}.`);
+    toast(`Saved tool ${result.tool.name}.`);
+    await refreshVaultTools();
+    renderSettingsTools();
+    renderBuilderToolConfigs();
+  } catch (error) {
+    toolStatus(error.message, true);
   }
 }
 
@@ -3735,8 +3973,10 @@ async function route() {
     await loadBase();
     await refreshBuilderProviders().catch(() => undefined);
     await refreshVaultProviders();
+    await refreshVaultTools();
     populateSettingsPresets();
     renderSettingsProviders();
+    renderSettingsTools();
     showView("settings");
     return;
   }
@@ -3839,7 +4079,7 @@ function bind() {
   $("builder-model")?.addEventListener("change", () => renderBuilderPreview());
   $("provider-add")?.addEventListener("click", () => openProviderForm());
   $("settings-prov-cancel")?.addEventListener("click", () => {
-    $("provider-form").hidden = true;
+    $("vault-provider-form").hidden = true;
     state.providerEditingId = "";
     providerStatus("");
   });
@@ -3848,9 +4088,25 @@ function bind() {
     if (preset?.defaultBaseUrl) $("settings-prov-baseurl").value = preset.defaultBaseUrl;
   });
   $("settings-prov-test")?.addEventListener("click", () => void testProviderForm());
-  $("provider-form")?.addEventListener("submit", (event) => {
+  $("vault-provider-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     void saveProviderForm();
+  });
+  $("tool-add")?.addEventListener("click", () => openToolForm());
+  $("settings-tool-cancel")?.addEventListener("click", () => {
+    $("vault-tool-form").hidden = true;
+    state.toolEditingId = "";
+    state.toolFormCredentials = [];
+    state.toolFormRemoved = [];
+    toolStatus("");
+  });
+  $("settings-tool-add-cred")?.addEventListener("click", () => {
+    state.toolFormCredentials.push({ name: "", value: "", existing: false });
+    renderToolCredentialRows();
+  });
+  $("vault-tool-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveToolForm();
   });
   $("builder-validate")?.addEventListener("click", async () => {
     try {

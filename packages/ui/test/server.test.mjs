@@ -959,6 +959,60 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("stores tool configs encrypted via the settings API", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const name = `smoke_tool_${Date.now()}`;
+    try {
+      const created = await json("/api/settings/tools", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name,
+          kind: "http",
+          description: "Smoke search",
+          url: "https://search.example.com/query",
+          inputSchema: { type: "object", properties: { query: { type: "string" } } },
+          config: { headers: { Authorization: "Bearer {{credentials.apiKey}}" } },
+          credentials: { apiKey: "sk-tool-cigar-7777" },
+        }),
+      });
+      expect(created.response.status).toBe(201);
+      const id = created.body.tool.id;
+      expect(created.body.tool.maskedCredentials.apiKey).toBe("••••7777");
+      expect(created.body.tool.credentialNames).toEqual(["apiKey"]);
+      expect(JSON.stringify(created.body)).not.toContain("sk-tool-cigar-7777");
+
+      const listed = await json("/api/settings/tools");
+      expect(listed.body.secretsConfigured).toBe(true);
+      expect(listed.body.tools.some((t) => t.id === id)).toBe(true);
+
+      const updated = await json(`/api/settings/tools/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ description: "Smoke search v2", credentials: { apiKey: "" } }),
+      });
+      expect(updated.body.tool.description).toBe("Smoke search v2");
+      expect(updated.body.tool.maskedCredentials.apiKey).toBe("••••7777");
+
+      const rotated = await json(`/api/settings/tools/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ credentials: { apiKey: "sk-tool-new-8888" } }),
+      });
+      expect(rotated.body.tool.maskedCredentials.apiKey).toBe("••••8888");
+      expect(JSON.stringify(rotated.body)).not.toContain("sk-tool-new-8888");
+
+      const deleted = await json(`/api/settings/tools/${id}`, { method: "DELETE" });
+      expect(deleted.body.deleted).toBe(true);
+      const relisted = await json("/api/settings/tools");
+      expect(relisted.body.tools.some((t) => t.id === id)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
   it("runs from a standalone data directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-ui-data-"));
     await mkdir(join(dir, "suites"), { recursive: true });

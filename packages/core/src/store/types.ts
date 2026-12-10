@@ -77,6 +77,7 @@ export interface SaveAnnotationInput {
 }
 
 import type { StoredProviderConfig } from "../secrets.js";
+import type { StoredToolConfig } from "../tool-configs.js";
 
 export interface EvalStore {
   init(): Promise<void>;
@@ -109,6 +110,10 @@ export interface EvalStore {
   getProviderConfig(id: string): Promise<StoredProviderConfig | undefined>;
   listProviderConfigs(): Promise<StoredProviderConfig[]>;
   deleteProviderConfig(id: string): Promise<boolean>;
+  saveToolConfig(record: StoredToolConfig): Promise<void>;
+  getToolConfig(id: string): Promise<StoredToolConfig | undefined>;
+  listToolConfigs(): Promise<StoredToolConfig[]>;
+  deleteToolConfig(id: string): Promise<boolean>;
   close(): void | Promise<void>;
 }
 

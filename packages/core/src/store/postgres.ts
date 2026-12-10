@@ -24,10 +24,12 @@ import type {
   SaveAnnotationInput,
   SetBaselineInput,
 } from "./types.js";
+
 import type { StoredProviderConfig } from "../secrets.js";
+import type { StoredToolConfig } from "../tool-configs.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
   create table if not exists schema_migrations (
@@ -178,6 +180,21 @@ const SCHEMA = `
     base_url text not null,
     model text not null,
     encrypted_key text not null,
+    created_at text not null,
+    updated_at text not null
+  );
+  create table if not exists eval_tool_configs (
+    id text primary key,
+    name text not null,
+    kind text not null,
+    description text not null,
+    url text not null,
+    input_schema_json jsonb not null,
+    config_json jsonb not null,
+    required_grants_json jsonb not null,
+    requires_approval boolean not null,
+    timeout_ms integer,
+    encrypted_credentials_json jsonb not null,
     created_at text not null,
     updated_at text not null
   );
@@ -766,6 +783,72 @@ export class PostgresEvalStore implements EvalStore {
       baseUrl: String(value.base_url),
       model: String(value.model),
       encryptedKey: String(value.encrypted_key),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveToolConfig(record: StoredToolConfig): Promise<void> {
+    await this.query(`
+      insert into eval_tool_configs(id, name, kind, description, url, input_schema_json, config_json, required_grants_json, requires_approval, timeout_ms, encrypted_credentials_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        kind = excluded.kind,
+        description = excluded.description,
+        url = excluded.url,
+        input_schema_json = excluded.input_schema_json,
+        config_json = excluded.config_json,
+        required_grants_json = excluded.required_grants_json,
+        requires_approval = excluded.requires_approval,
+        timeout_ms = excluded.timeout_ms,
+        encrypted_credentials_json = excluded.encrypted_credentials_json,
+        updated_at = excluded.updated_at
+    `, [
+      record.id,
+      record.name,
+      record.kind,
+      record.description,
+      record.url,
+      JSON.stringify(record.inputSchema),
+      JSON.stringify(record.config),
+      JSON.stringify(record.requiredGrants),
+      record.requiresApproval,
+      record.timeoutMs ?? null,
+      JSON.stringify(record.encryptedCredentials),
+      record.createdAt,
+      record.updatedAt,
+    ]);
+  }
+
+  async getToolConfig(id: string): Promise<StoredToolConfig | undefined> {
+    const rows = await this.query("select * from eval_tool_configs where id = ?", [id]);
+    return rows[0] ? this.toolConfigFromRow(rows[0]) : undefined;
+  }
+
+  async listToolConfigs(): Promise<StoredToolConfig[]> {
+    const rows = await this.query("select * from eval_tool_configs order by name");
+    return rows.map((value) => this.toolConfigFromRow(value));
+  }
+
+  async deleteToolConfig(id: string): Promise<boolean> {
+    const rows = await this.query("delete from eval_tool_configs where id = ? returning id", [id]);
+    return rows.length > 0;
+  }
+
+  private toolConfigFromRow(value: Record<string, unknown>): StoredToolConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      kind: String(value.kind) as StoredToolConfig["kind"],
+      description: String(value.description ?? ""),
+      url: String(value.url ?? ""),
+      inputSchema: jsonValue(value.input_schema_json, {}),
+      config: jsonValue(value.config_json, {}),
+      requiredGrants: jsonValue<string[]>(value.required_grants_json, []),
+      requiresApproval: value.requires_approval === true,
+      ...(value.timeout_ms !== null && value.timeout_ms !== undefined ? { timeoutMs: Number(value.timeout_ms) } : {}),
+      encryptedCredentials: jsonValue<Record<string, string>>(value.encrypted_credentials_json, {}),
       createdAt: String(value.created_at),
       updatedAt: String(value.updated_at),
     };

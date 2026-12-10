@@ -9,6 +9,7 @@ import { getConnection, type AgentConnection } from "./connections.js";
 import type { RuntimeStartProgress } from "./managed-runtime.js";
 import { deployAgentProfile, uploadKnowledgeDocuments, type AgentProfile, type ProfileApplicationResult } from "./profiles.js";
 import { resolveProviderCredentials } from "./secrets.js";
+import { materializeToolForServer, resolveToolConfigCredentials } from "./tool-configs.js";
 import type { EvalStore } from "./store/types.js";
 
 export interface ProfileDeployCheck {
@@ -187,6 +188,23 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     push("provider", false, errorMessage(error));
   }
 
+  const catalogToolNames = new Set<string>();
+  for (const toolConfigId of stored.agent.toolConfigIds ?? []) {
+    if (!options.store) {
+      push(`toolConfig:${toolConfigId}`, false, `tool config ${toolConfigId} needs the vault store to verify — create it in Settings`);
+      continue;
+    }
+    const tool = await options.store.getToolConfig(toolConfigId).catch(() => undefined);
+    if (tool) catalogToolNames.add(tool.name);
+    push(
+      `toolConfig:${tool?.name ?? toolConfigId}`,
+      Boolean(tool),
+      tool
+        ? `tool ${tool.name} (${tool.kind}) in vault — will be created on this server at deploy`
+        : `tool config ${toolConfigId} not found in vault — create it in Settings`,
+    );
+  }
+
   for (const feature of stored.requires?.features ?? []) {
     try {
       if (feature === "knowledge_bases") {
@@ -206,7 +224,7 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     }
   }
 
-  const toolRefs = stored.requires?.toolRefs ?? [];
+  const toolRefs = (stored.requires?.toolRefs ?? []).filter((ref) => !catalogToolNames.has(ref));
   if (toolRefs.length > 0) {
     try {
       const tools = await client.tools();
@@ -323,6 +341,28 @@ export async function deployStoredProfile(
       const pushed = await ensureProviderOnServer(client, vault, stored.agent.model.model);
       emit("Configuring provider", 24, pushed ? `Configured ${vault.preset} on server` : `Provider ${vault.preset} already configured on server`);
     }
+    const serverToolIds: string[] = [];
+    const toolConfigIds = stored.agent.toolConfigIds ?? [];
+    if (toolConfigIds.length > 0) {
+      emit("Configuring tools", 26, `Creating ${toolConfigIds.length} tool(s) on server`);
+      for (const toolConfigId of toolConfigIds) {
+        const resolved = await resolveToolConfigCredentials(store, toolConfigId);
+        if (!resolved) throw new Error(`tool config not found in vault: ${toolConfigId}`);
+        const existing = (await client.tools()).find((item) => textValue(item.name) === resolved.name);
+        let toolId = existing ? textValue(existing.id) : "";
+        if (!toolId) {
+          const created = await client.createTool(materializeToolForServer(resolved));
+          toolId = textValue(created.id);
+          if (!toolId) {
+            const found = (await client.tools()).find((item) => textValue(item.name) === resolved.name);
+            toolId = found ? textValue(found.id) : "";
+          }
+        }
+        if (!toolId) throw new Error(`agent server did not return a tool id for ${resolved.name}`);
+        serverToolIds.push(toolId);
+      }
+      emit("Configuring tools", 29, `Created ${serverToolIds.length} tool(s) on server`);
+    }
     emit("Knowledge bases", 30);
     const knowledgeBaseIds: string[] = [];
     for (const kb of stored.agent.knowledgeBases ?? []) {
@@ -343,6 +383,11 @@ export async function deployStoredProfile(
     emit("Deploying agent", 75);
     const agentClone = JSON.parse(JSON.stringify(stored.agent)) as Record<string, unknown>;
     applyCredentialSlots(agentClone, stored.credentials, options.credentials);
+    delete agentClone.toolConfigIds;
+    if (serverToolIds.length > 0) {
+      const existingToolIds = Array.isArray(agentClone.toolIds) ? agentClone.toolIds.map(String).filter(Boolean) : [];
+      agentClone.toolIds = [...existingToolIds, ...serverToolIds];
+    }
     const profileForDeploy = {
       schemaVersion: "1.0",
       id: stored.id,

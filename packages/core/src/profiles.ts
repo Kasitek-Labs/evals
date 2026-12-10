@@ -22,6 +22,8 @@ export interface AgentProfile {
     model: { model: string; provider?: string };
     builtinTools?: string[];
     tools?: Record<string, unknown>[];
+    toolIds?: string[];
+    toolConfigIds?: string[];
     knowledgeBases?: AgentProfileKnowledge[];
     citationMode?: "none" | "document" | "link" | "detailed";
     sessionPolicy?: Record<string, unknown>;
@@ -89,6 +91,8 @@ export function validateAgentProfile(raw: unknown): AgentProfile {
       model: { ...model, model: modelName },
       ...(Array.isArray(agent.builtinTools) ? { builtinTools: agent.builtinTools.map(String) } : {}),
       ...(Array.isArray(agent.tools) ? { tools: agent.tools.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object") } : {}),
+      ...(Array.isArray(agent.toolIds) ? { toolIds: agent.toolIds.map(String).filter(Boolean) } : {}),
+      ...(Array.isArray(agent.toolConfigIds) ? { toolConfigIds: agent.toolConfigIds.map(String).filter(Boolean) } : {}),
       ...(knowledgeBases ? { knowledgeBases } : {}),
       ...(agent.citationMode ? { citationMode: agent.citationMode as AgentProfile["agent"]["citationMode"] } : {}),
       ...(agent.sessionPolicy && typeof agent.sessionPolicy === "object" ? { sessionPolicy: agent.sessionPolicy as Record<string, unknown> } : {}),
@@ -222,6 +226,7 @@ export async function deployAgentProfile(options: {
     model: profile.agent.model,
     ...(profile.agent.builtinTools ? { builtinTools: profile.agent.builtinTools } : {}),
     ...(profile.agent.tools ? { tools: profile.agent.tools } : {}),
+    ...(profile.agent.toolIds?.length ? { toolIds: profile.agent.toolIds } : {}),
     ...(knowledgeBaseIds.length ? { knowledgeBaseIds } : {}),
     ...(profile.agent.citationMode ? { citationMode: profile.agent.citationMode } : {}),
     ...(profile.agent.sessionPolicy ? { sessionPolicy: profile.agent.sessionPolicy } : {}),

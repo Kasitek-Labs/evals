@@ -9,6 +9,7 @@ import type { AgentServerClient } from "../src/agent-server.js";
 import { deployStoredProfile, preflightProfileDeploy } from "../src/profile-deploy.js";
 import { SqliteEvalStore } from "../src/store/sqlite.js";
 import { createProviderConfig } from "../src/secrets.js";
+import { createToolConfig } from "../src/tool-configs.js";
 
 process.env.EVALS_SECRETS_KEY ??= "test-vault-key";
 
@@ -21,6 +22,13 @@ class FakeClient {
   configs: Array<Record<string, unknown>> = [];
   uploads: Array<{ kbId: string; filename: string; text: string }> = [];
   savedProviderConfigs: Array<Record<string, unknown>> = [];
+  createdTools: Array<Record<string, unknown>> = [];
+  async createTool(input: Record<string, unknown>) {
+    this.createdTools.push(input);
+    const row = { id: `server-tool-${this.createdTools.length}`, name: String(input.name) };
+    this.toolRows.push(row);
+    return row;
+  }
   async saveProviderConfig(input: Record<string, unknown>) {
     this.savedProviderConfigs.push(input);
     this.providerConfigResult = {
@@ -372,6 +380,123 @@ describe("stored profile deploy", () => {
       expect(fake.savedProviderConfigs[0]?.provider).toBe("openrouter");
       expect(fake.savedProviderConfigs[0]?.apiKey).toBe("vault-key-9999");
       expect(JSON.stringify(await store.listProviderConfigs())).not.toContain("vault-key-9999");
+    } finally {
+      store.close();
+    }
+  });
+  it("preflight verifies catalog tools in the vault and defers server toolRefs to deploy", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: ["web_search_api"] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const tool = await createToolConfig(store, {
+        name: "web_search_api",
+        kind: "http",
+        url: "https://search.example.com/query",
+        inputSchema: { type: "object", properties: { query: { type: "string" } } },
+        config: { headers: { Authorization: "Bearer {{credentials.apiKey}}" } },
+        credentials: { apiKey: "tool-secret-5555" },
+      });
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      await store.saveAgentProfile({
+        ...stored,
+        agent: { ...stored.agent, toolConfigIds: [tool.id] },
+      });
+      const current = (await store.getAgentProfile("faq-agent"))!;
+
+      const fake = new FakeClient();
+      fake.toolRows = [];
+      const ok = await preflightProfileDeploy({
+        stored: current,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+        store,
+      });
+      expect(ok.ok).toBe(true);
+      const check = ok.checks.find((c) => c.name === "toolConfig:web_search_api");
+      expect(check?.ok).toBe(true);
+      expect(check?.detail).toContain("will be created on this server at deploy");
+      // The catalog-owned ref is not required to already exist on the server.
+      expect(ok.checks.find((c) => c.name === "toolRefs")).toBeUndefined();
+
+      await store.saveAgentProfile({
+        ...current,
+        agent: { ...current.agent, toolConfigIds: ["missing-tool-id"] },
+      });
+      const missing = await preflightProfileDeploy({
+        stored: (await store.getAgentProfile("faq-agent"))!,
+        connection,
+        artifacts,
+        client: new FakeClient() as unknown as AgentServerClient,
+        store,
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.checks.find((c) => c.name === "toolConfig:missing-tool-id")?.detail).toContain("not found in vault");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("pushes catalog tools to the server at deploy with substituted credentials", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const tool = await createToolConfig(store, {
+        name: "web_search_api",
+        kind: "http",
+        url: "https://search.example.com/query",
+        inputSchema: { type: "object", properties: { query: { type: "string" } } },
+        config: { headers: { Authorization: "Bearer {{credentials.apiKey}}" } },
+        credentials: { apiKey: "tool-secret-5555" },
+      });
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      await store.saveAgentProfile({
+        ...stored,
+        agent: { ...stored.agent, toolConfigIds: [tool.id] },
+      });
+
+      const fake = new FakeClient();
+      fake.toolRows = [];
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      const deployed = await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(deployed.deployment.status).toBe("deployed");
+      expect(fake.createdTools).toHaveLength(1);
+      const createdConfig = fake.createdTools[0]?.config as { headers: Record<string, string> };
+      expect(createdConfig.headers.Authorization).toBe("Bearer tool-secret-5555");
+      const sentConfig = fake.configs[0] as { toolIds?: string[]; tools?: unknown; toolConfigIds?: string[] };
+      expect(sentConfig.toolIds).toEqual(["server-tool-1"]);
+      expect(sentConfig.tools).toBeUndefined();
+      expect(sentConfig.toolConfigIds).toBeUndefined();
+      expect(JSON.stringify(await store.getAgentProfile("faq-agent"))).not.toContain("tool-secret-5555");
+      expect(JSON.stringify(await store.listProfileDeployments({ profileId: "faq-agent" }))).not.toContain("tool-secret-5555");
     } finally {
       store.close();
     }

@@ -27,9 +27,10 @@ import {
   type SaveAnnotationInput,
   type SetBaselineInput,
 } from "./types.js";
+import type { StoredToolConfig } from "../tool-configs.js";
 import type { StoredProviderConfig } from "../secrets.js";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string" || !value) return fallback;
@@ -225,6 +226,21 @@ export class SqliteEvalStore implements EvalStore {
         base_url text not null,
         model text not null,
         encrypted_key text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_tool_configs (
+        id text primary key,
+        name text not null,
+        kind text not null,
+        description text not null,
+        url text not null,
+        input_schema_json text not null,
+        config_json text not null,
+        required_grants_json text not null,
+        requires_approval integer not null,
+        timeout_ms integer,
+        encrypted_credentials_json text not null,
         created_at text not null,
         updated_at text not null
       );
@@ -746,6 +762,72 @@ export class SqliteEvalStore implements EvalStore {
       baseUrl: String(value.base_url),
       model: String(value.model),
       encryptedKey: String(value.encrypted_key),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveToolConfig(record: StoredToolConfig): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_tool_configs(id, name, kind, description, url, input_schema_json, config_json, required_grants_json, requires_approval, timeout_ms, encrypted_credentials_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        kind = excluded.kind,
+        description = excluded.description,
+        url = excluded.url,
+        input_schema_json = excluded.input_schema_json,
+        config_json = excluded.config_json,
+        required_grants_json = excluded.required_grants_json,
+        requires_approval = excluded.requires_approval,
+        timeout_ms = excluded.timeout_ms,
+        encrypted_credentials_json = excluded.encrypted_credentials_json,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.name,
+      record.kind,
+      record.description,
+      record.url,
+      JSON.stringify(record.inputSchema),
+      JSON.stringify(record.config),
+      JSON.stringify(record.requiredGrants),
+      record.requiresApproval ? 1 : 0,
+      record.timeoutMs ?? null,
+      JSON.stringify(record.encryptedCredentials),
+      record.createdAt,
+      record.updatedAt,
+    );
+  }
+
+  async getToolConfig(id: string): Promise<StoredToolConfig | undefined> {
+    const value = this.requireDb().prepare("select * from eval_tool_configs where id = ?").get(id);
+    return value ? this.toolConfigFromRow(row(value)) : undefined;
+  }
+
+  async listToolConfigs(): Promise<StoredToolConfig[]> {
+    const values = this.requireDb().prepare("select * from eval_tool_configs order by name").all();
+    return values.map((value) => this.toolConfigFromRow(row(value)));
+  }
+
+  async deleteToolConfig(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_tool_configs where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private toolConfigFromRow(value: Record<string, unknown>): StoredToolConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      kind: String(value.kind) as StoredToolConfig["kind"],
+      description: String(value.description ?? ""),
+      url: String(value.url ?? ""),
+      inputSchema: parseJson(value.input_schema_json, {}),
+      config: parseJson(value.config_json, {}),
+      requiredGrants: parseJson<string[]>(value.required_grants_json, []),
+      requiresApproval: Number(value.requires_approval ?? 0) !== 0,
+      ...(value.timeout_ms !== null && value.timeout_ms !== undefined ? { timeoutMs: Number(value.timeout_ms) } : {}),
+      encryptedCredentials: parseJson<Record<string, string>>(value.encrypted_credentials_json, {}),
       createdAt: String(value.created_at),
       updatedAt: String(value.updated_at),
     };

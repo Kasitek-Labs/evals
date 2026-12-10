@@ -521,6 +521,9 @@ td.bad { color: var(--bad); }
 #view-settings { padding: 24px; max-width: 1100px; margin: 0 auto; }
 .settings-provider-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-top: 9px; }
 .settings-provider-row .row-sub { display: block; margin-top: 2px; }
+.tool-cred-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.tool-cred-row input { flex: 1 1 160px; }
+.builder-tool-config-row { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; }
 .builder-checks { display: flex; gap: 16px; flex-wrap: wrap; text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--ink); }
 .builder-kb { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
 .builder-doc-row, .builder-slot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
