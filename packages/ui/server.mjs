@@ -569,7 +569,6 @@ export function createUiServer(options = {}) {
         };
         RUNTIME_START_JOBS.set(job.id, job);
         core.startManagedRuntime({
-          profile: input.profile === "full" ? "full" : "lite",
           keepVolumes: input.keep === true,
           connectionsPath: connectionsPath(root),
           runtimesPath: runtimesPathFor(root),

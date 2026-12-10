@@ -6,14 +6,11 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { connectAgentServer, type AgentConnection } from "./connections.js";
 
-export type RuntimeProfile = "lite" | "full";
-
 export interface ManagedRuntimeRecord {
   id: string;
   projectName: string;
   composeFile: string;
   overrideFile: string;
-  profile: RuntimeProfile;
   hostPort: number;
   baseUrl: string;
   connectionId?: string;
@@ -174,10 +171,10 @@ async function forceRemoveProject(
   }
 }
 
-async function writeOverride(file: string, port: number, profile: RuntimeProfile): Promise<void> {
+async function writeOverride(file: string, port: number): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const executionMode = profile === "full" ? "engine" : "inline";
-  const workerInline = profile === "full" ? "true" : "false";
+  const executionMode = "inline";
+  const workerInline = "false";
   const environment = `environment:
       SERVER_API_KEY: \${EVALS_RUNTIME_API_KEY}
       SERVER_TENANT_ID: \${EVALS_RUNTIME_TENANT_ID}
@@ -188,18 +185,13 @@ async function writeOverride(file: string, port: number, profile: RuntimeProfile
       EXECUTION_MODE: ${executionMode}
       WORKER_INLINE: "${workerInline}"
       KNOWLEDGE_WORKER_INLINE: "false"`;
-  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n  engine:\n    ports: !override []\n`;
+  const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${environment.replace(/\n/g, "\n    ")}\n`;
   await writeFile(file, content, "utf8");
 }
 
-function profileServices(profile: RuntimeProfile): string[] {
-  return profile === "full"
-    ? ["postgres", "api", "worker", "knowledge-worker", "engine"]
-    : ["postgres", "api", "worker", "knowledge-worker"];
-}
+const LOCAL_SERVER_SERVICES = ["postgres", "api", "worker", "knowledge-worker"];
 
 export async function startManagedRuntime(options: {
-  profile?: RuntimeProfile;
   agentServerDir?: string;
   label?: string;
   keepVolumes?: boolean;
@@ -211,7 +203,6 @@ export async function startManagedRuntime(options: {
   onProgress?: (event: RuntimeStartProgress) => void;
 } = {}): Promise<{ runtime: ManagedRuntimeRecord; connection: AgentConnection; agents: Awaited<ReturnType<typeof connectAgentServer>>["agents"] }> {
   const runner = options.runner ?? defaultRunner;
-  const profile = options.profile ?? "lite";
   const progressStartedAt = Date.now();
   let percent = 0;
   let phase = "Preparing";
@@ -263,7 +254,7 @@ export async function startManagedRuntime(options: {
   const projectName = `evals-${randomUUID().slice(0, 8)}`;
   const overrideFile = join(process.cwd(), ".runtime", "compose", `${projectName}.yaml`);
   const apiKey = `sk_eval_bootstrap_${randomUUID().replace(/-/g, "")}`;
-  await writeOverride(overrideFile, port, profile);
+  await writeOverride(overrideFile, port);
   const tenantId = `eval-${projectName}`;
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -271,7 +262,7 @@ export async function startManagedRuntime(options: {
     AGENT_API_PORT: String(port),
     EVALS_RUNTIME_API_KEY: apiKey,
     EVALS_RUNTIME_TENANT_ID: tenantId,
-    WORKER_INLINE: profile === "full" ? "true" : "false",
+    WORKER_INLINE: "false",
     KNOWLEDGE_WORKER_INLINE: "false",
     UI_SESSION_SECRET: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
     SECRETS_KEY: randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, ""),
@@ -281,7 +272,6 @@ export async function startManagedRuntime(options: {
     projectName,
     composeFile,
     overrideFile,
-    profile,
     hostPort: port,
     baseUrl: `http://127.0.0.1:${port}`,
     status: "starting",
@@ -298,7 +288,7 @@ export async function startManagedRuntime(options: {
     "-f", overrideFile,
     "-p", projectName,
     "up", "-d", "--build",
-    ...profileServices(profile),
+    ...LOCAL_SERVER_SERVICES,
   ], { env, cwd: agentServerDir, onLine: handleComposeLine });
   if (up.code !== 0) {
     record.status = "failed";

@@ -32,7 +32,6 @@ describe("managed agent-server runtime", () => {
     await expect(startManagedRuntime({
       agentServerDir: agentDir,
       runtimesPath,
-      profile: "lite",
       runner: fakeRunner(calls, 1),
     })).rejects.toThrow(/compose failed/);
     const records = await listManagedRuntimes(runtimesPath);
@@ -71,7 +70,6 @@ describe("managed agent-server runtime", () => {
     await expect(startManagedRuntime({
       agentServerDir: agentDir,
       runtimesPath,
-      profile: "lite",
       runner,
       onProgress: (event) => events.push(event),
     })).rejects.toThrow(/boom/);
@@ -93,7 +91,6 @@ describe("managed agent-server runtime", () => {
         projectName: "run-2",
         composeFile: join(dir, "docker-compose.yml"),
         overrideFile: join(dir, "override.yaml"),
-        profile: "full",
         hostPort: 4200,
         baseUrl: "http://127.0.0.1:4200",
         status: "ready",
@@ -126,8 +123,7 @@ describe("managed agent-server runtime", () => {
         projectName: "run-1",
         composeFile: join(dir, "docker-compose.yml"),
         overrideFile: join(dir, "override.yaml"),
-        profile: "lite",
-        hostPort: 4100,
+          hostPort: 4100,
         baseUrl: "http://127.0.0.1:4100",
         status: "ready",
         keepVolumes: false,

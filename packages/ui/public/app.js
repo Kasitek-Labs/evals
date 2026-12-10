@@ -128,7 +128,7 @@ function displayServerLabel(connection) {
   if (connection?.id && (state.runtimes || []).some((runtime) => runtime.connectionId === connection.id)) {
     return "Local Docker server";
   }
-  if (/^managed (lite|full) runtime$/i.test(String(connection?.label || "").trim())) {
+  if (/^managed .* runtime$/i.test(String(connection?.label || "").trim())) {
     return "Local Docker server";
   }
   const label = String(connection?.label || connection?.baseUrl || "Server")
