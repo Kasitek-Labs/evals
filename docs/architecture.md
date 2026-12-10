@@ -39,6 +39,8 @@ environments  targets
 
 `evals db import [resultsDir]` indexes existing v0.1.0 and v0.2.0 bundles idempotently, so old evidence directories become queryable without being rewritten. `evals baseline set <runIdOrBundle>` promotes a run to the active baseline for its `profile:<id>::suite:<id>` or `target:<id>::suite:<id>` scope; `evals baseline show` and `evals baseline history` inspect the active baseline and prior promotions.
 
+Agent profiles are stored the same way: canonical specs (with revision + content hash) live in `eval_agent_profiles`, deployment history in `eval_agent_profile_deployments`, and knowledge-base documents in the artifact store by content hash. Workspace `profiles/*.json` files migrate into the store idempotently on UI startup and on `evals profile list`; `evals profile import/export/show` move portable bundles (folder or zip: `manifest.json` + `documents/` + `checksums.sha256`) in and out. Credential slots in a profile are declarations only — values are supplied at deploy time and never stored or exported.
+
 ## Regression analysis
 
 `analyzeRegression(baseline, candidate)` joins trials by task and produces a `RegressionReport`. Infra-error trials are excluded from pass rates so provider outages never count as agent regressions. Each task transition includes baseline and candidate rates, a percentage-point delta, a Wilson interval, and a two-sided Fisher exact p-value.
