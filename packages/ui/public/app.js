@@ -28,6 +28,28 @@ const state = {
   builder: null,
   builderSavedId: "",
   builderDirty: false,
+  builderChoice: "",
+  builderStep: "basics",
+  providerPresets: [],
+  serverProvider: null,
+  vaultProviders: [],
+  secretsConfigured: false,
+  vaultModels: [],
+  vaultModelsProviderConfigId: null,
+  providerEditingId: "",
+  vaultTools: [],
+  toolEditingId: "",
+  toolFormCredentials: [],
+  toolFormRemoved: [],
+  vaultWebSearch: [],
+  vaultMcpConnections: [],
+  serverMcpCatalogue: [],
+  serverMcpConnections: [],
+  webProviderEditing: "tavily",
+  mcpEditingId: "",
+  mcpSetupEntry: null,
+  serverModels: [],
+  serverModelsProvider: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -298,13 +320,17 @@ function renderConnectStatus() {
 
 async function loadBase(options = {}) {
   const healthPath = options.freshHealth ? "/api/connections/health?fresh=1" : "/api/connections/health";
-  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles] = await Promise.all([
+  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles, vaultPayload, vaultToolsPayload, vaultWebPayload, vaultMcpPayload] = await Promise.all([
     optionalApi("/api/profiles", { profiles: [] }),
     optionalApi("/api/suites", { suites: [] }),
     optionalApi(healthPath, null),
     optionalApi("/api/runtimes", { runtimes: [] }),
     optionalApi("/api/results", { results: [] }),
     optionalApi("/api/agent-profiles", { profiles: [] }),
+    optionalApi("/api/settings/providers", { providers: [], secretsConfigured: false }),
+    optionalApi("/api/settings/tools", { tools: [] }),
+    optionalApi("/api/settings/web-search", { providers: [] }),
+    optionalApi("/api/settings/mcp-connections", { connections: [] }),
   ]);
   const fallbackConnections = connectionPayload?.connections ? null : await optionalApi("/api/connections", { connections: [] });
   state.profiles = profiles.profiles || [];
@@ -312,6 +338,11 @@ async function loadBase(options = {}) {
   state.connections = connectionPayload?.connections || fallbackConnections?.connections || [];
   state.runtimes = runtimes.runtimes || [];
   state.agentProfiles = storedProfiles?.profiles || [];
+  state.vaultProviders = vaultPayload?.providers || [];
+  state.vaultTools = vaultToolsPayload?.tools || [];
+  state.vaultWebSearch = vaultWebPayload?.providers || [];
+  state.vaultMcpConnections = vaultMcpPayload?.connections || [];
+  state.secretsConfigured = vaultPayload?.secretsConfigured === true;
   state.results = results.results || [];
   renderConnectStatus();
 }
@@ -1905,8 +1936,42 @@ function renderTraceDiff(payload, transition) {
   host.appendChild(changes);
 }
 
+function confirmAction({ title = "Are you sure?", message = "", confirmLabel = "OK", cancelLabel = "Cancel", kicker = "Confirm" } = {}) {
+  return new Promise((resolve) => {
+    const dialog = $("confirm-dialog");
+    $("confirm-kicker").textContent = kicker;
+    $("confirm-title").textContent = title;
+    $("confirm-message").textContent = message;
+    const cancel = $("confirm-cancel");
+    const ok = $("confirm-ok");
+    cancel.textContent = cancelLabel;
+    ok.textContent = confirmLabel;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dialog.oncancel = null;
+      closeDialog("confirm-dialog");
+      resolve(value);
+    };
+    cancel.onclick = () => finish(false);
+    $("confirm-x").onclick = () => finish(false);
+    ok.onclick = () => finish(true);
+    dialog.oncancel = (event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    openDialog("confirm-dialog");
+  });
+}
+
 async function deleteBundle(bundle, profileId) {
-  if (!window.confirm(`Delete run bundle ${bundle}?`)) return;
+  const confirmed = await confirmAction({
+    title: "Delete release?",
+    message: `Delete run bundle ${bundle}? This cannot be undone.`,
+    confirmLabel: "Delete",
+  });
+  if (!confirmed) return;
   try {
     await api(`/api/results/${encodeURIComponent(bundle)}`, { method: "DELETE" });
     state.selectedReleases.delete(bundle);
@@ -2754,6 +2819,7 @@ function emptyBuilderDraft() {
       model: { model: "" },
       builtinTools: [],
       tools: [],
+      toolConfigIds: [],
       knowledgeBases: [],
       metadata: {},
     },
@@ -2767,6 +2833,9 @@ function builderFromStored(profile) {
   draft.agent = draft.agent || {};
   draft.agent.knowledgeBases = draft.agent.knowledgeBases || [];
   draft.agent.model = draft.agent.model || { model: "" };
+  draft.agent.toolConfigIds = draft.agent.toolConfigIds || [];
+  draft.agent.mcpConnectionConfigIds = draft.agent.mcpConnectionConfigIds || [];
+  draft.agent.mcpCatalogueIds = draft.agent.mcpCatalogueIds || [];
   draft.credentials = draft.credentials || [];
   draft.requires = draft.requires || { features: [], toolRefs: [] };
   return draft;
@@ -2792,6 +2861,203 @@ async function uploadBuilderDocument(blob, filename) {
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   state.builderDirty = true;
   return payload.document;
+}
+
+function updateWebHint() {
+  const hint = $("builder-web-hint");
+  if (!hint) return;
+  const on = $("builder-web-access")?.checked === true;
+  const provider = $("builder-web-provider")?.value || "";
+  if (!on) {
+    hint.textContent = "Off.";
+    return;
+  }
+  if (!provider) {
+    hint.textContent = "Server default.";
+    return;
+  }
+  const record = (state.vaultWebSearch || []).find((item) => item.provider === provider);
+  hint.textContent = record?.hasApiKey
+    ? "Key saved — pushed at deploy."
+    : "No key saved in Settings.";
+}
+
+function renderBuilderWebAccess() {
+  const draft = state.builder;
+  if (!draft) return;
+  const builtins = draft.agent?.builtinTools || [];
+  const on = Boolean(draft.agent?.webSearchProvider) || builtins.includes("web_search") || builtins.includes("web_fetch");
+  const toggle = $("builder-web-access");
+  if (toggle) toggle.checked = on;
+  const select = $("builder-web-provider");
+  if (select) select.value = draft.agent?.webSearchProvider || "";
+  updateWebHint();
+}
+
+function renderBuilderMcpConnections() {
+  const host = $("builder-mcp-connections");
+  if (!host) return;
+  host.replaceChildren();
+  const draft = state.builder;
+  if (!draft) return;
+  draft.agent.mcpConnectionConfigIds = draft.agent.mcpConnectionConfigIds || [];
+  const connections = state.vaultMcpConnections || [];
+  if (connections.length === 0) {
+    host.appendChild(el("p", "field-hint", "None yet — add in Settings."));
+  }
+  for (const conn of connections) {
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = draft.agent.mcpConnectionConfigIds.includes(conn.id);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!draft.agent.mcpConnectionConfigIds.includes(conn.id)) draft.agent.mcpConnectionConfigIds.push(conn.id);
+      } else {
+        draft.agent.mcpConnectionConfigIds = draft.agent.mcpConnectionConfigIds.filter((id) => id !== conn.id);
+      }
+      state.builderDirty = true;
+      renderBuilderPreview();
+    });
+    label.append(box, el("span", "", `${conn.name} — ${conn.serverUrl}${conn.hasToken ? " · token saved" : ""}`));
+    host.appendChild(label);
+  }
+  for (const id of draft.agent.mcpConnectionConfigIds) {
+    if (connections.some((conn) => conn.id === id)) continue;
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    box.disabled = true;
+    label.append(box, el("span", "", `${id} (missing in vault — recreate it in Settings)`));
+    host.appendChild(label);
+  }
+}
+
+function renderBuilderMcpCatalogue() {
+  const host = $("builder-mcp-catalogue");
+  if (!host) return;
+  host.replaceChildren();
+  const draft = state.builder;
+  if (!draft) return;
+  draft.agent.mcpCatalogueIds = draft.agent.mcpCatalogueIds || [];
+  const entries = state.serverMcpCatalogue || [];
+  if (entries.length === 0) {
+    host.appendChild(el("p", "field-hint", "Connect a server to see entries."));
+  }
+  const statusByCatalogue = new Map((state.serverMcpConnections || []).map((conn) => [conn.catalogue_id || conn.catalogueId, conn.status]));
+  for (const entry of entries) {
+    const id = String(entry.id || "");
+    if (!id) continue;
+    const status = statusByCatalogue.get(id);
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = draft.agent.mcpCatalogueIds.includes(id);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!draft.agent.mcpCatalogueIds.includes(id)) draft.agent.mcpCatalogueIds.push(id);
+      } else {
+        draft.agent.mcpCatalogueIds = draft.agent.mcpCatalogueIds.filter((item) => item !== id);
+      }
+      state.builderDirty = true;
+      renderBuilderPreview();
+    });
+    const statusText = status ? ` · current server: ${status}` : " · not connected on current server";
+    label.append(box, el("span", "", `${entry.name || id} (${entry.auth || "oauth"})${statusText}`));
+    host.appendChild(label);
+  }
+  for (const id of draft.agent.mcpCatalogueIds) {
+    if (entries.some((entry) => String(entry.id || "") === id)) continue;
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    box.disabled = true;
+    label.append(box, el("span", "", `${id} (not in current server catalogue)`));
+    host.appendChild(label);
+  }
+}
+
+async function refreshVaultWebSearch() {
+  try {
+    const payload = await api("/api/settings/web-search");
+    state.vaultWebSearch = payload.providers || [];
+    if (payload.secretsConfigured === true) state.secretsConfigured = true;
+  } catch {
+    state.vaultWebSearch = [];
+  }
+}
+
+async function refreshVaultMcpConnections() {
+  try {
+    const payload = await api("/api/settings/mcp-connections");
+    state.vaultMcpConnections = payload.connections || [];
+  } catch {
+    state.vaultMcpConnections = [];
+  }
+}
+
+async function refreshServerMcp() {
+  const current = currentConnection();
+  if (!current) {
+    state.serverMcpCatalogue = [];
+    state.serverMcpConnections = [];
+    return;
+  }
+  try {
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/mcp`);
+    state.serverMcpCatalogue = payload.catalogue || [];
+    state.serverMcpConnections = payload.connections || [];
+  } catch {
+    state.serverMcpCatalogue = [];
+    state.serverMcpConnections = [];
+  }
+}
+
+function renderBuilderToolConfigs() {
+  const host = $("builder-tool-configs");
+  if (!host) return;
+  host.replaceChildren();
+  const draft = state.builder;
+  if (!draft) return;
+  draft.agent.toolConfigIds = draft.agent.toolConfigIds || [];
+  draft.agent.mcpConnectionConfigIds = draft.agent.mcpConnectionConfigIds || [];
+  draft.agent.mcpCatalogueIds = draft.agent.mcpCatalogueIds || [];
+  const tools = state.vaultTools || [];
+  if (tools.length === 0) {
+    host.appendChild(el("p", "field-hint", "None yet — add in Settings."));
+  }
+  for (const tool of tools) {
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = draft.agent.toolConfigIds.includes(tool.id);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!draft.agent.toolConfigIds.includes(tool.id)) draft.agent.toolConfigIds.push(tool.id);
+      } else {
+        draft.agent.toolConfigIds = draft.agent.toolConfigIds.filter((id) => id !== tool.id);
+      }
+      state.builderDirty = true;
+      renderBuilderPreview();
+    });
+    const credText = tool.hasCredentials ? ` \u00b7 credentials: ${tool.credentialNames.join(", ")}` : "";
+    label.append(box, el("span", "", `${tool.name} (${tool.kind})${tool.description ? ` \u2014 ${tool.description}` : ""}${credText}`));
+    host.appendChild(label);
+  }
+  for (const id of draft.agent.toolConfigIds) {
+    if (tools.some((tool) => tool.id === id)) continue;
+    const label = el("label", "builder-tool-config-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    box.disabled = true;
+    label.append(box, el("span", "", `${id} (missing in vault \u2014 recreate it in Settings)`));
+    host.appendChild(label);
+  }
+  const legacy = $("builder-legacy-tools");
+  if (legacy) legacy.hidden = !((draft.agent.tools || []).length || (draft.credentials || []).length);
 }
 
 function renderBuilderSlots() {
@@ -2831,8 +3097,9 @@ function renderBuilderSlots() {
     host.appendChild(row);
   });
   if (draft.credentials.length === 0) {
-    host.appendChild(el("p", "field-hint", "No credential slots declared. Tools that need secrets declare a slot here; values are only asked for at deploy time."));
+    host.appendChild(el("p", "field-hint", "No slots declared."));
   }
+  renderBuilderPreview();
 }
 
 function renderBuilderKnowledge() {
@@ -2933,7 +3200,269 @@ function renderBuilderKnowledge() {
     host.appendChild(block);
   });
   if (draft.agent.knowledgeBases.length === 0) {
-    host.appendChild(el("p", "field-hint", "No knowledge bases yet. Add one to attach documents the agent can ground answers in."));
+    host.appendChild(el("p", "field-hint", "None yet."));
+  }
+  renderBuilderPreview();
+}
+
+function slugifyProfileId(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+
+function setBuilderStep(step, focus = true) {
+  state.builderStep = step;
+  for (const section of document.querySelectorAll(".builder-step")) {
+    section.hidden = section.dataset.step !== step;
+  }
+  for (const button of document.querySelectorAll("[data-builder-step]")) {
+    const active = button.dataset.builderStep === step;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  }
+  if (focus) {
+    const section = document.querySelector(`.builder-step[data-step="${step}"]`);
+    section?.querySelector("input, textarea, select")?.focus();
+  }
+}
+
+function previewSection(title, step) {
+  const section = el("div", "builder-preview-section");
+  const head = el("div", "builder-preview-head");
+  head.appendChild(el("strong", "", title));
+  const edit = el("button", "button secondary builder-preview-edit", "Edit");
+  edit.type = "button";
+  edit.addEventListener("click", () => {
+    setBuilderStep(step);
+    closeDialog("builder-preview-dialog");
+  });
+  head.appendChild(edit);
+  section.appendChild(head);
+  return section;
+}
+
+function previewRow(section, label, value) {
+  const row = el("div", "builder-preview-row");
+  row.appendChild(el("span", "builder-preview-label", label));
+  row.appendChild(el("span", "builder-preview-value", value || "—"));
+  section.appendChild(row);
+  return row;
+}
+
+function previewField(section, label, input) {
+  const row = el("div", "builder-preview-row");
+  row.appendChild(el("span", "builder-preview-label", label));
+  row.appendChild(input);
+  section.appendChild(row);
+  return row;
+}
+
+function renderBuilderPreview() {
+  const host = $("builder-preview-body");
+  const draft = state.builder;
+  if (!host || !draft) return;
+  host.replaceChildren();
+  $("builder-preview-revision").textContent = state.builderSavedId ? `revision ${draft.revision ?? "—"}` : "unsaved";
+
+  // Identity — Agent/Model/Instructions are editable right in the preview.
+  const identity = previewSection("Identity", "basics");
+  const derivedId = () => state.builderSavedId || slugifyProfileId($("builder-agent-name")?.value || "") || draft.id || "—";
+  const agentInput = document.createElement("input");
+  agentInput.value = $("builder-agent-name")?.value || "";
+  agentInput.placeholder = "Agent name";
+  agentInput.addEventListener("input", () => {
+    $("builder-agent-name").value = agentInput.value;
+    state.builderDirty = true;
+    idValue.textContent = derivedId();
+  });
+  const modelInput = document.createElement("select");
+  fillModelSelect(modelInput, currentBuilderModelId());
+  modelInput.addEventListener("change", () => {
+    setBuilderModelValue(modelInput.value);
+    state.builderDirty = true;
+  });
+  const instructionsInput = document.createElement("textarea");
+  instructionsInput.rows = 4;
+  instructionsInput.value = $("builder-instructions")?.value || "";
+  instructionsInput.addEventListener("input", () => {
+    $("builder-instructions").value = instructionsInput.value;
+    state.builderDirty = true;
+  });
+  const idRow = previewRow(identity, "Profile ID", derivedId());
+  const idValue = idRow.querySelector(".builder-preview-value");
+  previewField(identity, "Agent name", agentInput);
+  previewRow(identity, "Provider", $("builder-provider")?.selectedOptions?.[0]?.textContent || "—");
+  previewField(identity, "Model", modelInput);
+  previewField(identity, "Instructions", instructionsInput);
+  previewRow(identity, "Description", $("builder-description")?.value || "—");
+  host.appendChild(identity);
+
+  const tools = previewSection("Tools & credentials", "tools");
+  previewRow(tools, "Built-in tools", $("builder-builtins")?.value || "—");
+  const catalogIds = draft.agent?.toolConfigIds || [];
+  const catalogNames = catalogIds.map((id) => (state.vaultTools || []).find((tool) => tool.id === id)?.name || id);
+  previewRow(tools, "Catalog tools", catalogNames.length ? catalogNames.join(", ") : "None selected");
+  const webOn = $("builder-web-access")?.checked === true;
+  const webProviderLabel = $("builder-web-provider")?.selectedOptions?.[0]?.textContent || "Server default";
+  previewRow(tools, "Web access", webOn ? `On (${webProviderLabel})` : "Off");
+  const mcpNames = (draft.agent?.mcpConnectionConfigIds || []).map((id) => (state.vaultMcpConnections || []).find((conn) => conn.id === id)?.name || id);
+  previewRow(tools, "MCP servers", mcpNames.length ? mcpNames.join(", ") : "None");
+  previewRow(tools, "MCP catalogue", (draft.agent?.mcpCatalogueIds || []).join(", ") || "None");
+  if ((draft.agent?.tools || []).length) {
+    let customCount = "—";
+    try {
+      const parsedTools = JSON.parse($("builder-tools-json")?.value || "[]");
+      customCount = Array.isArray(parsedTools) ? `${parsedTools.length} custom tool(s)` : "Not an array";
+    } catch {
+      customCount = "Invalid JSON";
+    }
+    previewRow(tools, "Custom tools (legacy inline)", customCount);
+  }
+  const slots = draft.credentials || [];
+  previewRow(tools, "Credential slots", slots.length ? slots.map((slot) => `${slot.label || slot.name}${slot.required ? " (required)" : ""}`).join(", ") : "None declared");
+  host.appendChild(tools);
+
+  const knowledge = previewSection("Knowledge", "knowledge");
+  const bases = draft.agent?.knowledgeBases || [];
+  if (bases.length === 0) previewRow(knowledge, "Knowledge bases", "None yet");
+  for (const kb of bases) {
+    previewRow(knowledge, kb.name || "Unnamed knowledge base", (kb.documents || []).map((doc) => doc.name).join(", ") || "No documents");
+  }
+  host.appendChild(knowledge);
+
+  const options = previewSection("Options", "options");
+  previewRow(options, "Eval suite", $("builder-eval-suite")?.value || "—");
+  const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
+  previewRow(options, "Required features", features.join(", ") || "None");
+  previewRow(options, "Tool refs", $("builder-toolrefs")?.value || "—");
+  previewRow(options, "Limits", $("builder-limits")?.value.trim() ? "Set" : "Not set");
+  previewRow(options, "Session policy", $("builder-session")?.value.trim() ? "Set" : "Not set");
+  host.appendChild(options);
+}
+
+async function refreshBuilderProviders() {
+  const fallback = [
+    { id: "openrouter", name: "OpenRouter" },
+    { id: "openai", name: "OpenAI" },
+    { id: "anthropic", name: "Anthropic" },
+    { id: "custom", name: "Custom OpenAI-compatible" },
+  ];
+  const current = currentConnection();
+  if (!current) {
+    state.providerPresets = fallback;
+    state.serverProvider = null;
+    state.serverModels = [];
+    state.serverModelsProvider = null;
+    return;
+  }
+  try {
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/provider`);
+    state.providerPresets = Array.isArray(payload.presets) && payload.presets.length > 0 ? payload.presets : fallback;
+    state.serverProvider = payload.provider || null;
+  } catch {
+    state.providerPresets = fallback;
+    state.serverProvider = null;
+    state.serverModels = [];
+    state.serverModelsProvider = null;
+  }
+}
+
+async function refreshVaultProviders() {
+  try {
+    const payload = await api("/api/settings/providers");
+    state.vaultProviders = payload.providers || [];
+    state.secretsConfigured = payload.secretsConfigured === true;
+  } catch {
+    state.vaultProviders = [];
+  }
+}
+
+function populateBuilderProviders() {
+  const select = $("builder-provider");
+  if (!select) return;
+  const wanted = state.builder?.agent?.model?.providerConfigId
+    || (state.vaultProviders || []).find((item) => item.preset === state.builder?.agent?.model?.provider)?.id
+    || (state.vaultProviders || []).find((item) => item.preset === state.serverProvider?.provider)?.id
+    || "";
+  select.replaceChildren(option(select, "", "Choose a provider"));
+  if ((state.vaultProviders || []).length === 0) option(select, "", "No providers configured — add one in Settings");
+  for (const config of state.vaultProviders || []) {
+    option(select, config.id, `${config.name} (${config.preset})`);
+  }
+  select.value = wanted && [...select.options].some((item) => item.value === wanted) ? wanted : "";
+  void populateBuilderModels();
+}
+
+function builderModelOptions() {
+  const providerConfigId = $("builder-provider")?.value || "";
+  if (!providerConfigId || state.vaultModelsProviderConfigId !== providerConfigId) return [];
+  return (state.vaultModels || []).map((model) => ({
+    value: model.id,
+    label: model.name && model.name !== model.id ? `${model.name} (${model.id})${model.free ? " · free" : ""}` : `${model.id}${model.free ? " · free" : ""}`,
+  }));
+}
+
+function fillModelSelect(select, currentId) {
+  const provider = $("builder-provider")?.value || "";
+  const options = builderModelOptions();
+  select.replaceChildren();
+  if (options.length === 0) {
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = provider ? `No models loaded for ${provider}` : "Select a provider first";
+    select.appendChild(placeholder);
+    select.value = "";
+    return;
+  }
+  for (const model of options) option(select, model.value, model.label);
+  select.value = options.some((model) => model.value === currentId) ? currentId : "";
+}
+
+function currentBuilderModelId() {
+  return $("builder-model")?.value || "";
+}
+
+function setBuilderModelValue(modelId) {
+  const select = $("builder-model");
+  if (!select) return;
+  select.value = [...select.options].some((item) => item.value === modelId) ? modelId : "";
+}
+
+function updateModelHint() {
+  const hint = $("builder-model-hint");
+  if (!hint) return;
+  const provider = $("builder-provider")?.value || "";
+  const vault = (state.vaultProviders || []).find((item) => item.id === provider);
+  hint.textContent = builderModelOptions().length > 0
+    ? "Live models."
+    : provider
+      ? "No models — check the key in Settings."
+      : "Pick a provider first.";
+}
+
+async function populateBuilderModels() {
+  const select = $("builder-model");
+  if (!select) return;
+  const provider = $("builder-provider")?.value || "";
+  fillModelSelect(select, state.builder?.agent?.model?.model || "");
+  updateModelHint();
+  if (!provider || state.vaultModelsProviderConfigId === provider) return;
+  try {
+    const payload = await api(`/api/settings/providers/${encodeURIComponent(provider)}/models`);
+    state.vaultModels = payload.models || [];
+    state.vaultModelsProviderConfigId = provider;
+  } catch {
+    state.vaultModels = [];
+    state.vaultModelsProviderConfigId = provider;
+  }
+  if ($("builder-provider")?.value === provider) {
+    fillModelSelect(select, state.builder?.agent?.model?.model || "");
+    updateModelHint();
+    renderBuilderPreview();
   }
 }
 
@@ -2945,12 +3474,9 @@ function renderBuilder() {
   $("builder-breadcrumb").textContent = savedId ? (draft.title || savedId) : "New profile";
   $("builder-sub").textContent = savedId
     ? `Revision ${draft.revision ?? "—"} · ${String(draft.contentHash || "").slice(0, 12)} · stored in evals`
-    : "Create a stored agent profile, then deploy it to a server when ready.";
-  $("builder-id").value = draft.id || "";
-  $("builder-id").disabled = Boolean(savedId);
-  $("builder-title-input").value = draft.title || "";
+    : "New profile.";
   $("builder-agent-name").value = draft.agent?.name || "";
-  $("builder-model").value = draft.agent?.model?.model || "";
+  populateBuilderProviders();
   $("builder-instructions").value = draft.agent?.instructions || "";
   $("builder-description").value = draft.description || "";
   $("builder-builtins").value = (draft.agent?.builtinTools || []).join(", ");
@@ -2962,10 +3488,27 @@ function renderBuilder() {
     box.checked = (draft.requires?.features || []).includes(box.value);
   }
   $("builder-toolrefs").value = (draft.requires?.toolRefs || []).join(", ");
+  const choosing = !savedId && state.builderChoice !== "manual";
+  $("builder-chooser").hidden = !choosing;
+  $("builder-preview-btn").hidden = choosing;
+  $("builder-form").hidden = choosing;
+  $("builder-import-label").hidden = choosing;
+  $("builder-validate").hidden = choosing;
+  $("builder-save").hidden = choosing;
+  $("builder-export").hidden = !savedId;
   $("builder-export").disabled = !savedId;
+  $("builder-deploy").hidden = !savedId;
   $("builder-deploy").disabled = !savedId;
+  renderBuilderWebAccess();
+  renderBuilderToolConfigs();
+  renderBuilderMcpConnections();
+  renderBuilderMcpCatalogue();
   renderBuilderSlots();
   renderBuilderKnowledge();
+  $("builder-layout").hidden = choosing;
+  $("builder-steps").hidden = choosing;
+  setBuilderStep(state.builderStep || "basics", false);
+  renderBuilderPreview();
 }
 
 function collectBuilderDraft() {
@@ -2989,17 +3532,35 @@ function collectBuilderDraft() {
   if (evalSuite) metadata.evalSuite = evalSuite;
   else delete metadata.evalSuite;
   const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
+  const toolConfigIds = [...(draft.agent?.toolConfigIds || [])];
+  const mcpConnectionConfigIds = [...(draft.agent?.mcpConnectionConfigIds || [])];
+  const mcpCatalogueIds = [...(draft.agent?.mcpCatalogueIds || [])];
+  if ((toolConfigIds.length > 0 || mcpConnectionConfigIds.length > 0 || mcpCatalogueIds.length > 0) && !features.includes("tools")) features.push("tools");
+  const webOn = $("builder-web-access")?.checked === true;
+  const webSearchProvider = webOn ? ($("builder-web-provider")?.value || undefined) : undefined;
+  const builtinTools = $("builder-builtins").value.split(",").map((value) => value.trim()).filter((value) => value && value !== "web_search" && value !== "web_fetch");
+  if (webOn) builtinTools.push("web_search", "web_fetch");
   const toolRefs = $("builder-toolrefs").value.split(",").map((value) => value.trim()).filter(Boolean);
   return {
-    id: $("builder-id").value.trim(),
-    title: $("builder-title-input").value.trim(),
+    id: state.builderSavedId || slugifyProfileId($("builder-agent-name").value),
+    title: draft.title?.trim() ? draft.title.trim() : $("builder-agent-name").value.trim(),
     description: $("builder-description").value.trim() || undefined,
     agent: {
       name: $("builder-agent-name").value.trim(),
       instructions: $("builder-instructions").value,
-      model: { model: $("builder-model").value.trim() },
-      builtinTools: $("builder-builtins").value.split(",").map((value) => value.trim()).filter(Boolean),
+      model: {
+        model: currentBuilderModelId(),
+        ...($("builder-provider")?.value ? {
+          provider: (state.vaultProviders || []).find((item) => item.id === $("builder-provider").value)?.preset,
+          providerConfigId: $("builder-provider").value,
+        } : {}),
+      },
+      builtinTools,
       ...(tools !== undefined ? { tools } : {}),
+      ...(toolConfigIds.length ? { toolConfigIds } : {}),
+      ...(webSearchProvider ? { webSearchProvider } : {}),
+      ...(mcpConnectionConfigIds.length ? { mcpConnectionConfigIds } : {}),
+      ...(mcpCatalogueIds.length ? { mcpCatalogueIds } : {}),
       knowledgeBases: draft.agent.knowledgeBases || [],
       ...(limits !== undefined ? { limits } : {}),
       ...(sessionPolicy !== undefined ? { sessionPolicy } : {}),
@@ -3012,6 +3573,9 @@ function collectBuilderDraft() {
 
 async function openProfileBuilder(id) {
   state.builderDirty = false;
+  state.builderChoice = "";
+  state.builderStep = "basics";
+  state.builderIdTouched = false;
   if (id) {
     try {
       const payload = await api(`/api/agent-profiles/${encodeURIComponent(id)}`);
@@ -3026,6 +3590,11 @@ async function openProfileBuilder(id) {
     state.builder = emptyBuilderDraft();
     state.builderSavedId = "";
   }
+  await refreshBuilderProviders().catch(() => undefined);
+  await refreshVaultTools().catch(() => undefined);
+  await refreshVaultWebSearch().catch(() => undefined);
+  await refreshVaultMcpConnections().catch(() => undefined);
+  await refreshServerMcp().catch(() => undefined);
   renderBuilder();
   void refreshDeployStateLine();
 }
@@ -3238,11 +3807,637 @@ async function startDeployFromDialog() {
   }
 }
 
+function providerStatus(message, warn = false) {
+  const element = $("settings-provider-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+function populateSettingsPresets() {
+  const select = $("settings-prov-preset");
+  if (!select) return;
+  const current = select.value;
+  select.replaceChildren(option(select, "", "Choose a preset"));
+  for (const preset of state.providerPresets || []) {
+    option(select, String(preset.id), String(preset.name || preset.id));
+  }
+  if (current) select.value = current;
+}
+
+function renderSettingsProviders() {
+  const host = $("settings-providers");
+  if (!host) return;
+  host.replaceChildren();
+  const warning = $("settings-secrets-warning");
+  if (warning) warning.hidden = state.secretsConfigured;
+  const list = state.vaultProviders || [];
+  if (list.length === 0) {
+    host.appendChild(el("p", "empty", "No providers configured yet. Add one to use its models in profiles."));
+    return;
+  }
+  for (const provider of list) {
+    const row = el("div", "settings-provider-row");
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", provider.name));
+    main.appendChild(el("span", "row-sub", `${provider.preset} · ${provider.baseUrl || "—"} · ${provider.model || "no default model"} · ${provider.maskedKey || (provider.hasApiKey ? "key saved" : "no key")}`));
+    row.appendChild(main);
+    const actions = el("div", "row-actions");
+    const test = el("button", "button secondary", "Test");
+    test.type = "button";
+    test.addEventListener("click", async () => {
+      try {
+        const result = await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/test`, { method: "POST", body: {} });
+        providerStatus(result.ok ? `${provider.name}: connection OK — ${result.models} model(s) available.` : `${provider.name}: test failed.`, !result.ok);
+      } catch (error) {
+        providerStatus(error.message, true);
+      }
+    });
+    const edit = el("button", "button secondary", "Edit");
+    edit.type = "button";
+    edit.addEventListener("click", () => openProviderForm(provider));
+    const remove = el("button", "button secondary", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const confirmed = await confirmAction({
+        title: "Delete provider?",
+        message: `Delete provider config ${provider.name}? Profiles referencing it will fail preflight until updated.`,
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/settings/providers/${encodeURIComponent(provider.id)}`, { method: "DELETE" });
+        await refreshVaultProviders();
+        renderSettingsProviders();
+        populateBuilderProviders();
+        toast("Provider deleted.");
+      } catch (error) {
+        providerStatus(error.message, true);
+      }
+    });
+    actions.append(test, edit, remove);
+    row.appendChild(actions);
+    host.appendChild(row);
+  }
+}
+
+function openProviderForm(record) {
+  state.providerEditingId = record?.id || "";
+  populateSettingsPresets();
+  $("settings-prov-name").value = record?.name || "";
+  $("settings-prov-preset").value = record?.preset || "";
+  $("settings-prov-baseurl").value = record?.baseUrl || "";
+  $("settings-prov-model").value = record?.model || "";
+  const keyInput = $("settings-prov-key");
+  keyInput.value = "";
+  keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
+  $("vault-provider-form").hidden = false;
+  providerStatus(record ? "Blank key = keep saved key." : "");
+  $("settings-prov-name").focus();
+}
+
+async function saveProviderForm() {
+  const body = {
+    name: $("settings-prov-name").value.trim(),
+    preset: $("settings-prov-preset").value,
+    baseUrl: $("settings-prov-baseurl").value.trim(),
+    model: $("settings-prov-model").value.trim(),
+  };
+  const apiKey = $("settings-prov-key").value;
+  if (apiKey) body.apiKey = apiKey;
+  try {
+    const path = state.providerEditingId
+      ? `/api/settings/providers/${encodeURIComponent(state.providerEditingId)}`
+      : "/api/settings/providers";
+    const result = await api(path, { method: state.providerEditingId ? "PUT" : "POST", body });
+    $("vault-provider-form").hidden = true;
+    state.providerEditingId = "";
+    providerStatus(`Saved provider ${result.provider.name}.`);
+    toast(`Saved provider ${result.provider.name}.`);
+    await refreshVaultProviders();
+    renderSettingsProviders();
+    populateBuilderProviders();
+  } catch (error) {
+    providerStatus(error.message, true);
+  }
+}
+
+async function testProviderForm() {
+  try {
+    let result;
+    if (state.providerEditingId && !$("settings-prov-key").value) {
+      result = await api(`/api/settings/providers/${encodeURIComponent(state.providerEditingId)}/test`, { method: "POST", body: {} });
+    } else {
+      result = await api("/api/settings/providers/test", {
+        method: "POST",
+        body: {
+          preset: $("settings-prov-preset").value,
+          baseUrl: $("settings-prov-baseurl").value.trim(),
+          apiKey: $("settings-prov-key").value,
+        },
+      });
+    }
+    providerStatus(result.ok ? `Connection OK — ${result.models} model(s) available.` : "Provider test failed — check the details and try again.", !result.ok);
+  } catch (error) {
+    providerStatus(error.message, true);
+  }
+}
+
+async function refreshVaultTools() {
+  try {
+    const payload = await api("/api/settings/tools");
+    state.vaultTools = payload.tools || [];
+    if (payload.secretsConfigured === true) state.secretsConfigured = true;
+  } catch {
+    state.vaultTools = [];
+  }
+}
+
+function toolStatus(message, warn = false) {
+  const element = $("settings-tool-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+function renderSettingsTools() {
+  const host = $("settings-tools");
+  if (!host) return;
+  host.replaceChildren();
+  const list = state.vaultTools || [];
+  if (list.length === 0) {
+    host.appendChild(el("p", "empty", "No tools configured yet. Add one to pick it in profiles."));
+    return;
+  }
+  for (const tool of list) {
+    const row = el("div", "settings-provider-row");
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", tool.name));
+    const credText = tool.hasCredentials
+      ? tool.credentialNames.map((name) => `${name}=${tool.maskedCredentials?.[name] || "saved"}`).join(", ")
+      : "no credentials";
+    main.appendChild(el("span", "row-sub", `${tool.kind} · ${tool.url || "no URL"} · ${credText}`));
+    row.appendChild(main);
+    const actions = el("div", "row-actions");
+    const edit = el("button", "button secondary", "Edit");
+    edit.type = "button";
+    edit.addEventListener("click", () => openToolForm(tool));
+    const remove = el("button", "button secondary", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const confirmed = await confirmAction({
+        title: "Delete tool?",
+        message: `Delete tool config ${tool.name}? Profiles referencing it will fail preflight until updated.`,
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/settings/tools/${encodeURIComponent(tool.id)}`, { method: "DELETE" });
+        await refreshVaultTools();
+        renderSettingsTools();
+        renderBuilderToolConfigs();
+        toast("Tool deleted.");
+      } catch (error) {
+        toolStatus(error.message, true);
+      }
+    });
+    actions.append(edit, remove);
+    row.appendChild(actions);
+    host.appendChild(row);
+  }
+}
+
+function renderToolCredentialRows() {
+  const host = $("settings-tool-credentials");
+  if (!host) return;
+  host.replaceChildren();
+  state.toolFormCredentials.forEach((cred, index) => {
+    const row = el("div", "tool-cred-row");
+    const nameInput = document.createElement("input");
+    nameInput.placeholder = "Credential name (e.g. apiKey)";
+    nameInput.value = cred.name || "";
+    nameInput.disabled = cred.existing === true;
+    nameInput.addEventListener("input", () => { cred.name = nameInput.value; });
+    const valueInput = document.createElement("input");
+    valueInput.type = "password";
+    valueInput.value = cred.value || "";
+    valueInput.placeholder = cred.existing ? "Leave blank to keep the saved value" : "Value";
+    valueInput.setAttribute("autocomplete", "off");
+    valueInput.addEventListener("input", () => { cred.value = valueInput.value; });
+    const remove = el("button", "button secondary builder-remove", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      if (cred.existing && cred.name) state.toolFormRemoved.push(cred.name);
+      state.toolFormCredentials.splice(index, 1);
+      renderToolCredentialRows();
+    });
+    row.append(nameInput, valueInput, remove);
+    host.appendChild(row);
+  });
+  if (state.toolFormCredentials.length === 0) {
+    host.appendChild(el("p", "field-hint", "None."));
+  }
+}
+
+function openToolForm(record) {
+  state.toolEditingId = record?.id || "";
+  state.toolFormRemoved = [];
+  state.toolFormCredentials = (record?.credentialNames || []).map((name) => ({
+    name,
+    value: "",
+    existing: true,
+  }));
+  $("settings-tool-name").value = record?.name || "";
+  $("settings-tool-kind").value = ["http", "custom"].includes(record?.kind) ? record.kind : "http";
+  $("settings-tool-description").value = record?.description || "";
+  $("settings-tool-url").value = record?.url || "";
+  $("settings-tool-grants").value = (record?.requiredGrants || []).join(", ");
+  $("settings-tool-timeout").value = record?.timeoutMs ?? "";
+  $("settings-tool-approval").checked = record?.requiresApproval === true;
+  $("settings-tool-schema").value = JSON.stringify(record?.inputSchema || { type: "object", properties: {} }, null, 2);
+  $("settings-tool-config").value = JSON.stringify(record?.config || {}, null, 2);
+  $("vault-tool-form").hidden = false;
+  renderToolCredentialRows();
+  toolStatus(record ? "Blank = keep saved." : "");
+  $("settings-tool-name").focus();
+}
+
+async function saveToolForm() {
+  let inputSchema;
+  let config;
+  try {
+    const schemaText = $("settings-tool-schema").value.trim();
+    inputSchema = schemaText ? JSON.parse(schemaText) : { type: "object", properties: {} };
+    if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema)) throw new Error("Input schema must be a JSON object.");
+    const configText = $("settings-tool-config").value.trim();
+    config = configText ? JSON.parse(configText) : {};
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Config template must be a JSON object.");
+  } catch (error) {
+    toolStatus(error.message, true);
+    return;
+  }
+  const credentials = {};
+  const seen = new Set();
+  for (const cred of state.toolFormCredentials) {
+    const name = (cred.name || "").trim();
+    if (!name) {
+      if (cred.value) { toolStatus("Every credential needs a name.", true); return; }
+      continue;
+    }
+    if (seen.has(name)) { toolStatus(`Duplicate credential name: ${name}`, true); return; }
+    seen.add(name);
+    if (cred.value) credentials[name] = cred.value;
+  }
+  const timeoutText = $("settings-tool-timeout").value.trim();
+  const body = {
+    name: $("settings-tool-name").value.trim(),
+    kind: $("settings-tool-kind").value,
+    description: $("settings-tool-description").value.trim(),
+    url: $("settings-tool-url").value.trim(),
+    requiredGrants: $("settings-tool-grants").value.split(",").map((value) => value.trim()).filter(Boolean),
+    requiresApproval: $("settings-tool-approval").checked,
+    ...(timeoutText ? { timeoutMs: Number(timeoutText) } : {}),
+    inputSchema,
+    config,
+    credentials,
+    removedCredentials: state.toolFormRemoved,
+  };
+  try {
+    const path = state.toolEditingId
+      ? `/api/settings/tools/${encodeURIComponent(state.toolEditingId)}`
+      : "/api/settings/tools";
+    const result = await api(path, { method: state.toolEditingId ? "PUT" : "POST", body });
+    $("vault-tool-form").hidden = true;
+    state.toolEditingId = "";
+    toolStatus(`Saved tool ${result.tool.name}.`);
+    toast(`Saved tool ${result.tool.name}.`);
+    await refreshVaultTools();
+    renderSettingsTools();
+    renderBuilderToolConfigs();
+  } catch (error) {
+    toolStatus(error.message, true);
+  }
+}
+
+function webSearchStatus(message, warn = false) {
+  const element = $("settings-websearch-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+const WEB_SEARCH_FALLBACK = [
+  { provider: "tavily", name: "Tavily", defaultBaseUrl: "https://api.tavily.com" },
+  { provider: "brave", name: "Brave Search", defaultBaseUrl: "https://api.search.brave.com" },
+  { provider: "exa", name: "Exa", defaultBaseUrl: "https://api.exa.ai" },
+];
+
+function renderSettingsWebSearch() {
+  const host = $("settings-websearch");
+  if (!host) return;
+  host.replaceChildren();
+  const list = (state.vaultWebSearch || []).length ? state.vaultWebSearch : WEB_SEARCH_FALLBACK;
+  for (const provider of list) {
+    const row = el("div", "settings-provider-row");
+    const main = el("div", "server-main");
+    main.appendChild(el("div", "row-title", provider.name || provider.provider));
+    main.appendChild(el("span", "row-sub", `${provider.baseUrl || provider.defaultBaseUrl || ""} · ${provider.maskedKey || (provider.hasApiKey ? "key saved" : "no key")}`));
+    row.appendChild(main);
+    const actions = el("div", "row-actions");
+    const edit = el("button", "button secondary", provider.hasApiKey ? "Manage key" : "Connect");
+    edit.type = "button";
+    edit.addEventListener("click", () => openWebSearchForm(provider));
+    actions.appendChild(edit);
+    if (provider.hasApiKey) {
+      const remove = el("button", "button secondary", "Disconnect");
+      remove.type = "button";
+      remove.addEventListener("click", async () => {
+        const confirmed = await confirmAction({
+          title: "Disconnect web search?",
+          message: `Remove the saved ${provider.name || provider.provider} API key from the evals vault? Deployed servers keep their own copy.`,
+          confirmLabel: "Disconnect",
+        });
+        if (!confirmed) return;
+        try {
+          await api(`/api/settings/web-search/${encodeURIComponent(provider.provider)}`, { method: "DELETE" });
+          await refreshVaultWebSearch();
+          renderSettingsWebSearch();
+          updateWebHint();
+          toast("Web search provider disconnected.");
+        } catch (error) {
+          webSearchStatus(error.message, true);
+        }
+      });
+      actions.appendChild(remove);
+    }
+    row.appendChild(actions);
+    host.appendChild(row);
+  }
+}
+
+function openWebSearchForm(record) {
+  state.webProviderEditing = record?.provider || "tavily";
+  $("settings-web-provider").value = state.webProviderEditing;
+  const keyInput = $("settings-web-key");
+  keyInput.value = "";
+  keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
+  $("settings-web-baseurl").value = record?.baseUrl || "";
+  $("vault-websearch-form").hidden = false;
+  webSearchStatus(record?.hasApiKey ? "Key saved — blank keeps it." : "");
+  keyInput.focus();
+}
+
+async function saveWebSearchForm() {
+  const provider = $("settings-web-provider").value;
+  const body = { baseUrl: $("settings-web-baseurl").value.trim() };
+  const apiKey = $("settings-web-key").value;
+  if (apiKey) body.apiKey = apiKey;
+  try {
+    await api(`/api/settings/web-search/${encodeURIComponent(provider)}`, { method: "PUT", body });
+    $("vault-websearch-form").hidden = true;
+    webSearchStatus(`Saved ${provider} web search provider.`);
+    toast("Web search provider saved.");
+    await refreshVaultWebSearch();
+    renderSettingsWebSearch();
+    updateWebHint();
+  } catch (error) {
+    webSearchStatus(error.message, true);
+  }
+}
+
+async function testWebSearchForm() {
+  const provider = $("settings-web-provider").value;
+  try {
+    const result = await api(`/api/settings/web-search/${encodeURIComponent(provider)}/test`, {
+      method: "POST",
+      body: { apiKey: $("settings-web-key").value, baseUrl: $("settings-web-baseurl").value.trim() },
+    });
+    webSearchStatus(result.ok === false ? `${provider} test failed.` : `Connection OK — ${result.resultCount ?? 0} result(s).`, result.ok === false);
+  } catch (error) {
+    webSearchStatus(error.message, true);
+  }
+}
+
+function mcpSettingsStatus(message, warn = false) {
+  const element = $("settings-mcp-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+function mcpIconNode(icon, fallbackText) {
+  const span = el("span", "mcp-card-icon", icon?.text || fallbackText || "?");
+  if (icon?.color) span.style.background = icon.color;
+  return span;
+}
+
+function renderSettingsMcp() {
+  const host = $("settings-mcp-grid");
+  if (!host) return;
+  host.replaceChildren();
+  const tile = el("button", "mcp-card mcp-card-custom");
+  tile.type = "button";
+  tile.append(
+    mcpIconNode(null, "+"),
+    el("span", "mcp-card-title", "Add custom"),
+    el("span", "mcp-card-desc", "URL + API key"),
+  );
+  tile.addEventListener("click", () => openMcpForm());
+  host.appendChild(tile);
+
+  const entries = state.serverMcpCatalogue || [];
+  if (entries.length === 0) {
+    host.appendChild(el("p", "field-hint", "Connect a server to see the catalogue."));
+  }
+  const statusByCatalogue = new Map((state.serverMcpConnections || []).map((conn) => [conn.catalogue_id || conn.catalogueId, conn.status]));
+  for (const entry of entries) {
+    const id = String(entry.id || "");
+    if (!id) continue;
+    const status = statusByCatalogue.get(id);
+    const card = el("div", "mcp-card");
+    const title = el("span", "mcp-card-title", entry.name || id);
+    if (entry.requiresSetup) title.append(el("span", "meta", " · Setup required"));
+    card.append(mcpIconNode(entry.icon, (entry.name || "?").slice(0, 1)), title);
+    if (entry.description) card.append(el("span", "mcp-card-desc", entry.description));
+    card.append(el("span", "mcp-card-url", entry.serverUrl || ""));
+    if (status === "connected") {
+      card.appendChild(el("span", "meta", "Connected"));
+    } else {
+      const connect = el("button", "button secondary", entry.requiresSetup ? "Set up" : "Connect");
+      connect.type = "button";
+      connect.addEventListener("click", () => {
+        if (entry.requiresSetup) openMcpSetupForm(entry);
+        else void connectMcpCatalogue(entry);
+      });
+      card.appendChild(connect);
+    }
+    host.appendChild(card);
+  }
+
+  for (const conn of state.vaultMcpConnections || []) {
+    const card = el("div", "mcp-card");
+    card.append(
+      mcpIconNode(null, (conn.name || "?").slice(0, 1)),
+      el("span", "mcp-card-title", conn.name),
+      el("span", "mcp-card-url", conn.serverUrl),
+      el("span", "mcp-card-desc", conn.hasToken ? (conn.maskedToken || "key saved") : "no key"),
+    );
+    const remove = el("button", "button secondary", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const confirmed = await confirmAction({
+        title: "Delete MCP server?",
+        message: `Delete ${conn.name}? Profiles using it will fail preflight.`,
+        confirmLabel: "Delete",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/settings/mcp-connections/${encodeURIComponent(conn.id)}`, { method: "DELETE" });
+        await refreshVaultMcpConnections();
+        renderSettingsMcp();
+        renderBuilderMcpConnections();
+        toast("MCP server deleted.");
+      } catch (error) {
+        mcpSettingsStatus(error.message, true);
+      }
+    });
+    card.appendChild(remove);
+    host.appendChild(card);
+  }
+}
+
+function renderSettingsMcpCatalogue() { renderSettingsMcp(); }
+
+async function connectMcpCatalogue(entry, credentials) {
+  const current = currentConnection();
+  if (!current) {
+    mcpSettingsStatus("No server connected — connect a server first.", true);
+    return;
+  }
+  try {
+    mcpSettingsStatus(`Connecting ${entry.name || entry.id}…`);
+    const result = await api(`/api/connections/${encodeURIComponent(current.id)}/mcp/catalogue/${encodeURIComponent(entry.id)}/connect`, {
+      method: "POST",
+      body: credentials || {},
+    });
+    if (result.status === "connected" || result.connection?.status === "connected") {
+      mcpSettingsStatus(`${entry.name || entry.id}: connected.`);
+      toast(`${entry.name || entry.id} connected.`);
+    } else if (result.authorizationUrl) {
+      window.open(result.authorizationUrl, "_blank", "noopener");
+      mcpSettingsStatus(`Waiting for authorization…`);
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await refreshServerMcp();
+        renderSettingsMcpCatalogue();
+        renderBuilderMcpCatalogue();
+        const conn = (state.serverMcpConnections || []).find((item) => (item.catalogue_id || item.catalogueId) === entry.id);
+        if (conn?.status === "connected") {
+          mcpSettingsStatus(`${entry.name || entry.id}: connected.`);
+          toast(`${entry.name || entry.id} connected.`);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    } else {
+      mcpSettingsStatus(`${entry.name || entry.id}: ${result.status || "started"}.`);
+    }
+    await refreshServerMcp();
+    renderSettingsMcpCatalogue();
+    renderBuilderMcpCatalogue();
+  } catch (error) {
+    mcpSettingsStatus(error.message, true);
+  }
+}
+
+function openMcpSetupForm(entry) {
+  state.mcpSetupEntry = entry;
+  $("settings-mcp-setup-title").textContent = entry.name || entry.id;
+  $("settings-mcp-client-id").value = "";
+  $("settings-mcp-client-secret").value = "";
+  $("vault-mcp-setup-form").hidden = false;
+  $("settings-mcp-client-id").focus();
+}
+
+function renderSettingsMcpConnections() { renderSettingsMcp(); }
+
+function deriveMcpName(serverUrl) {
+  try {
+    const hostname = new URL(serverUrl).hostname;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return `MCP ${hostname}`;
+    const parts = hostname.split(".").filter((part) => part && part !== "mcp");
+    const base = (parts[0] || "mcp").replace(/[^a-z0-9-]/gi, "-");
+    return base.charAt(0).toUpperCase() + base.slice(1);
+  } catch {
+    return "MCP server";
+  }
+}
+
+function openMcpForm() {
+  $("settings-mcp-url").value = "";
+  $("settings-mcp-token").value = "";
+  $("settings-mcp-risk").checked = false;
+  openDialog("mcp-custom-dialog");
+  setTimeout(() => $("settings-mcp-url").focus(), 0);
+}
+
+async function saveMcpForm() {
+  const serverUrl = $("settings-mcp-url").value.trim();
+  const token = $("settings-mcp-token").value;
+  const baseName = deriveMcpName(serverUrl);
+  try {
+    let saved = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const name = attempt === 0 ? baseName : `${baseName}-${attempt + 1}`;
+      try {
+        const result = await api("/api/settings/mcp-connections", {
+          method: "POST",
+          body: {
+            name,
+            serverUrl,
+            authType: token ? "bearer" : "none",
+            ...(token ? { token } : {}),
+          },
+        });
+        saved = result.connection;
+        break;
+      } catch (error) {
+        if (!/already exists/.test(error.message) || attempt === 4) throw error;
+      }
+    }
+    closeDialog("mcp-custom-dialog");
+    await refreshVaultMcpConnections();
+    renderSettingsMcpConnections();
+    renderBuilderMcpConnections();
+    try {
+      const tested = await api(`/api/settings/mcp-connections/${encodeURIComponent(saved.id)}/test`, { method: "POST", body: {} });
+      mcpSettingsStatus(`${saved.name}: connected — ${tested.toolCount ?? 0} tool(s).`);
+      toast(`${saved.name} connected.`);
+      await refreshServerMcp();
+      renderSettingsMcpCatalogue();
+      renderBuilderMcpCatalogue();
+    } catch (error) {
+      mcpSettingsStatus(`Saved ${saved.name}. ${error.message}`, true);
+    }
+  } catch (error) {
+    mcpSettingsStatus(error.message, true);
+  }
+}
+
 async function route() {
   const { segments, query } = parseRoute();
   const root = segments[0] || "agents";
   if (state.builderDirty && root !== "profiles") {
-    if (!window.confirm("Discard unsaved profile changes?")) {
+    const discard = await confirmAction({
+      title: "Discard changes?",
+      message: "You have unsaved profile changes. Discard them and leave this page?",
+      confirmLabel: "Discard",
+      kicker: "Unsaved changes",
+    });
+    if (!discard) {
       location.hash = state.builderSavedId
         ? `#/profiles/${encodeURIComponent(state.builderSavedId)}/edit`
         : "#/profiles/new";
@@ -3266,6 +4461,23 @@ async function route() {
     await loadBase();
     renderProfiles();
     showView("agents");
+    return;
+  }
+  if (root === "settings") {
+    await loadBase();
+    await refreshBuilderProviders().catch(() => undefined);
+    await refreshVaultProviders();
+    await refreshVaultTools();
+    await refreshVaultWebSearch();
+    await refreshVaultMcpConnections();
+    populateSettingsPresets();
+    renderSettingsProviders();
+    renderSettingsTools();
+    renderSettingsWebSearch();
+    await refreshServerMcp();
+    renderSettingsMcpConnections();
+    renderSettingsMcpCatalogue();
+    showView("settings");
     return;
   }
   if (root === "agents" && segments[1] && segments[2] === "runs" && segments[3]) {
@@ -3312,7 +4524,13 @@ function bind() {
       toast(translateServerError(error.message));
     }
   });
-  $("builder-form")?.addEventListener("input", () => { state.builderDirty = true; });
+  for (const button of document.querySelectorAll("[data-builder-step]")) {
+    button.addEventListener("click", () => setBuilderStep(button.dataset.builderStep));
+  }
+  $("builder-form")?.addEventListener("input", () => {
+    state.builderDirty = true;
+    renderBuilderPreview();
+  });
   $("builder-add-slot")?.addEventListener("click", () => {
     if (!state.builder) return;
     state.builder.credentials = state.builder.credentials || [];
@@ -3326,6 +4544,14 @@ function bind() {
     state.builder.agent.knowledgeBases.push({ name: "", documents: [] });
     state.builderDirty = true;
     renderBuilderKnowledge();
+  });
+  $("builder-choice-manual")?.addEventListener("click", () => {
+    state.builderChoice = "manual";
+    renderBuilder();
+  });
+  $("builder-choice-import")?.addEventListener("click", () => {
+    state.builderChoice = "import";
+    $("builder-import-file").click();
   });
   $("builder-deploy")?.addEventListener("click", () => void openDeployDialog(state.builderSavedId));
   $("deploy-server")?.addEventListener("change", () => {
@@ -3341,6 +4567,93 @@ function bind() {
     logs.hidden = !logs.hidden;
     toggle.setAttribute("aria-expanded", String(!logs.hidden));
     if (!logs.hidden) logs.scrollTop = logs.scrollHeight;
+  });
+  $("builder-preview-btn")?.addEventListener("click", () => {
+    renderBuilderPreview();
+    openDialog("builder-preview-dialog");
+  });
+  $("builder-provider")?.addEventListener("change", () => {
+    populateBuilderModels();
+    renderBuilderPreview();
+  });
+  $("builder-model")?.addEventListener("change", () => renderBuilderPreview());
+  $("builder-web-access")?.addEventListener("change", () => {
+    const draft = state.builder;
+    if (draft) {
+      draft.agent.builtinTools = (draft.agent.builtinTools || []).filter((tool) => tool !== "web_search" && tool !== "web_fetch");
+      if ($("builder-web-access").checked) draft.agent.builtinTools.push("web_search", "web_fetch");
+    }
+    state.builderDirty = true;
+    updateWebHint();
+    renderBuilderPreview();
+  });
+  $("builder-web-provider")?.addEventListener("change", () => {
+    if (state.builder) state.builder.agent.webSearchProvider = $("builder-web-provider").value || undefined;
+    state.builderDirty = true;
+    updateWebHint();
+    renderBuilderPreview();
+  });
+  $("provider-add")?.addEventListener("click", () => openProviderForm());
+  $("settings-prov-cancel")?.addEventListener("click", () => {
+    $("vault-provider-form").hidden = true;
+    state.providerEditingId = "";
+    providerStatus("");
+  });
+  $("settings-prov-preset")?.addEventListener("change", () => {
+    const preset = (state.providerPresets || []).find((item) => item.id === $("settings-prov-preset").value);
+    if (preset?.defaultBaseUrl) $("settings-prov-baseurl").value = preset.defaultBaseUrl;
+  });
+  $("settings-prov-test")?.addEventListener("click", () => void testProviderForm());
+  $("vault-provider-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveProviderForm();
+  });
+  $("tool-add")?.addEventListener("click", () => openToolForm());
+  $("settings-tool-cancel")?.addEventListener("click", () => {
+    $("vault-tool-form").hidden = true;
+    state.toolEditingId = "";
+    state.toolFormCredentials = [];
+    state.toolFormRemoved = [];
+    toolStatus("");
+  });
+  $("settings-tool-add-cred")?.addEventListener("click", () => {
+    state.toolFormCredentials.push({ name: "", value: "", existing: false });
+    renderToolCredentialRows();
+  });
+  $("vault-tool-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveToolForm();
+  });
+  $("settings-web-provider")?.addEventListener("change", () => {
+    const record = (state.vaultWebSearch || []).find((item) => item.provider === $("settings-web-provider").value);
+    openWebSearchForm(record || { provider: $("settings-web-provider").value });
+  });
+  $("settings-web-cancel")?.addEventListener("click", () => {
+    $("vault-websearch-form").hidden = true;
+    webSearchStatus("");
+  });
+  $("settings-web-test")?.addEventListener("click", () => void testWebSearchForm());
+  $("vault-websearch-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveWebSearchForm();
+  });
+  $("mcp-custom-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveMcpForm();
+  });
+  $("vault-mcp-setup-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const entry = state.mcpSetupEntry;
+    if (!entry) return;
+    $("vault-mcp-setup-form").hidden = true;
+    void connectMcpCatalogue(entry, {
+      clientId: $("settings-mcp-client-id").value.trim(),
+      clientSecret: $("settings-mcp-client-secret").value,
+    });
+  });
+  $("settings-mcp-setup-cancel")?.addEventListener("click", () => {
+    $("vault-mcp-setup-form").hidden = true;
+    state.mcpSetupEntry = null;
   });
   $("builder-validate")?.addEventListener("click", async () => {
     try {

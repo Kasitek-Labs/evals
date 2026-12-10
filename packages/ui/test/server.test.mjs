@@ -823,6 +823,8 @@ describe("Evals UI server", () => {
       if (url.pathname.includes("/upload-sessions")) return send(200, {});
       if (url.pathname.endsWith("/documents")) return send(200, { documents: [] });
       if (url.pathname.endsWith("/jobs")) return send(200, { jobs: [] });
+      if (url.pathname === "/v1/providers") return send(200, { provider: { provider: "openrouter", hasApiKey: true, model: "openrouter/free" }, presets: [{ id: "openrouter", name: "OpenRouter" }] });
+      if (url.pathname === "/v1/models") return send(200, { provider: "openrouter", current: "openrouter/free", models: [{ id: "openrouter/free", name: "OpenRouter Free", free: true }, { id: "acme/test-1" }] });
       if (url.pathname === "/v1/tools") return send(200, { tools: [{ id: "tool-1", name: "search_knowledge" }] });
       if (url.pathname === "/v1/agents" && request.method === "GET") return send(200, { agents: [] });
       if (url.pathname === "/v1/agents" && request.method === "POST") {
@@ -842,6 +844,10 @@ describe("Evals UI server", () => {
       });
       expect(connected.response.status).toBe(201);
       const connectionId = connected.body.connection.id;
+
+      const models = await json(`/api/connections/${connectionId}/models`);
+      expect(models.response.status).toBe(200);
+      expect(models.body.models.map((model) => model.id)).toEqual(["openrouter/free", "acme/test-1"]);
 
       const upload = await fetch(`${baseUrl}/api/agent-profiles/new/documents?filename=note.md`, {
         method: "POST",
@@ -910,6 +916,225 @@ describe("Evals UI server", () => {
       expect(JSON.stringify(deployments.body)).not.toContain("sentinel-value");
     } finally {
       await new Promise((resolve) => stub.close(() => resolve()));
+    }
+  });
+
+  it("stores provider configs encrypted via the settings API", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const name = `Smoke Provider ${Date.now()}`;
+    try {
+      const created = await json("/api/settings/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, preset: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "smoke-model", apiKey: "sk-smoke-1234" }),
+      });
+      expect(created.response.status).toBe(201);
+      const id = created.body.provider.id;
+      expect(created.body.provider.maskedKey).toBe("••••1234");
+      expect(JSON.stringify(created.body)).not.toContain("sk-smoke-1234");
+
+      const listed = await json("/api/settings/providers");
+      expect(listed.body.secretsConfigured).toBe(true);
+      expect(listed.body.providers.some((p) => p.id === id)).toBe(true);
+
+      const models = await json(`/api/settings/providers/${id}/models`);
+      expect(models.response.status).toBe(502);
+
+      const updated = await json(`/api/settings/providers/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "smoke-2" }),
+      });
+      expect(updated.body.provider.model).toBe("smoke-2");
+      expect(updated.body.provider.maskedKey).toBe("••••1234");
+
+      const deleted = await json(`/api/settings/providers/${id}`, { method: "DELETE" });
+      expect(deleted.body.deleted).toBe(true);
+      const relisted = await json("/api/settings/providers");
+      expect(relisted.body.providers.some((p) => p.id === id)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
+  it("stores tool configs encrypted via the settings API", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const name = `smoke_tool_${Date.now()}`;
+    try {
+      const created = await json("/api/settings/tools", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name,
+          kind: "http",
+          description: "Smoke search",
+          url: "https://search.example.com/query",
+          inputSchema: { type: "object", properties: { query: { type: "string" } } },
+          config: { headers: { Authorization: "Bearer {{credentials.apiKey}}" } },
+          credentials: { apiKey: "sk-tool-cigar-7777" },
+        }),
+      });
+      expect(created.response.status).toBe(201);
+      const id = created.body.tool.id;
+      expect(created.body.tool.maskedCredentials.apiKey).toBe("••••7777");
+      expect(created.body.tool.credentialNames).toEqual(["apiKey"]);
+      expect(JSON.stringify(created.body)).not.toContain("sk-tool-cigar-7777");
+
+      const listed = await json("/api/settings/tools");
+      expect(listed.body.secretsConfigured).toBe(true);
+      expect(listed.body.tools.some((t) => t.id === id)).toBe(true);
+
+      const updated = await json(`/api/settings/tools/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ description: "Smoke search v2", credentials: { apiKey: "" } }),
+      });
+      expect(updated.body.tool.description).toBe("Smoke search v2");
+      expect(updated.body.tool.maskedCredentials.apiKey).toBe("••••7777");
+
+      const rotated = await json(`/api/settings/tools/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ credentials: { apiKey: "sk-tool-new-8888" } }),
+      });
+      expect(rotated.body.tool.maskedCredentials.apiKey).toBe("••••8888");
+      expect(JSON.stringify(rotated.body)).not.toContain("sk-tool-new-8888");
+
+      const deleted = await json(`/api/settings/tools/${id}`, { method: "DELETE" });
+      expect(deleted.body.deleted).toBe(true);
+      const relisted = await json("/api/settings/tools");
+      expect(relisted.body.tools.some((t) => t.id === id)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
+  it("stores web search and MCP connection credentials via the settings API", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const stamp = Date.now();
+    try {
+      const webCreated = await json("/api/settings/web-search/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: "tvly-ui-4321", baseUrl: "" }),
+      });
+      expect(webCreated.response.status).toBe(200);
+      expect(webCreated.body.credential.maskedKey).toBe("••••4321");
+      expect(JSON.stringify(webCreated.body)).not.toContain("tvly-ui-4321");
+
+      const webListed = await json("/api/settings/web-search");
+      const tavily = webListed.body.providers.find((p) => p.provider === "tavily");
+      expect(tavily.hasApiKey).toBe(true);
+      expect(tavily.maskedKey).toBe("••••4321");
+      expect(webListed.body.providers.map((p) => p.provider)).toEqual(expect.arrayContaining(["tavily", "brave", "exa"]));
+
+      const webKept = await json("/api/settings/web-search/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: "https://proxy.example.com" }),
+      });
+      expect(webKept.body.credential.maskedKey).toBe("••••4321");
+      expect(webKept.body.credential.baseUrl).toBe("https://proxy.example.com");
+
+      const webDeleted = await json("/api/settings/web-search/tavily", { method: "DELETE" });
+      expect(webDeleted.body.deleted).toBe(true);
+
+      const unsupported = await json("/api/settings/web-search/duckduckgo", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: "x" }),
+      });
+      expect(unsupported.response.status).toBe(400);
+
+      const mcpName = `Linear API ${stamp}`;
+      const mcpCreated = await json("/api/settings/mcp-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: mcpName,
+          serverUrl: "https://mcp.linear.app/mcp",
+          transport: "streamable_http",
+          authType: "bearer",
+          includeTools: ["search_issues"],
+          token: "lin-ui-8765",
+        }),
+      });
+      expect(mcpCreated.response.status).toBe(201);
+      const mcpId = mcpCreated.body.connection.id;
+      expect(mcpCreated.body.connection.maskedToken).toBe("••••8765");
+      expect(JSON.stringify(mcpCreated.body)).not.toContain("lin-ui-8765");
+
+      const mcpListed = await json("/api/settings/mcp-connections");
+      expect(mcpListed.body.connections.some((c) => c.id === mcpId)).toBe(true);
+
+      const mcpUpdated = await json(`/api/settings/mcp-connections/${mcpId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ includeTools: ["search_issues", "get_issue"] }),
+      });
+      expect(mcpUpdated.body.connection.includeTools).toEqual(["search_issues", "get_issue"]);
+      expect(mcpUpdated.body.connection.maskedToken).toBe("••••8765");
+
+      const mcpDeleted = await json(`/api/settings/mcp-connections/${mcpId}`, { method: "DELETE" });
+      expect(mcpDeleted.body.deleted).toBe(true);
+      const mcpRelisted = await json("/api/settings/mcp-connections");
+      expect(mcpRelisted.body.connections.some((c) => c.id === mcpId)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
+  it("starts catalogue OAuth through a connected agent server", async () => {
+    const connections = [];
+    let oauthStarts = 0;
+    const agentServer = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (status, value) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
+      const readBody = async () => { const chunks = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks).toString("utf8"); };
+      if (url.pathname === "/health") return send(200, { status: "ok" });
+      if (url.pathname === "/v1/auth/me") return send(200, { tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [] });
+      if (url.pathname === "/v1/agents") return send(200, { agents: [] });
+      if (url.pathname === "/v1/mcp/catalogue") return send(200, { entries: [{ id: "linear", name: "Linear", description: "Issues", serverUrl: "https://mcp.linear.app/mcp", auth: "oauth" }] });
+      if (url.pathname === "/v1/mcp/connections" && request.method === "GET") return send(200, { connections });
+      if (url.pathname === "/v1/mcp/connections" && request.method === "POST") {
+        const input = JSON.parse(await readBody());
+        const connection = { id: "conn-linear", name: input.name, catalogue_id: input.catalogueId, status: "needs_auth" };
+        connections.push(connection);
+        return send(201, { connection });
+      }
+      if (url.pathname === "/v1/mcp/connections/conn-linear/oauth/start" && request.method === "POST") {
+        oauthStarts += 1;
+        return send(200, { authorizationUrl: "https://auth.example.test/start", status: "authorization_required", connection: connections[0] });
+      }
+      return send(404, { error: { message: "not found" } });
+    });
+    await new Promise((resolve) => agentServer.listen(0, "127.0.0.1", resolve));
+    const address = agentServer.address();
+    let connectionId;
+    try {
+      const created = await json("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", label: "Mock MCP server" }),
+      });
+      connectionId = created.body.connection.id;
+      const first = await json(`/api/connections/${connectionId}/mcp/catalogue/linear/connect`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(first.response.status).toBe(200);
+      expect(first.body.authorizationUrl).toBe("https://auth.example.test/start");
+      expect(connections).toHaveLength(1);
+      const second = await json(`/api/connections/${connectionId}/mcp/catalogue/linear/connect`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(second.response.status).toBe(200);
+      expect(connections).toHaveLength(1);
+      expect(oauthStarts).toBe(2);
+    } finally {
+      if (connectionId) await json(`/api/connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+      await new Promise((resolve) => agentServer.close(resolve));
     }
   });
 

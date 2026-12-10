@@ -27,8 +27,11 @@ import {
   type SaveAnnotationInput,
   type SetBaselineInput,
 } from "./types.js";
+import type { StoredToolConfig } from "../tool-configs.js";
+import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
+import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 5;
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string" || !value) return fallback;
@@ -217,6 +220,51 @@ export class SqliteEvalStore implements EvalStore {
         deployed_at text not null
       );
       create index if not exists eval_agent_profile_deployments_idx on eval_agent_profile_deployments(profile_id, deployed_at desc);
+      create table if not exists eval_provider_configs (
+        id text primary key,
+        name text not null,
+        preset text not null,
+        base_url text not null,
+        model text not null,
+        encrypted_key text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_tool_configs (
+        id text primary key,
+        name text not null,
+        kind text not null,
+        description text not null,
+        url text not null,
+        input_schema_json text not null,
+        config_json text not null,
+        required_grants_json text not null,
+        requires_approval integer not null,
+        timeout_ms integer,
+        encrypted_credentials_json text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_web_search_credentials (
+        provider text primary key,
+        encrypted_key text not null,
+        base_url text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_mcp_connection_configs (
+        id text primary key,
+        name text not null,
+        server_url text not null,
+        transport text not null,
+        auth_type text not null,
+        catalogue_id text not null,
+        include_tools_json text not null,
+        risk text not null,
+        encrypted_token text not null,
+        created_at text not null,
+        updated_at text not null
+      );
     `);
     const existing = db.prepare("select version from schema_migrations where version = ?").get(SCHEMA_VERSION);
     if (!existing) {
@@ -695,6 +743,210 @@ export class SqliteEvalStore implements EvalStore {
       status: String(value.status) as ProfileDeploymentRecord["status"],
       ...(value.error ? { error: String(value.error) } : {}),
       deployedAt: String(value.deployed_at),
+    };
+  }
+
+  async saveProviderConfig(record: StoredProviderConfig): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_provider_configs(id, name, preset, base_url, model, encrypted_key, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        preset = excluded.preset,
+        base_url = excluded.base_url,
+        model = excluded.model,
+        encrypted_key = excluded.encrypted_key,
+        updated_at = excluded.updated_at
+    `).run(record.id, record.name, record.preset, record.baseUrl, record.model, record.encryptedKey, record.createdAt, record.updatedAt);
+  }
+
+  async getProviderConfig(id: string): Promise<StoredProviderConfig | undefined> {
+    const value = this.requireDb().prepare("select * from eval_provider_configs where id = ?").get(id);
+    return value ? this.providerConfigFromRow(row(value)) : undefined;
+  }
+
+  async listProviderConfigs(): Promise<StoredProviderConfig[]> {
+    const values = this.requireDb().prepare("select * from eval_provider_configs order by name").all();
+    return values.map((value) => this.providerConfigFromRow(row(value)));
+  }
+
+  async deleteProviderConfig(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_provider_configs where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private providerConfigFromRow(value: Record<string, unknown>): StoredProviderConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      preset: String(value.preset),
+      baseUrl: String(value.base_url),
+      model: String(value.model),
+      encryptedKey: String(value.encrypted_key),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveToolConfig(record: StoredToolConfig): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_tool_configs(id, name, kind, description, url, input_schema_json, config_json, required_grants_json, requires_approval, timeout_ms, encrypted_credentials_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        kind = excluded.kind,
+        description = excluded.description,
+        url = excluded.url,
+        input_schema_json = excluded.input_schema_json,
+        config_json = excluded.config_json,
+        required_grants_json = excluded.required_grants_json,
+        requires_approval = excluded.requires_approval,
+        timeout_ms = excluded.timeout_ms,
+        encrypted_credentials_json = excluded.encrypted_credentials_json,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.name,
+      record.kind,
+      record.description,
+      record.url,
+      JSON.stringify(record.inputSchema),
+      JSON.stringify(record.config),
+      JSON.stringify(record.requiredGrants),
+      record.requiresApproval ? 1 : 0,
+      record.timeoutMs ?? null,
+      JSON.stringify(record.encryptedCredentials),
+      record.createdAt,
+      record.updatedAt,
+    );
+  }
+
+  async getToolConfig(id: string): Promise<StoredToolConfig | undefined> {
+    const value = this.requireDb().prepare("select * from eval_tool_configs where id = ?").get(id);
+    return value ? this.toolConfigFromRow(row(value)) : undefined;
+  }
+
+  async listToolConfigs(): Promise<StoredToolConfig[]> {
+    const values = this.requireDb().prepare("select * from eval_tool_configs order by name").all();
+    return values.map((value) => this.toolConfigFromRow(row(value)));
+  }
+
+  async deleteToolConfig(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_tool_configs where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private toolConfigFromRow(value: Record<string, unknown>): StoredToolConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      kind: String(value.kind) as StoredToolConfig["kind"],
+      description: String(value.description ?? ""),
+      url: String(value.url ?? ""),
+      inputSchema: parseJson(value.input_schema_json, {}),
+      config: parseJson(value.config_json, {}),
+      requiredGrants: parseJson<string[]>(value.required_grants_json, []),
+      requiresApproval: Number(value.requires_approval ?? 0) !== 0,
+      ...(value.timeout_ms !== null && value.timeout_ms !== undefined ? { timeoutMs: Number(value.timeout_ms) } : {}),
+      encryptedCredentials: parseJson<Record<string, string>>(value.encrypted_credentials_json, {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveWebSearchCredential(record: StoredWebSearchCredential): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_web_search_credentials(provider, encrypted_key, base_url, created_at, updated_at)
+      values (?, ?, ?, ?, ?)
+      on conflict(provider) do update set
+        encrypted_key = excluded.encrypted_key,
+        base_url = excluded.base_url,
+        updated_at = excluded.updated_at
+    `).run(record.provider, record.encryptedKey, record.baseUrl, record.createdAt, record.updatedAt);
+  }
+
+  async getWebSearchCredential(provider: string): Promise<StoredWebSearchCredential | undefined> {
+    const value = this.requireDb().prepare("select * from eval_web_search_credentials where provider = ?").get(provider);
+    return value ? this.webSearchCredentialFromRow(row(value)) : undefined;
+  }
+
+  async listWebSearchCredentials(): Promise<StoredWebSearchCredential[]> {
+    const values = this.requireDb().prepare("select * from eval_web_search_credentials order by provider").all();
+    return values.map((value) => this.webSearchCredentialFromRow(row(value)));
+  }
+
+  async deleteWebSearchCredential(provider: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_web_search_credentials where provider = ?").run(provider);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private webSearchCredentialFromRow(value: Record<string, unknown>): StoredWebSearchCredential {
+    return {
+      provider: String(value.provider) as StoredWebSearchCredential["provider"],
+      encryptedKey: String(value.encrypted_key),
+      baseUrl: String(value.base_url ?? ""),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+    };
+  }
+
+  async saveMcpConnectionConfig(record: StoredMcpConnectionConfig): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_mcp_connection_configs(id, name, server_url, transport, auth_type, catalogue_id, include_tools_json, risk, encrypted_token, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        name = excluded.name,
+        server_url = excluded.server_url,
+        transport = excluded.transport,
+        auth_type = excluded.auth_type,
+        catalogue_id = excluded.catalogue_id,
+        include_tools_json = excluded.include_tools_json,
+        risk = excluded.risk,
+        encrypted_token = excluded.encrypted_token,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.name,
+      record.serverUrl,
+      record.transport,
+      record.authType,
+      record.catalogueId,
+      JSON.stringify(record.includeTools),
+      record.risk,
+      record.encryptedToken,
+      record.createdAt,
+      record.updatedAt,
+    );
+  }
+
+  async getMcpConnectionConfig(id: string): Promise<StoredMcpConnectionConfig | undefined> {
+    const value = this.requireDb().prepare("select * from eval_mcp_connection_configs where id = ?").get(id);
+    return value ? this.mcpConnectionConfigFromRow(row(value)) : undefined;
+  }
+
+  async listMcpConnectionConfigs(): Promise<StoredMcpConnectionConfig[]> {
+    const values = this.requireDb().prepare("select * from eval_mcp_connection_configs order by name").all();
+    return values.map((value) => this.mcpConnectionConfigFromRow(row(value)));
+  }
+
+  async deleteMcpConnectionConfig(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_mcp_connection_configs where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  private mcpConnectionConfigFromRow(value: Record<string, unknown>): StoredMcpConnectionConfig {
+    return {
+      id: String(value.id),
+      name: String(value.name),
+      serverUrl: String(value.server_url),
+      transport: String(value.transport),
+      authType: String(value.auth_type),
+      catalogueId: String(value.catalogue_id ?? ""),
+      includeTools: parseJson<string[]>(value.include_tools_json, []),
+      risk: String(value.risk ?? ""),
+      encryptedToken: String(value.encrypted_token ?? ""),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
     };
   }
 

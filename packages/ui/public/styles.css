@@ -518,6 +518,23 @@ td.bad { color: var(--bad); }
 .menu-item:hover { background: var(--hover); }
 #server-empty { padding: 6px 0 0; }
 #connection-key-field[hidden], #connection-submit[hidden], #connection-key-toggle[hidden] { display: none; }
+#view-settings { padding: 24px; max-width: 1100px; margin: 0 auto; }
+.settings-provider-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-top: 9px; }
+.settings-provider-row .row-sub { display: block; margin-top: 2px; }
+.tool-cred-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.tool-cred-row input { flex: 1 1 160px; }
+.mcp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+@media (max-width: 900px) { .mcp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .mcp-grid { grid-template-columns: minmax(0, 1fr); } }
+.mcp-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.mcp-card-icon { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; color: #fff; background: var(--accent, #b44a12); flex: none; }
+.mcp-card-title { font-weight: 600; }
+.mcp-card-desc { color: var(--muted, #777); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mcp-card-url { color: var(--muted, #777); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mcp-card .button { margin-top: auto; align-self: flex-start; }
+.mcp-card-custom { border-style: dashed; align-items: flex-start; cursor: pointer; background: none; color: inherit; font: inherit; text-align: left; width: 100%; }
+.mcp-grid .field-hint { grid-column: 1 / -1; }
+.builder-tool-config-row { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; }
 .builder-checks { display: flex; gap: 16px; flex-wrap: wrap; text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--ink); }
 .builder-kb { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
 .builder-doc-row, .builder-slot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
@@ -545,3 +562,18 @@ td.bad { color: var(--bad); }
 .builder-deployment-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 12px; }
 .builder-deployment-row .row-sub { display: block; margin-top: 2px; }
 .builder-deployment-row .row-error { color: var(--bad); }
+.builder-layout { display: block; }
+.builder-steps { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.builder-steps .active { border-color: var(--accent); background: var(--accent); color: var(--paper); }
+.builder-preview-section { border-top: 1px solid var(--line); padding: 12px 0; }
+.builder-preview-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.builder-preview-edit { padding: 4px 9px; font-size: 11px; }
+.builder-preview-row { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.builder-preview-label { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.builder-preview-value { font-size: 13px; overflow-wrap: anywhere; }
+.builder-preview-section input, .builder-preview-section textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); font: inherit; font-size: 13px; padding: 8px 9px; }
+@media (max-width: 900px) { .builder-layout { display: block; } }
+.builder-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.builder-choice { text-align: left; padding: 16px; height: auto; }
+.builder-choice .choice-sub { display: block; margin-top: 4px; font-size: 12px; opacity: .78; font-weight: 400; }
+@media (max-width: 700px) { .builder-choice-grid { grid-template-columns: 1fr; } }

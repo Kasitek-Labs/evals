@@ -76,6 +76,10 @@ export interface SaveAnnotationInput {
   reviewer?: string;
 }
 
+import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
+import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
+import type { StoredToolConfig } from "../tool-configs.js";
+
 export interface EvalStore {
   init(): Promise<void>;
   saveSuiteSnapshot(record: SuiteSnapshotRecord): Promise<void>;
@@ -103,6 +107,22 @@ export interface EvalStore {
   listAgentProfiles(): Promise<StoredAgentProfile[]>;
   saveProfileDeployment(record: ProfileDeploymentRecord): Promise<void>;
   listProfileDeployments(filter?: ProfileDeploymentFilter): Promise<ProfileDeploymentRecord[]>;
+  saveProviderConfig(record: StoredProviderConfig): Promise<void>;
+  getProviderConfig(id: string): Promise<StoredProviderConfig | undefined>;
+  listProviderConfigs(): Promise<StoredProviderConfig[]>;
+  deleteProviderConfig(id: string): Promise<boolean>;
+  saveToolConfig(record: StoredToolConfig): Promise<void>;
+  getToolConfig(id: string): Promise<StoredToolConfig | undefined>;
+  listToolConfigs(): Promise<StoredToolConfig[]>;
+  deleteToolConfig(id: string): Promise<boolean>;
+  saveWebSearchCredential(record: StoredWebSearchCredential): Promise<void>;
+  getWebSearchCredential(provider: string): Promise<StoredWebSearchCredential | undefined>;
+  listWebSearchCredentials(): Promise<StoredWebSearchCredential[]>;
+  deleteWebSearchCredential(provider: string): Promise<boolean>;
+  saveMcpConnectionConfig(record: StoredMcpConnectionConfig): Promise<void>;
+  getMcpConnectionConfig(id: string): Promise<StoredMcpConnectionConfig | undefined>;
+  listMcpConnectionConfigs(): Promise<StoredMcpConnectionConfig[]>;
+  deleteMcpConnectionConfig(id: string): Promise<boolean>;
   close(): void | Promise<void>;
 }
 

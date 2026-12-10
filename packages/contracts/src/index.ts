@@ -600,9 +600,17 @@ export type AgentProfileSource = "manual" | "import" | "file" | "export";
 export interface StoredAgentConfig {
   name: string;
   instructions: string;
-  model: { model: string };
+  model: { model: string; provider?: string; providerConfigId?: string };
   builtinTools?: string[];
   tools?: JsonObject[];
+  /** Vault tool-config ids selected for this profile; resolved and pushed to the server at deploy time. */
+  toolConfigIds?: string[];
+  /** Per-agent web search provider override; falls back to the server workspace default. */
+  webSearchProvider?: WebSearchProviderId;
+  /** Vault MCP connection ids; ensured (connected + discovered) on the target server at deploy time. */
+  mcpConnectionConfigIds?: string[];
+  /** Server-side MCP catalogue ids (OAuth); verified connected on the target server at deploy time. */
+  mcpCatalogueIds?: string[];
   knowledgeBases?: StoredKnowledgeBase[];
   citationMode?: "none" | "document" | "link" | "detailed";
   sessionPolicy?: JsonObject;
@@ -620,6 +628,62 @@ export interface StoredAgentProfile {
   credentials?: CredentialSlot[];
   requires?: FeatureRequirements;
   source: AgentProfileSource;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderConfigRecord {
+  id: string;
+  name: string;
+  preset: string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  maskedKey: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ToolKind = "echo" | "http" | "mcp" | "custom";
+
+export interface ToolConfigRecord {
+  id: string;
+  name: string;
+  kind: ToolKind;
+  description?: string;
+  url?: string;
+  inputSchema: JsonObject;
+  config?: JsonObject;
+  requiredGrants?: string[];
+  requiresApproval?: boolean;
+  timeoutMs?: number;
+  credentialNames: string[];
+  maskedCredentials: Record<string, string | null>;
+  hasCredentials: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WebSearchProviderId = "tavily" | "brave" | "exa";
+
+export interface WebSearchCredentialRecord {
+  provider: WebSearchProviderId;
+  hasApiKey: boolean;
+  maskedKey: string | null;
+  baseUrl: string;
+}
+
+export interface McpConnectionConfigRecord {
+  id: string;
+  name: string;
+  serverUrl: string;
+  transport: string;
+  authType: string;
+  catalogueId?: string;
+  includeTools?: string[];
+  risk?: string;
+  hasToken: boolean;
+  maskedToken: string | null;
   createdAt: string;
   updatedAt: string;
 }

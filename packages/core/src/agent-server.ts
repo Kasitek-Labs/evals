@@ -243,6 +243,118 @@ export class AgentServerClient {
     return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
   }
 
+  async models(): Promise<{ provider: string | null; current: string | null; models: Array<{ id: string; name?: string; free?: boolean; contextLength?: number }> }> {
+    const { payload } = await this.request("/v1/models");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.models) ? value.models : [];
+    return {
+      provider: typeof value.provider === "string" ? value.provider : null,
+      current: typeof value.current === "string" ? value.current : null,
+      models: rows
+        .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object" && typeof (row as Record<string, unknown>).id === "string")
+        .map((row) => ({
+          id: String(row.id),
+          ...(typeof row.name === "string" ? { name: row.name } : {}),
+          ...(row.free === true ? { free: true } : {}),
+          ...(typeof row.contextLength === "number" ? { contextLength: row.contextLength } : {}),
+        })),
+    };
+  }
+
+  async providerConfig(): Promise<{ provider: Record<string, unknown> | null; presets: Array<Record<string, unknown>> }> {
+    const { payload } = await this.request("/v1/providers");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const presets = Array.isArray(value.presets) ? value.presets.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object") : [];
+    const provider = value.provider && typeof value.provider === "object" ? value.provider as Record<string, unknown> : null;
+    return { provider, presets };
+  }
+
+  async saveProviderConfig(input: { provider: string; baseUrl?: string; model?: string; apiKey?: string }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/providers", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.provider && typeof value.provider === "object" ? value.provider as Record<string, unknown> : value;
+  }
+
+  async testProvider(input: { provider: string; baseUrl?: string; apiKey?: string }): Promise<{ ok: boolean; models: number }> {
+    const { payload } = await this.request("/v1/providers/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return { ok: value.ok === true, models: Number(value.models ?? 0) };
+  }
+
+  async webSearch(): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/web-search");
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async saveWebSearch(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/web-search", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async testWebSearch(input: { provider: string; apiKey?: string; baseUrl?: string }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/web-search/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async mcpConnections(): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request("/v1/mcp/connections");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.connections) ? value.connections : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async mcpCatalogue(): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request("/v1/mcp/catalogue");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.entries) ? value.entries : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async createMcpConnection(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/mcp/connections", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.connection && typeof value.connection === "object" ? value.connection as Record<string, unknown> : value;
+  }
+
+  async discoverMcpConnection(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/discover`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.connection && typeof value.connection === "object" ? value.connection as Record<string, unknown> : value;
+  }
+
+  async startMcpOAuth(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/oauth/start`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async mcpConnectionTools(id: string): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/tools`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.tools) ? value.tools : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
   async createTool(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/tools", {
       method: "POST",

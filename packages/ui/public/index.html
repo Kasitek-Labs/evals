@@ -17,6 +17,7 @@
     <a class="brand" href="#/agents">KasiTek Evals</a>
     <nav class="topnav" aria-label="Main">
       <a href="#/agents" data-nav="agents">Agents</a>
+      <a href="#/settings" data-nav="settings">Settings</a>
     </nav>
     <div class="topbar-actions">
       <button type="button" id="connect-open" class="button secondary connect-button" aria-haspopup="dialog">
@@ -48,7 +49,7 @@
         <div>
           <p class="kicker">Regression tracking</p>
           <h1>Agent profiles</h1>
-          <p class="sub">One profile, its scenarios, and every evaluation release in one place.</p>
+          <p class="sub">Profiles · scenarios · releases</p>
         </div>
         <div class="actions">
           <button type="button" id="profiles-refresh" class="button secondary">Refresh</button>
@@ -66,7 +67,7 @@
 
       <details id="unassigned-panel" class="unassigned" hidden>
         <summary>Unlinked runs <span id="unassigned-count" class="meta"></span></summary>
-        <p class="field-hint">Bundles that are not linked to a profile yet. Open one to inspect its evidence.</p>
+        <p class="field-hint">Not linked to a profile yet.</p>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Run</th><th>Suite</th><th>Result</th><th>Completed</th><th class="actions-col">Actions</th></tr></thead>
@@ -82,12 +83,13 @@
         <div>
           <p class="kicker">Agent profile</p>
           <h1 id="builder-title">New profile</h1>
-          <p class="sub" id="builder-sub">Create a stored agent profile, then deploy it to a server when ready.</p>
+          <p class="sub" id="builder-sub">New profile.</p>
         </div>
         <div class="actions">
-          <label class="button secondary" for="builder-import-file">Import bundle</label>
+          <label class="button secondary" id="builder-import-label" for="builder-import-file">Import bundle</label>
           <input id="builder-import-file" type="file" accept=".zip,.json" hidden>
           <button type="button" id="builder-export" class="button secondary" disabled>Export bundle</button>
+          <button type="button" id="builder-preview-btn" class="button secondary">Preview</button>
           <button type="button" id="builder-validate" class="button secondary">Validate</button>
           <button type="button" id="builder-save" class="button secondary">Save profile</button>
           <button type="button" id="builder-deploy" class="button primary" disabled>Deploy…</button>
@@ -96,31 +98,62 @@
       <p id="builder-status" class="field-hint" hidden></p>
       <p id="builder-deploy-state" class="field-hint" hidden></p>
       <div id="builder-deployments"></div>
+      <div id="builder-chooser" class="panel" hidden>
+        <div class="panel-head"><h2>How do you want to start?</h2></div>
+        <div class="builder-choice-grid">
+          <button type="button" id="builder-choice-manual" class="button primary builder-choice">Create manually<span class="choice-sub">Blank profile — name, instructions, tools, knowledge</span></button>
+          <button type="button" id="builder-choice-import" class="button secondary builder-choice">Import a bundle<span class="choice-sub">.zip or profile JSON — documents included</span></button>
+        </div>
+      </div>
+            <nav class="builder-steps" id="builder-steps" aria-label="Profile sections" hidden>
+        <button type="button" class="button secondary" data-builder-step="basics">1 · Basics</button>
+        <button type="button" class="button secondary" data-builder-step="tools">2 · Tools &amp; credentials</button>
+        <button type="button" class="button secondary" data-builder-step="knowledge">3 · Knowledge</button>
+        <button type="button" class="button secondary" data-builder-step="options">4 · Options</button>
+      </nav>
+      <div id="builder-layout" class="builder-layout" hidden>
       <form id="builder-form">
-        <section class="panel">
+        <section class="panel builder-step" data-step="basics">
           <div class="panel-head"><h2>Basics</h2></div>
-          <div class="form-grid three">
-            <label class="field">Profile ID<input id="builder-id" placeholder="faq-agent" autocomplete="off"></label>
-            <label class="field">Title<input id="builder-title-input" autocomplete="off"></label>
-            <label class="field">Agent name<input id="builder-agent-name" autocomplete="off"></label>
+          <label class="field">Agent name<input id="builder-agent-name" autocomplete="off"></label>
+          <p class="field-hint">ID auto-generated from agent name.</p>
+          <div class="form-grid">
+            <label class="field">Provider<select id="builder-provider"><option value="">Choose a provider</option></select></label>
+            <label class="field">Model<select id="builder-model"></select></label>
           </div>
-          <label class="field">Model<input id="builder-model" placeholder="openrouter/free" autocomplete="off"></label>
+          <p class="field-hint" id="builder-model-hint"></p>
           <label class="field">Instructions<textarea id="builder-instructions" rows="5"></textarea></label>
           <label class="field">Description<input id="builder-description" autocomplete="off"></label>
         </section>
-        <section class="panel">
+        <section class="panel builder-step" data-step="tools">
           <div class="panel-head"><h2>Tools &amp; credentials</h2></div>
-          <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="web_search, code_execution" autocomplete="off"></label>
-          <label class="field">Custom tools (JSON array)<textarea id="builder-tools-json" rows="4" spellcheck="false"></textarea></label>
-          <div id="builder-slots"></div>
-          <button type="button" id="builder-add-slot" class="button secondary">Add credential slot</button>
-          <p class="field-hint">Slots declare where a secret is needed. Values are only asked for at deploy time and are never stored in the profile or exports.</p>
+          <label class="field">Built-in tools (comma separated)<input id="builder-builtins" placeholder="system_health" autocomplete="off"></label>
+          <div class="field"><span>Web access</span>
+            <label><input type="checkbox" id="builder-web-access"> Allow live web search and page reading</label>
+            <label class="field">Web search provider<select id="builder-web-provider">
+              <option value="">Server default</option>
+              <option value="tavily">Tavily</option>
+              <option value="brave">Brave Search</option>
+              <option value="exa">Exa</option>
+            </select></label>
+            <p class="field-hint" id="builder-web-hint"></p>
+          </div>
+          <div class="field"><span>MCP servers</span><div id="builder-mcp-connections"></div></div>
+          <div class="field"><span>MCP catalogue (OAuth)</span><div id="builder-mcp-catalogue"></div></div>
+          <div class="field"><span>Catalog tools</span><div id="builder-tool-configs"></div></div>
+          <p class="field-hint">From Settings. Secrets stay there.</p>
+          <div id="builder-legacy-tools" hidden>
+            <label class="field">Custom tools (JSON array)<textarea id="builder-tools-json" rows="4" spellcheck="false"></textarea></label>
+            <div id="builder-slots"></div>
+            <button type="button" id="builder-add-slot" class="button secondary">Add credential slot</button>
+            <p class="field-hint">Legacy — from imported profiles.</p>
+          </div>
         </section>
-        <section class="panel">
+        <section class="panel builder-step" data-step="knowledge">
           <div class="panel-head"><h2>Knowledge</h2><button type="button" id="builder-add-kb" class="button secondary">Add knowledge base</button></div>
           <div id="builder-kbs"></div>
         </section>
-        <section class="panel">
+        <section class="panel builder-step" data-step="options">
           <div class="panel-head"><h2>Options &amp; requirements</h2></div>
           <div class="form-grid">
             <label class="field">Limits (JSON)<textarea id="builder-limits" rows="3" spellcheck="false"></textarea></label>
@@ -137,6 +170,7 @@
           <label class="field">Required tool refs (comma separated)<input id="builder-toolrefs" autocomplete="off"></label>
         </section>
       </form>
+      </div>
     </section>
 
     <section id="view-agent" class="view" hidden>
@@ -296,7 +330,7 @@
 
         <section class="panel">
           <div class="panel-head"><h2>Deploy</h2></div>
-          <p class="field-hint">Applying the profile creates or updates its agent on the selected server. Runs do this automatically.</p>
+          <p class="field-hint">Creates or updates the agent on the server.</p>
           <div class="actions">
             <select id="deploy-connection" class="inline-select"></select>
             <button type="button" id="agent-deploy" class="button secondary">Deploy profile</button>
@@ -516,6 +550,158 @@
     </section>
   </dialog>
 
+  
+  <dialog id="builder-preview-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <p class="kicker">Agent profile</p>
+        <h2>Preview</h2>
+        <p class="sub"><span id="builder-preview-revision" class="meta"></span></p>
+      </div>
+      <button type="button" class="sheet-close" data-close-dialog="builder-preview-dialog" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <div id="builder-preview-body"></div>
+    </section>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <p class="kicker" id="confirm-kicker">Confirm</p>
+        <h2 id="confirm-title">Are you sure?</h2>
+      </div>
+      <button type="button" class="sheet-close" id="confirm-x" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <p id="confirm-message" class="sub"></p>
+      <div class="actions">
+        <button type="button" id="confirm-cancel" class="button secondary">Cancel</button>
+        <button type="button" id="confirm-ok" class="button primary">OK</button>
+      </div>
+    </section>
+  </dialog>
+
+  <section id="view-settings" class="view" hidden>
+    <div class="page-head">
+      <div>
+        <p class="kicker">Settings</p>
+        <h1>Providers &amp; tools</h1>
+        <p class="sub">Providers · tools · web search · MCP</p>
+      </div>
+    </div>
+    <p id="settings-secrets-warning" class="field-hint warn" hidden><code>EVALS_SECRETS_KEY</code> not set — credentials can't be saved.</p>
+    <section class="panel">
+      <div class="panel-head"><h2>Model providers</h2><button type="button" id="provider-add" class="button primary">+ Add provider</button></div>
+      <div id="settings-providers"></div>
+      <form id="vault-provider-form" hidden>
+        <div class="form-grid">
+          <label class="field">Name<input id="settings-prov-name" autocomplete="off" placeholder="OpenRouter — personal"></label>
+          <label class="field">Preset<select id="settings-prov-preset"></select></label>
+        </div>
+        <label class="field">Base URL<input id="settings-prov-baseurl" autocomplete="off"></label>
+        <div class="form-grid">
+          <label class="field">Default model<input id="settings-prov-model" autocomplete="off"></label>
+          <label class="field">API key<input id="settings-prov-key" type="password" autocomplete="off"></label>
+        </div>
+        <p id="settings-provider-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-prov-test" class="button secondary">Test connection</button>
+          <button type="button" id="settings-prov-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-prov-save" class="button primary">Save provider</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Custom tools</h2><button type="button" id="tool-add" class="button primary">+ Add tool</button></div>
+      <div id="settings-tools"></div>
+      <form id="vault-tool-form" hidden>
+        <div class="form-grid">
+          <label class="field">Tool name<input id="settings-tool-name" autocomplete="off" placeholder="web_search_api"></label>
+          <label class="field">Kind<select id="settings-tool-kind">
+            <option value="http">http</option>
+            <option value="custom">custom</option>
+          </select></label>
+        </div>
+        <label class="field">Description<input id="settings-tool-description" autocomplete="off"></label>
+        <label class="field">URL (http tools)<input id="settings-tool-url" autocomplete="off" placeholder="https://api.example.com/search"></label>
+        <div class="form-grid">
+          <label class="field">Required grants (comma separated)<input id="settings-tool-grants" autocomplete="off"></label>
+          <label class="field">Timeout ms<input id="settings-tool-timeout" type="number" min="1" autocomplete="off"></label>
+        </div>
+        <label class="field">Requires approval<input id="settings-tool-approval" type="checkbox"></label>
+        <label class="field">Input schema (JSON)<textarea id="settings-tool-schema" rows="4" spellcheck="false"></textarea></label>
+        <label class="field">Config template (JSON)<textarea id="settings-tool-config" rows="4" spellcheck="false" placeholder='{"method":"POST","headers":{"Authorization":"Bearer {{credentials.apiKey}}"}}'></textarea></label>
+        <p class="field-hint">Placeholders: <code>{{credentials.NAME}}</code></p>
+        <div class="field"><span>Credentials</span><div id="settings-tool-credentials"></div></div>
+        <button type="button" id="settings-tool-add-cred" class="button secondary">Add credential</button>
+        <p id="settings-tool-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-tool-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-tool-save" class="button primary">Save tool</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Web search</h2></div>
+      <p class="sub">Tavily · Brave · Exa</p>
+      <div id="settings-websearch"></div>
+      <form id="vault-websearch-form" hidden>
+        <div class="form-grid">
+          <label class="field">Provider<select id="settings-web-provider">
+            <option value="tavily">Tavily</option>
+            <option value="brave">Brave Search</option>
+            <option value="exa">Exa</option>
+          </select></label>
+          <label class="field">API key<input id="settings-web-key" type="password" autocomplete="off"></label>
+        </div>
+        <label class="field">Endpoint override (optional)<input id="settings-web-baseurl" autocomplete="off" placeholder="Leave blank for the provider default"></label>
+        <p id="settings-websearch-status" class="field-hint" hidden></p>
+        <div class="actions">
+          <button type="button" id="settings-web-test" class="button secondary">Test connection</button>
+          <button type="button" id="settings-web-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-web-save" class="button primary">Save web search provider</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>MCP servers</h2></div>
+      <p class="sub">OAuth or API key</p>
+      <div id="settings-mcp-grid" class="mcp-grid"></div>
+      <form id="vault-mcp-setup-form" hidden>
+        <p class="sub" id="settings-mcp-setup-title"></p>
+        <div class="form-grid">
+          <label class="field">Client ID<input id="settings-mcp-client-id" autocomplete="off"></label>
+          <label class="field">Client secret<input id="settings-mcp-client-secret" type="password" autocomplete="off"></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="settings-mcp-setup-cancel" class="button secondary">Cancel</button>
+          <button type="submit" id="settings-mcp-setup-save" class="button primary">Connect &amp; authorize</button>
+        </div>
+      </form>
+      <p id="settings-mcp-status" class="field-hint" hidden></p>
+    </section>
+  </section>
+  <dialog id="mcp-custom-dialog" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <h2>Add custom MCP server</h2>
+        <p class="sub">URL + API key</p>
+      </div>
+      <button type="button" class="sheet-close" data-close-dialog="mcp-custom-dialog" aria-label="Close">×</button>
+    </div>
+    <section class="panel">
+      <form id="mcp-custom-form">
+        <label class="field">Server URL<input id="settings-mcp-url" autocomplete="off" placeholder="https://mcp.example.com/mcp" required></label>
+        <label class="field">API key (optional)<input id="settings-mcp-token" type="password" autocomplete="off"></label>
+        <label class="field"><input id="settings-mcp-risk" type="checkbox" required> Only connect servers you trust</label>
+        <div class="actions">
+          <button type="button" class="button secondary" data-close-dialog="mcp-custom-dialog">Cancel</button>
+          <button type="submit" class="button primary">Connect</button>
+        </div>
+      </form>
+    </section>
+  </dialog>
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js"></script>
 </body>
