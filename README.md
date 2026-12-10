@@ -65,6 +65,26 @@ evals ui
 
 `evals ui` serves the packaged UI and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere.
 
+## Agent profiles
+
+Agent profiles are stored assets: create or edit one in the UI (**Agents → New profile**),
+import/export portable bundles (folder or zip: `manifest.json` + `documents/`), and deploy
+the same stored profile to any connected server.
+
+```bash
+evals profile list
+evals profile import ./my-agent.bundle.zip
+evals profile export my-agent --out my-agent.bundle.zip
+evals profile apply my-agent --connection <connection-id> --preflight-only
+evals profile apply my-agent --connection <connection-id> --set-credential api_key=...
+evals profile deployments my-agent
+```
+
+Workspace `profiles/*.json` files migrate into the store automatically. Credential slots in a
+profile are declarations only — values are prompted for at deploy time, sent to the server,
+and never stored in evals or included in exports. Deploys run a preflight first (server
+features, tool references, credential slots, documents) and every attempt is recorded.
+
 ## Self-hosted mode
 
 The same packages run against local SQLite/filesystem or hosted Postgres and S3-compatible storage. A Docker Compose path is included:

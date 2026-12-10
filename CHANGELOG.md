@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Stored agent profiles with portable bundles: profiles and deployment history in `EvalStore` (SQLite/Postgres), knowledge-base documents in the artifact store by content hash, folder/zip bundle import/export with checksum and secret-value guards, and idempotent migration of workspace `profiles/` files.
+- Manual agent-profile builder in the UI (basics, tools and credential slots, knowledge uploads, limits/session policy, feature requirements) with live validation.
+- Credential-aware profile deploys: preflight checklist (server features, tool refs, credential slots, documents), deploy-time secret prompts that are never persisted, deployment records with drift detection, and deployment audit in the UI and `evals profile deployments`.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

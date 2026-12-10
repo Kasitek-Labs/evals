@@ -249,4 +249,42 @@ describe("stored profile deploy", () => {
       store.close();
     }
   });
+
+  it("deploys the same profile independently to multiple servers", async () => {
+    const { store, artifacts, connection } = await setup();
+    try {
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      const second = { ...connection, id: "conn-2", baseUrl: "http://127.0.0.1:9999/" };
+      await saveConnections([connection, second], connectionsPath);
+
+      const fake1 = new FakeClient();
+      const fake2 = new FakeClient();
+      const credentials = { search_api_key: "sentinel-secret" };
+      await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        credentials,
+        connectionsPath,
+        client: fake1 as unknown as AgentServerClient,
+      });
+      await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-2",
+        credentials,
+        connectionsPath,
+        client: fake2 as unknown as AgentServerClient,
+      });
+
+      const all = await store.listProfileDeployments({ profileId: "faq-agent" });
+      expect(all).toHaveLength(2);
+      expect((await store.listProfileDeployments({ connectionId: "conn-1" })).map((r) => r.agentId)).toEqual(["agent-1"]);
+      expect((await store.listProfileDeployments({ connectionId: "conn-2" })).map((r) => r.agentId)).toEqual(["agent-1"]);
+      expect(await store.listProfileDeployments({ profileId: "faq-agent", limit: 1 })).toHaveLength(1);
+      expect(JSON.stringify(all)).not.toContain("sentinel-secret");
+    } finally {
+      store.close();
+    }
+  });
 });

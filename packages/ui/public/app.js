@@ -3030,6 +3030,23 @@ async function openProfileBuilder(id) {
   void refreshDeployStateLine();
 }
 
+function renderBuilderDeployments(deployments) {
+  const host = $("builder-deployments");
+  if (!host) return;
+  host.replaceChildren();
+  if (!deployments?.length) return;
+  host.appendChild(el("p", "field-hint", "Deployment history"));
+  for (const record of deployments.slice(0, 10)) {
+    const row = el("div", "builder-deployment-row");
+    const connection = (state.connections || []).find((item) => item.id === record.connectionId);
+    const statusText = record.status === "deployed" ? `Deployed v${record.version ?? "—"}` : "Failed";
+    row.appendChild(el("div", "", `${statusText} · revision ${record.revision} · ${String(record.contentHash || "").slice(0, 8)}`));
+    row.appendChild(el("span", "row-sub", `${connection ? displayServerLabel(connection) : `server ${String(record.connectionId || "").slice(0, 8)}`} · ${record.deployedAt || ""} · agent ${String(record.agentId || "—").slice(0, 8)}`));
+    if (record.error) row.appendChild(el("span", "row-sub row-error", record.error));
+    host.appendChild(row);
+  }
+}
+
 async function refreshDeployStateLine() {
   const line = $("deploy-state");
   const builderLine = $("builder-deploy-state");
@@ -3041,6 +3058,7 @@ async function refreshDeployStateLine() {
   try {
     const payload = await api(`/api/agent-profiles/${encodeURIComponent(profileId)}/deployments`);
     const deployments = payload.deployments || [];
+    renderBuilderDeployments(deployments);
     const describe = (record) => {
       if (!record) return "Not deployed yet.";
       const current = state.deployProfile || state.builder;

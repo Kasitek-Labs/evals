@@ -242,6 +242,10 @@ describe("evals CLI", () => {
     expect(JSON.parse(relisted.stdout).data.profiles).toEqual([
       expect.objectContaining({ id: "tiny-agent", revision: 1 }),
     ]);
+
+    const deps = run(["profile", "deployments", "tiny-agent", "--json"], dir2);
+    expect(deps.status).toBe(0);
+    expect(JSON.parse(deps.stdout).data.deployments).toEqual([]);
   });
 
   it("runs when invoked through a symlink", async () => {

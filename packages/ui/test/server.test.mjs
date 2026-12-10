@@ -905,6 +905,8 @@ describe("Evals UI server", () => {
 
       const deployments = await json("/api/agent-profiles/deploy-ui-agent/deployments");
       expect(deployments.body.deployments.some((d) => d.status === "deployed" && d.agentId === "agent-1")).toBe(true);
+      const limited = await json("/api/agent-profiles/deploy-ui-agent/deployments?limit=1");
+      expect(limited.body.deployments).toHaveLength(1);
       expect(JSON.stringify(deployments.body)).not.toContain("sentinel-value");
     } finally {
       await new Promise((resolve) => stub.close(() => resolve()));
