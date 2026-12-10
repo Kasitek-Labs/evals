@@ -49,7 +49,7 @@
         <div>
           <p class="kicker">Regression tracking</p>
           <h1>Agent profiles</h1>
-          <p class="sub">One profile, its scenarios, and every evaluation release in one place.</p>
+          <p class="sub">Profiles · scenarios · releases</p>
         </div>
         <div class="actions">
           <button type="button" id="profiles-refresh" class="button secondary">Refresh</button>
@@ -67,7 +67,7 @@
 
       <details id="unassigned-panel" class="unassigned" hidden>
         <summary>Unlinked runs <span id="unassigned-count" class="meta"></span></summary>
-        <p class="field-hint">Bundles that are not linked to a profile yet. Open one to inspect its evidence.</p>
+        <p class="field-hint">Not linked to a profile yet.</p>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Run</th><th>Suite</th><th>Result</th><th>Completed</th><th class="actions-col">Actions</th></tr></thead>
@@ -83,7 +83,7 @@
         <div>
           <p class="kicker">Agent profile</p>
           <h1 id="builder-title">New profile</h1>
-          <p class="sub" id="builder-sub">Create a stored agent profile, then deploy it to a server when ready.</p>
+          <p class="sub" id="builder-sub">New profile.</p>
         </div>
         <div class="actions">
           <label class="button secondary" id="builder-import-label" for="builder-import-file">Import bundle</label>
@@ -116,7 +116,7 @@
         <section class="panel builder-step" data-step="basics">
           <div class="panel-head"><h2>Basics</h2></div>
           <label class="field">Agent name<input id="builder-agent-name" autocomplete="off"></label>
-          <p class="field-hint">Profile ID and display title are generated from the agent name.</p>
+          <p class="field-hint">ID auto-generated from agent name.</p>
           <div class="form-grid">
             <label class="field">Provider<select id="builder-provider"><option value="">Choose a provider</option></select></label>
             <label class="field">Model<select id="builder-model"></select></label>
@@ -141,12 +141,12 @@
           <div class="field"><span>MCP servers</span><div id="builder-mcp-connections"></div></div>
           <div class="field"><span>MCP catalogue (OAuth)</span><div id="builder-mcp-catalogue"></div></div>
           <div class="field"><span>Catalog tools</span><div id="builder-tool-configs"></div></div>
-          <p class="field-hint">Pick tools from the global catalog in Settings. Their definitions and encrypted credentials are stored once there and pushed to the server at deploy time — nothing secret is stored in the profile.</p>
+          <p class="field-hint">From Settings. Secrets stay there.</p>
           <div id="builder-legacy-tools" hidden>
             <label class="field">Custom tools (JSON array)<textarea id="builder-tools-json" rows="4" spellcheck="false"></textarea></label>
             <div id="builder-slots"></div>
             <button type="button" id="builder-add-slot" class="button secondary">Add credential slot</button>
-            <p class="field-hint">Legacy inline tools and slots from imported/file profiles. Values are only asked for at deploy time and are never stored in the profile or exports.</p>
+            <p class="field-hint">Legacy — from imported profiles.</p>
           </div>
         </section>
         <section class="panel builder-step" data-step="knowledge">
@@ -330,7 +330,7 @@
 
         <section class="panel">
           <div class="panel-head"><h2>Deploy</h2></div>
-          <p class="field-hint">Applying the profile creates or updates its agent on the selected server. Runs do this automatically.</p>
+          <p class="field-hint">Creates or updates the agent on the server.</p>
           <div class="actions">
             <select id="deploy-connection" class="inline-select"></select>
             <button type="button" id="agent-deploy" class="button secondary">Deploy profile</button>
@@ -587,10 +587,10 @@
       <div>
         <p class="kicker">Settings</p>
         <h1>Providers &amp; tools</h1>
-        <p class="sub">Global model-provider credentials and reusable tool definitions. Profiles pick a provider, a model, and catalog tools from here; keys are stored encrypted in evals and pushed to a server at deploy time. They are never stored in profiles or exports.</p>
+        <p class="sub">Providers · tools · web search · MCP</p>
       </div>
     </div>
-    <p id="settings-secrets-warning" class="field-hint warn" hidden>EVALS_SECRETS_KEY is not set on the evals server, so credentials cannot be saved yet. Set it in the environment (e.g. <code>openssl rand -hex 32</code>) and restart evals.</p>
+    <p id="settings-secrets-warning" class="field-hint warn" hidden><code>EVALS_SECRETS_KEY</code> not set — credentials can't be saved.</p>
     <section class="panel">
       <div class="panel-head"><h2>Model providers</h2><button type="button" id="provider-add" class="button primary">+ Add provider</button></div>
       <div id="settings-providers"></div>
@@ -632,7 +632,7 @@
         <label class="field">Requires approval<input id="settings-tool-approval" type="checkbox"></label>
         <label class="field">Input schema (JSON)<textarea id="settings-tool-schema" rows="4" spellcheck="false"></textarea></label>
         <label class="field">Config template (JSON)<textarea id="settings-tool-config" rows="4" spellcheck="false" placeholder='{"method":"POST","headers":{"Authorization":"Bearer {{credentials.apiKey}}"}}'></textarea></label>
-        <p class="field-hint">Use <code>{{credentials.NAME}}</code> placeholders in the config template; deploy replaces them with the encrypted values below.</p>
+        <p class="field-hint">Placeholders: <code>{{credentials.NAME}}</code></p>
         <div class="field"><span>Credentials</span><div id="settings-tool-credentials"></div></div>
         <button type="button" id="settings-tool-add-cred" class="button secondary">Add credential</button>
         <p id="settings-tool-status" class="field-hint" hidden></p>
@@ -644,7 +644,7 @@
     </section>
     <section class="panel">
       <div class="panel-head"><h2>Web search</h2></div>
-      <p class="sub">Live web search for agents. Pick a provider and save its API key once; profiles enable web access and pick a provider, and deploy pushes the key to the server.</p>
+      <p class="sub">Tavily · Brave · Exa</p>
       <div id="settings-websearch"></div>
       <form id="vault-websearch-form" hidden>
         <div class="form-grid">
@@ -666,7 +666,7 @@
     </section>
     <section class="panel">
       <div class="panel-head"><h2>MCP servers</h2><button type="button" id="mcp-add" class="button primary">+ Add MCP server</button></div>
-      <p class="sub">Connect an MCP server once. The agent server discovers its tools at deploy time; profiles just pick the connection. OAuth catalogue servers (Linear, Notion…) are connected on the agent server itself.</p>
+      <p class="sub">OAuth servers connect on the agent server.</p>
       <div id="settings-mcp-connections"></div>
       <form id="vault-mcp-form" hidden>
         <div class="form-grid">

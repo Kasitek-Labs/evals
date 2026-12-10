@@ -2868,17 +2868,17 @@ function updateWebHint() {
   const on = $("builder-web-access")?.checked === true;
   const provider = $("builder-web-provider")?.value || "";
   if (!on) {
-    hint.textContent = "Off — the agent cannot search the web or read pages.";
+    hint.textContent = "Off.";
     return;
   }
   if (!provider) {
-    hint.textContent = "Uses the server's default web search provider. Deploy verifies it is enabled with a key.";
+    hint.textContent = "Server default.";
     return;
   }
   const record = (state.vaultWebSearch || []).find((item) => item.provider === provider);
   hint.textContent = record?.hasApiKey
-    ? `${record.name} key saved in Settings — it will be configured on the server at deploy.`
-    : `No ${record?.name || provider} key saved in Settings yet — deploy will use the server's saved key or fail preflight. Add one in Settings.`;
+    ? "Key saved — pushed at deploy."
+    : "No key saved in Settings.";
 }
 
 function renderBuilderWebAccess() {
@@ -2902,7 +2902,7 @@ function renderBuilderMcpConnections() {
   draft.agent.mcpConnectionConfigIds = draft.agent.mcpConnectionConfigIds || [];
   const connections = state.vaultMcpConnections || [];
   if (connections.length === 0) {
-    host.appendChild(el("p", "field-hint", "No MCP servers in Settings yet. Add one in Settings → MCP servers."));
+    host.appendChild(el("p", "field-hint", "None yet — add in Settings."));
   }
   for (const conn of connections) {
     const label = el("label", "builder-tool-config-row");
@@ -2942,7 +2942,7 @@ function renderBuilderMcpCatalogue() {
   draft.agent.mcpCatalogueIds = draft.agent.mcpCatalogueIds || [];
   const entries = state.serverMcpCatalogue || [];
   if (entries.length === 0) {
-    host.appendChild(el("p", "field-hint", "No MCP catalogue visible — connect a server to see its catalogue entries (e.g. Linear, Notion)."));
+    host.appendChild(el("p", "field-hint", "Connect a server to see entries."));
   }
   const statusByCatalogue = new Map((state.serverMcpConnections || []).map((conn) => [conn.catalogue_id || conn.catalogueId, conn.status]));
   for (const entry of entries) {
@@ -3025,7 +3025,7 @@ function renderBuilderToolConfigs() {
   draft.agent.mcpCatalogueIds = draft.agent.mcpCatalogueIds || [];
   const tools = state.vaultTools || [];
   if (tools.length === 0) {
-    host.appendChild(el("p", "field-hint", "No catalog tools yet. Add one in Settings \u2192 Tools, then pick it here."));
+    host.appendChild(el("p", "field-hint", "None yet — add in Settings."));
   }
   for (const tool of tools) {
     const label = el("label", "builder-tool-config-row");
@@ -3096,7 +3096,7 @@ function renderBuilderSlots() {
     host.appendChild(row);
   });
   if (draft.credentials.length === 0) {
-    host.appendChild(el("p", "field-hint", "No credential slots declared. Tools that need secrets declare a slot here; values are only asked for at deploy time."));
+    host.appendChild(el("p", "field-hint", "No slots declared."));
   }
   renderBuilderPreview();
 }
@@ -3199,7 +3199,7 @@ function renderBuilderKnowledge() {
     host.appendChild(block);
   });
   if (draft.agent.knowledgeBases.length === 0) {
-    host.appendChild(el("p", "field-hint", "No knowledge bases yet. Add one to attach documents the agent can ground answers in."));
+    host.appendChild(el("p", "field-hint", "None yet."));
   }
   renderBuilderPreview();
 }
@@ -3437,10 +3437,10 @@ function updateModelHint() {
   const provider = $("builder-provider")?.value || "";
   const vault = (state.vaultProviders || []).find((item) => item.id === provider);
   hint.textContent = builderModelOptions().length > 0
-    ? `Models available from ${vault?.name || provider} (${vault?.preset || ""}).`
+    ? "Live models."
     : provider
-      ? `No models loaded for ${vault?.name || provider} — check its API key in Settings, or configure the provider on the server.`
-      : "Pick a provider config first — models are loaded live from that provider.";
+      ? "No models — check the key in Settings."
+      : "Pick a provider first.";
 }
 
 async function populateBuilderModels() {
@@ -3473,7 +3473,7 @@ function renderBuilder() {
   $("builder-breadcrumb").textContent = savedId ? (draft.title || savedId) : "New profile";
   $("builder-sub").textContent = savedId
     ? `Revision ${draft.revision ?? "—"} · ${String(draft.contentHash || "").slice(0, 12)} · stored in evals`
-    : "Create a stored agent profile, then deploy it to a server when ready.";
+    : "New profile.";
   $("builder-agent-name").value = draft.agent?.name || "";
   populateBuilderProviders();
   $("builder-instructions").value = draft.agent?.instructions || "";
@@ -3892,7 +3892,7 @@ function openProviderForm(record) {
   keyInput.value = "";
   keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
   $("vault-provider-form").hidden = false;
-  providerStatus(record ? "Editing provider — leave the API key blank to keep the saved key." : "");
+  providerStatus(record ? "Blank key = keep saved key." : "");
   $("settings-prov-name").focus();
 }
 
@@ -4036,7 +4036,7 @@ function renderToolCredentialRows() {
     host.appendChild(row);
   });
   if (state.toolFormCredentials.length === 0) {
-    host.appendChild(el("p", "field-hint", "No credentials for this tool. Add one if the config template uses {{credentials.NAME}}."));
+    host.appendChild(el("p", "field-hint", "None."));
   }
 }
 
@@ -4059,7 +4059,7 @@ function openToolForm(record) {
   $("settings-tool-config").value = JSON.stringify(record?.config || {}, null, 2);
   $("vault-tool-form").hidden = false;
   renderToolCredentialRows();
-  toolStatus(record ? "Editing tool — leave existing credential values blank to keep them." : "");
+  toolStatus(record ? "Blank = keep saved." : "");
   $("settings-tool-name").focus();
 }
 
@@ -4185,7 +4185,7 @@ function openWebSearchForm(record) {
   keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
   $("settings-web-baseurl").value = record?.baseUrl || "";
   $("vault-websearch-form").hidden = false;
-  webSearchStatus(record?.hasApiKey ? "A key is already saved. Enter a new one to replace it." : "");
+  webSearchStatus(record?.hasApiKey ? "Key saved — blank keeps it." : "");
   keyInput.focus();
 }
 
@@ -4288,7 +4288,7 @@ function openMcpForm(record) {
   $("settings-mcp-risk").value = record?.risk || "";
   $("settings-mcp-include").value = (record?.includeTools || []).join(", ");
   $("vault-mcp-form").hidden = false;
-  mcpSettingsStatus(record ? "Editing MCP server — leave the token blank to keep the saved one." : "");
+  mcpSettingsStatus(record ? "Blank token = keep saved." : "");
   $("settings-mcp-name").focus();
 }
 
