@@ -544,7 +544,10 @@ td.bad { color: var(--bad); }
 .mcp-card-custom { border-style: dashed; cursor: pointer; background: none; color: inherit; font: inherit; text-align: left; width: 100%; }
 .mcp-card-custom .mcp-plus { flex: none; font-size: 20px; line-height: 1; }
 .mcp-grid .field-hint { grid-column: 1 / -1; }
-.builder-tool-config-row { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; }
+.builder-check-row { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; text-transform: none; letter-spacing: normal; font-size: 14px; color: var(--ink); }
+.builder-check-row input[type="checkbox"] { flex: none; margin: 0; width: auto; }
+.builder-check-row label, .builder-check-main { white-space: nowrap; }
+.builder-check-sub { color: var(--muted, #777); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .builder-checks { display: flex; gap: 16px; flex-wrap: wrap; text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--ink); }
 .builder-kb { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
 .builder-doc-row, .builder-slot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
