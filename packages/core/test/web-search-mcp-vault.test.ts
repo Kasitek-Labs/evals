@@ -117,6 +117,13 @@ describe("MCP connection vault", () => {
         expect(cleared.encryptedToken).toBe("");
         expect(publicMcpConnectionConfig(cleared).hasToken).toBe(false);
 
+        // Switching auth method drops the stale credential of the old type.
+        const rekeyed = await updateMcpConnectionConfig(store, created.id, { authType: "bearer", token: "lin-token-9999" });
+        expect(rekeyed.encryptedToken).not.toBe("");
+        const switched = await updateMcpConnectionConfig(store, created.id, { authType: "none" });
+        expect(switched.encryptedToken).toBe("");
+        expect((await resolveMcpConnectionCredentials(store, created.id))?.token).toBe("");
+
         const sse = await createMcpConnectionConfig(store, { name: "SSE one", serverUrl: "https://example.com/mcp/sse" });
         expect(sse.transport).toBe("sse");
         await store.deleteMcpConnectionConfig(sse.id);
