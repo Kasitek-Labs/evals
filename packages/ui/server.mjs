@@ -524,6 +524,7 @@ export function createUiServer(options = {}) {
       const store = await openEvalStore(root);
       if (options.autoImport !== false) {
         await core.importBundles({ store, root: resultsDir }).catch(() => undefined);
+        await core.importFileProfiles(store, await getArtifactStore(), join(root, "profiles")).catch(() => undefined);
       }
       return store;
     })();

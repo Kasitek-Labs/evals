@@ -238,4 +238,46 @@ describe("profile bundles", () => {
       store.close();
     }
   });
+
+  it("migrates workspace profile files idempotently and revises on document change", async () => {
+    const { dir, store, artifacts } = await stores();
+    try {
+      const profilesDir = join(dir, "profiles");
+      await mkdir(join(profilesDir, "fixtures", "notes"), { recursive: true });
+      await writeFile(join(profilesDir, "fixtures", "notes", "a.md"), "# A\n", "utf8");
+      await writeFile(join(profilesDir, "fixtures", "notes", "b.md"), "# B\n", "utf8");
+      const fileProfile = {
+        schemaVersion: "1.0",
+        id: "file-agent",
+        title: "File Agent",
+        agent: {
+          name: "File Agent",
+          instructions: "Help.",
+          model: { model: "openrouter/free" },
+          knowledgeBases: [{ name: "Notes", documents: ["fixtures/notes/*.md"] }],
+        },
+      };
+      await writeFile(join(profilesDir, "file-agent.json"), JSON.stringify(fileProfile), "utf8");
+      await writeFile(join(profilesDir, "broken.json"), "{nope", "utf8");
+
+      const { importFileProfiles } = await import("../src/profile-bundle.js");
+      const first = await importFileProfiles(store, artifacts, profilesDir);
+      expect(first.profiles.map((p) => p.id)).toEqual(["file-agent"]);
+      expect(first.revisionsCreated).toBe(1);
+      expect(first.errors).toEqual([{ file: "broken.json", message: expect.stringMatching(/JSON|parse|Unexpected/) }]);
+      const docs = first.profiles[0]?.agent.knowledgeBases?.[0]?.documents.map((d) => d.name);
+      expect(docs).toEqual(["a.md", "b.md"]);
+
+      const second = await importFileProfiles(store, artifacts, profilesDir);
+      expect(second.revisionsCreated).toBe(0);
+      expect(second.profiles[0]?.revision).toBe(1);
+
+      await writeFile(join(profilesDir, "fixtures", "notes", "a.md"), "# A changed\n", "utf8");
+      const third = await importFileProfiles(store, artifacts, profilesDir);
+      expect(third.revisionsCreated).toBe(1);
+      expect(third.profiles[0]?.revision).toBe(2);
+    } finally {
+      store.close();
+    }
+  });
 });
