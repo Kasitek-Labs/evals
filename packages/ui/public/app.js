@@ -656,6 +656,11 @@ function renderConnectSheet() {
 }
 
 async function openConnect() {
+  const startCard = $("runtime-start-card");
+  if (startCard) {
+    startCard.hidden = true;
+    startCard.classList.remove("done", "failed");
+  }
   await loadBase();
   renderConnectSheet();
   openDialog("connect-dialog");
@@ -3019,6 +3024,7 @@ function bind() {
     button.disabled = true;
     button.textContent = "Starting…";
     card.hidden = false;
+    card.classList.remove("done", "failed");
     logs.hidden = true;
     $("runtime-start-toggle").setAttribute("aria-expanded", "false");
     logs.textContent = "";
@@ -3030,7 +3036,9 @@ function bind() {
       let job;
       for (;;) {
         job = await api(`/api/runtimes/start/${encodeURIComponent(started.jobId)}`);
-        phaseEl.textContent = job.status === "error" ? `Failed — ${job.error || "see logs"}` : `${job.phase}…`;
+        phaseEl.textContent = job.status === "error"
+          ? `Failed — ${job.error || "see logs"}`
+          : job.status === "ready" ? "Ready" : `${job.phase}…`;
         percentEl.textContent = `${job.percent}%`;
         bar.style.width = `${job.percent}%`;
         logs.textContent = (job.lines || []).join("\n");
@@ -3039,16 +3047,20 @@ function bind() {
         await new Promise((resolve) => setTimeout(resolve, 700));
       }
       if (job.status === "ready") {
+        card.classList.add("done");
         toast(`Local Docker server ${job.runtime.id} is ready.`);
         await loadBase({ freshHealth: true });
         renderConnectSheet();
         await refreshCurrentAgent();
+        setTimeout(() => { card.hidden = true; }, 1500);
       } else {
+        card.classList.add("failed");
         logs.hidden = false;
         $("runtime-start-toggle").setAttribute("aria-expanded", "true");
         toast(job.error || "Local Docker server failed to start.");
       }
     } catch (error) {
+      card.classList.add("failed");
       phaseEl.textContent = "Failed";
       toast(translateServerError(error.message));
     } finally {
