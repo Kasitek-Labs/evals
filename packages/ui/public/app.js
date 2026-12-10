@@ -3213,8 +3213,15 @@ function slugifyProfileId(value) {
     .slice(0, 80);
 }
 
+const BUILDER_STEPS = ["basics", "tools", "knowledge", "options"];
+
 function setBuilderStep(step, focus = true) {
   state.builderStep = step;
+  const stepIndex = BUILDER_STEPS.indexOf(step);
+  const back = $("builder-back");
+  const next = $("builder-next");
+  if (back) back.hidden = stepIndex <= 0;
+  if (next) next.hidden = stepIndex >= BUILDER_STEPS.length - 1;
   for (const section of document.querySelectorAll(".builder-step")) {
     section.hidden = section.dataset.step !== step;
   }
@@ -3571,6 +3578,47 @@ function collectBuilderDraft() {
   };
 }
 
+let builderDraftTimer = null;
+
+function builderDraftKey(id) {
+  return `evals-builder-draft:${id || "new"}`;
+}
+
+function scheduleDraftSave() {
+  if (builderDraftTimer) clearTimeout(builderDraftTimer);
+  builderDraftTimer = setTimeout(saveBuilderDraft, 400);
+}
+
+function saveBuilderDraft() {
+  if (!state.builder) return;
+  try {
+    const draft = collectBuilderDraft();
+    const key = builderDraftKey(state.builderSavedId || "new");
+    localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), step: state.builderStep, choice: state.builderChoice, draft }));
+  } catch {
+    // Invalid in-progress JSON etc. — keep the last good draft.
+  }
+}
+
+function clearBuilderDraft(id) {
+  try {
+    localStorage.removeItem(builderDraftKey(id || state.builderSavedId || "new"));
+    localStorage.removeItem(builderDraftKey("new"));
+  } catch {}
+}
+
+function loadBuilderDraft(id) {
+  try {
+    const raw = localStorage.getItem(builderDraftKey(id || "new"));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.draft || !parsed.savedAt || Date.now() - parsed.savedAt > 24 * 3600_000) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 async function openProfileBuilder(id) {
   state.builderDirty = false;
   state.builderChoice = "";
@@ -3589,6 +3637,15 @@ async function openProfileBuilder(id) {
   } else {
     state.builder = emptyBuilderDraft();
     state.builderSavedId = "";
+  }
+  const recovered = loadBuilderDraft(id);
+  if (recovered) {
+    state.builder = builderFromStored(recovered.draft);
+    if (!id) state.builderSavedId = "";
+    state.builderChoice = recovered.choice || "manual";
+    state.builderStep = recovered.step || "basics";
+    state.builderDirty = true;
+    setTimeout(() => builderStatus("Draft recovered."), 0);
   }
   await refreshBuilderProviders().catch(() => undefined);
   await refreshVaultTools().catch(() => undefined);
@@ -4576,6 +4633,7 @@ async function route() {
       return;
     }
     state.builderDirty = false;
+    clearBuilderDraft(state.builderSavedId);
   }
   if (root === "profiles" && segments[1] === "new") {
     await loadBase();
@@ -4659,8 +4717,22 @@ function bind() {
   for (const button of document.querySelectorAll("[data-builder-step]")) {
     button.addEventListener("click", () => setBuilderStep(button.dataset.builderStep));
   }
+  $("builder-next")?.addEventListener("click", () => {
+    const index = BUILDER_STEPS.indexOf(state.builderStep);
+    if (index >= 0 && index < BUILDER_STEPS.length - 1) setBuilderStep(BUILDER_STEPS[index + 1]);
+  });
+  $("builder-back")?.addEventListener("click", () => {
+    const index = BUILDER_STEPS.indexOf(state.builderStep);
+    if (index > 0) setBuilderStep(BUILDER_STEPS[index - 1]);
+  });
   $("builder-form")?.addEventListener("input", () => {
     state.builderDirty = true;
+    scheduleDraftSave();
+    renderBuilderPreview();
+  });
+  $("builder-form")?.addEventListener("change", () => {
+    state.builderDirty = true;
+    scheduleDraftSave();
     renderBuilderPreview();
   });
   $("builder-add-slot")?.addEventListener("click", () => {
@@ -4814,6 +4886,7 @@ function bind() {
       state.builder = builderFromStored(result.profile);
       state.builderSavedId = result.profile.id;
       state.builderDirty = false;
+      clearBuilderDraft(result.profile.id);
       renderBuilder();
       builderStatus(`Saved ${result.profile.id} revision ${result.profile.revision}.`);
       toast(`Saved ${result.profile.id} r${result.profile.revision}.`);
