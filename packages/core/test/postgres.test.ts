@@ -8,7 +8,7 @@ describe.skipIf(!url)("PostgresEvalStore", () => {
     const store = new PostgresEvalStore({ connectionString: url });
     await store.init();
     const pool = (store as unknown as { pool: { query(sql: string): Promise<unknown> } }).pool;
-    await pool.query("truncate eval_suite_snapshots, eval_runs, eval_results, eval_traces, eval_baselines, eval_regressions, eval_annotations, eval_datasets");
+    await pool.query("truncate eval_suite_snapshots, eval_runs, eval_results, eval_traces, eval_baselines, eval_regressions, eval_annotations, eval_datasets, eval_agent_profiles, eval_agent_profile_deployments");
     try {
       await store.saveSuiteSnapshot({
         suiteHash: "hash",
@@ -128,6 +128,51 @@ describe.skipIf(!url)("PostgresEvalStore", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
       });
       expect(await store.listDatasets()).toHaveLength(1);
+
+      const profile = {
+        id: "faq-agent",
+        revision: 1,
+        contentHash: "hash-pg",
+        title: "FAQ Agent",
+        agent: {
+          name: "Eval · FAQ Agent",
+          instructions: "Answer from the policy library.",
+          model: { model: "openrouter/free" },
+          knowledgeBases: [{
+            name: "Eval FAQ policies",
+            documents: [{
+              name: "refund-policy.md",
+              sha256: "b".repeat(64),
+              sizeBytes: 10,
+              mimeType: "text/markdown",
+              artifactKey: `documents/${"b".repeat(64)}/refund-policy.md`,
+            }],
+          }],
+        },
+        credentials: [{ name: "support_api_key", label: "Support API key", required: false, target: "agent.tools[support].credentials.apiKey" }],
+        source: "import" as const,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      await store.saveAgentProfile(profile);
+      await store.saveAgentProfile({ ...profile, revision: 2, contentHash: "hash-pg-2" });
+      expect((await store.getAgentProfile("faq-agent"))?.revision).toBe(2);
+      expect((await store.getAgentProfile("faq-agent", 1))?.contentHash).toBe("hash-pg");
+      expect(await store.listAgentProfiles()).toHaveLength(1);
+
+      await store.saveProfileDeployment({
+        id: "dep-1",
+        profileId: "faq-agent",
+        revision: 2,
+        contentHash: "hash-pg-2",
+        connectionId: "conn-1",
+        agentId: "agent-1",
+        version: 1,
+        status: "deployed",
+        deployedAt: "2026-01-01T00:00:00.000Z",
+      });
+      expect(await store.listProfileDeployments({ profileId: "faq-agent" })).toHaveLength(1);
+      expect((await store.listProfileDeployments({ connectionId: "conn-1" }))[0]?.agentId).toBe("agent-1");
     } finally {
       store.close();
     }

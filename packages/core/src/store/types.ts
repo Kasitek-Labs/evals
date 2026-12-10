@@ -2,8 +2,10 @@ import type {
   AnnotationRecord,
   BaselineRecord,
   DatasetRecord,
+  ProfileDeploymentRecord,
   RegressionRecord,
   RunSummary,
+  StoredAgentProfile,
   StoredRunRecord,
   SuiteSnapshotRecord,
   TaskHygieneReport,
@@ -38,6 +40,13 @@ export interface AnnotationFilter {
   runId?: string;
   taskId?: string;
   trial?: number;
+  limit?: number;
+}
+
+export interface ProfileDeploymentFilter {
+  profileId?: string;
+  connectionId?: string;
+  status?: ProfileDeploymentRecord["status"];
   limit?: number;
 }
 
@@ -89,6 +98,11 @@ export interface EvalStore {
   hygiene(filter?: HygieneFilter): Promise<TaskHygieneReport>;
   saveDataset(record: DatasetRecord): Promise<void>;
   listDatasets(): Promise<DatasetRecord[]>;
+  saveAgentProfile(record: StoredAgentProfile): Promise<void>;
+  getAgentProfile(profileId: string, revision?: number): Promise<StoredAgentProfile | undefined>;
+  listAgentProfiles(): Promise<StoredAgentProfile[]>;
+  saveProfileDeployment(record: ProfileDeploymentRecord): Promise<void>;
+  listProfileDeployments(filter?: ProfileDeploymentFilter): Promise<ProfileDeploymentRecord[]>;
   close(): void | Promise<void>;
 }
 

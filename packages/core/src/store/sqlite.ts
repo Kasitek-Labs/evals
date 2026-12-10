@@ -6,8 +6,10 @@ import type {
   AnnotationRecord,
   BaselineRecord,
   DatasetRecord,
+  ProfileDeploymentRecord,
   RegressionRecord,
   RunSummary,
+  StoredAgentProfile,
   StoredRunRecord,
   SuiteSnapshotRecord,
   TaskHygieneReport,
@@ -19,13 +21,14 @@ import {
   type BaselineFilter,
   type EvalStore,
   type HygieneFilter,
+  type ProfileDeploymentFilter,
   type RegressionFilter,
   type RunFilter,
   type SaveAnnotationInput,
   type SetBaselineInput,
 } from "./types.js";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string" || !value) return fallback;
@@ -187,6 +190,33 @@ export class SqliteEvalStore implements EvalStore {
         metadata_json text,
         created_at text not null
       );
+      create table if not exists eval_agent_profiles (
+        profile_id text not null,
+        revision integer not null,
+        content_hash text not null,
+        title text not null,
+        spec_json text not null,
+        source text not null,
+        created_at text not null,
+        updated_at text not null,
+        primary key (profile_id, revision)
+      );
+      create table if not exists eval_agent_profile_deployments (
+        id text primary key,
+        profile_id text not null,
+        revision integer not null,
+        content_hash text not null,
+        connection_id text not null,
+        agent_id text not null,
+        version_id text,
+        version integer,
+        deployment_id text,
+        knowledge_base_ids_json text,
+        status text not null,
+        error text,
+        deployed_at text not null
+      );
+      create index if not exists eval_agent_profile_deployments_idx on eval_agent_profile_deployments(profile_id, deployed_at desc);
     `);
     const existing = db.prepare("select version from schema_migrations where version = ?").get(SCHEMA_VERSION);
     if (!existing) {
@@ -575,6 +605,97 @@ export class SqliteEvalStore implements EvalStore {
         createdAt: String(item.created_at),
       };
     });
+  }
+
+  async saveAgentProfile(record: StoredAgentProfile): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_agent_profiles(profile_id, revision, content_hash, title, spec_json, source, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(profile_id, revision) do update set
+        content_hash = excluded.content_hash,
+        title = excluded.title,
+        spec_json = excluded.spec_json,
+        source = excluded.source,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.revision,
+      record.contentHash,
+      record.title,
+      JSON.stringify(record),
+      record.source,
+      record.createdAt,
+      record.updatedAt,
+    );
+  }
+
+  async getAgentProfile(profileId: string, revision?: number): Promise<StoredAgentProfile | undefined> {
+    const value = revision !== undefined
+      ? this.requireDb().prepare("select spec_json from eval_agent_profiles where profile_id = ? and revision = ?").get(profileId, revision)
+      : this.requireDb().prepare("select spec_json from eval_agent_profiles where profile_id = ? order by revision desc limit 1").get(profileId);
+    return value ? parseJson<StoredAgentProfile>(row(value).spec_json, undefined as unknown as StoredAgentProfile) : undefined;
+  }
+
+  async listAgentProfiles(): Promise<StoredAgentProfile[]> {
+    const values = this.requireDb().prepare("select spec_json from eval_agent_profiles order by profile_id, revision desc").all();
+    const latest = new Map<string, StoredAgentProfile>();
+    for (const value of values) {
+      const record = parseJson<StoredAgentProfile>(row(value).spec_json, undefined as unknown as StoredAgentProfile);
+      if (record?.id && !latest.has(record.id)) latest.set(record.id, record);
+    }
+    return [...latest.values()].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  async saveProfileDeployment(record: ProfileDeploymentRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_agent_profile_deployments(id, profile_id, revision, content_hash, connection_id, agent_id, version_id, version, deployment_id, knowledge_base_ids_json, status, error, deployed_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do nothing
+    `).run(
+      record.id,
+      record.profileId,
+      record.revision,
+      record.contentHash,
+      record.connectionId,
+      record.agentId,
+      record.versionId ?? null,
+      record.version ?? null,
+      record.deploymentId ?? null,
+      record.knowledgeBaseIds ? JSON.stringify(record.knowledgeBaseIds) : null,
+      record.status,
+      record.error ?? null,
+      record.deployedAt,
+    );
+  }
+
+  async listProfileDeployments(filter: ProfileDeploymentFilter = {}): Promise<ProfileDeploymentRecord[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.profileId) { clauses.push("profile_id = ?"); args.push(filter.profileId); }
+    if (filter.connectionId) { clauses.push("connection_id = ?"); args.push(filter.connectionId); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const values = this.requireDb().prepare(`select * from eval_agent_profile_deployments ${where} order by deployed_at desc limit ?`).all(...args, limit);
+    return values.map((value) => this.deploymentFromRow(row(value)));
+  }
+
+  private deploymentFromRow(value: Record<string, unknown>): ProfileDeploymentRecord {
+    return {
+      id: String(value.id),
+      profileId: String(value.profile_id),
+      revision: Number(value.revision),
+      contentHash: String(value.content_hash),
+      connectionId: String(value.connection_id),
+      agentId: String(value.agent_id),
+      ...(value.version_id ? { versionId: String(value.version_id) } : {}),
+      ...(value.version !== null && value.version !== undefined ? { version: Number(value.version) } : {}),
+      ...(value.deployment_id ? { deploymentId: String(value.deployment_id) } : {}),
+      ...(value.knowledge_base_ids_json ? { knowledgeBaseIds: parseJson<string[]>(value.knowledge_base_ids_json, []) } : {}),
+      status: String(value.status) as ProfileDeploymentRecord["status"],
+      ...(value.error ? { error: String(value.error) } : {}),
+      deployedAt: String(value.deployed_at),
+    };
   }
 
   close(): void {
