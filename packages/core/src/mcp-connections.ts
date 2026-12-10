@@ -178,6 +178,112 @@ export async function resolveMcpConnectionCredentials(
   return { ...record, token: record.encryptedToken ? decryptSecret(record.encryptedToken) : "" };
 }
 
+export interface McpProbeResult {
+  ok: boolean;
+  toolCount: number;
+  tools: string[];
+}
+
+function parseProbePayload(text: string, contentType: string): Record<string, unknown> {
+  const trimmed = text.trim();
+  if (!trimmed) return {};
+  if (contentType.includes("text/event-stream")) {
+    const payloads: Array<Record<string, unknown>> = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      try {
+        const parsed = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
+        payloads.push(parsed);
+      } catch {
+        // Skip keep-alive / partial lines.
+      }
+    }
+    return payloads.find((entry) => "result" in entry || "error" in entry) ?? payloads.at(-1) ?? {};
+  }
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+async function mcpProbePost(
+  url: string,
+  token: string,
+  body: Record<string, unknown>,
+  sessionId?: string,
+): Promise<{ payload: Record<string, unknown>; sessionId: string }> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new Error(`MCP server unreachable at ${url}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const text = await response.text();
+  const payload = parseProbePayload(text, response.headers.get("content-type") ?? "");
+  if (!response.ok) {
+    const rpcError = payload.error && typeof payload.error === "object" ? (payload.error as Record<string, unknown>).message : undefined;
+    const detail = typeof rpcError === "string" ? rpcError : text.trim().slice(0, 160);
+    throw new Error(`MCP server at ${url} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+  }
+  if (payload.error && typeof payload.error === "object") {
+    const message = (payload.error as Record<string, unknown>).message;
+    throw new Error(`MCP server at ${url} error: ${typeof message === "string" ? message : "request failed"}`);
+  }
+  return { payload, sessionId: response.headers.get("mcp-session-id") ?? sessionId ?? "" };
+}
+
+/**
+ * Probe an MCP server directly from the evals process (initialize + tools/list).
+ * This is only a reachability/auth check for the Settings form — it does not
+ * need (or touch) any agent server. Deploy-time connection/materialization
+ * still happens on the target server.
+ */
+export async function probeMcpConnection(
+  resolved: Pick<StoredMcpConnectionConfig, "serverUrl"> & { token: string },
+): Promise<McpProbeResult> {
+  const initialized = await mcpProbePost(resolved.serverUrl, resolved.token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "kasitek-evals", version: "0.2.0" },
+    },
+  });
+  const sessionId = initialized.sessionId;
+  await mcpProbePost(resolved.serverUrl, resolved.token, {
+    jsonrpc: "2.0",
+    method: "notifications/initialized",
+  }, sessionId).catch(() => undefined);
+  const listed = await mcpProbePost(resolved.serverUrl, resolved.token, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/list",
+    params: {},
+  }, sessionId);
+  const result = listed.payload.result && typeof listed.payload.result === "object"
+    ? listed.payload.result as Record<string, unknown>
+    : {};
+  const tools = Array.isArray(result.tools)
+    ? result.tools
+      .map((tool) => tool && typeof tool === "object" ? String((tool as Record<string, unknown>).name ?? "") : "")
+      .filter(Boolean)
+    : [];
+  return { ok: true, toolCount: tools.length, tools };
+}
+
 /** Same slug the agents server uses when materializing `mcp_<slug>` tool names. */
 export function mcpToolSlug(name: string): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);

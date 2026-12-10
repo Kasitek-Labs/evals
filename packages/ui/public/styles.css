@@ -538,6 +538,7 @@ td.bad { color: var(--bad); }
 .mcp-card-url { color: var(--muted, #777); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mcp-add-btn { flex: none; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; line-height: 0; }
 .mcp-add-btn svg { width: 14px; height: 14px; display: block; }
+.mcp-test-btn { flex: none; height: 28px; padding: 0 8px; font-size: 12px; }
 .mcp-plus svg { width: 18px; height: 18px; display: block; }
 .mcp-card-custom { border-style: dashed; cursor: pointer; background: none; color: inherit; font: inherit; text-align: left; width: 100%; }
 .mcp-card-custom .mcp-plus { flex: none; font-size: 20px; line-height: 1; }

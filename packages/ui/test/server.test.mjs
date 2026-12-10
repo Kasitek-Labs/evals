@@ -1090,6 +1090,47 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("probes MCP connections directly without an agent server", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const stub = createServer((request, response) => {
+      const chunks = [];
+      request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      request.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const send = (status, value, headers = {}) => { response.writeHead(status, { "content-type": "application/json", ...headers }); response.end(value ? JSON.stringify(value) : ""); };
+        if (body.method === "initialize") return send(200, { jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2024-11-05" } }, { "mcp-session-id": "session-ui-1" });
+        if (body.method === "notifications/initialized") return send(202, null);
+        if (body.method === "tools/list") return send(200, { jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "echo" }] } });
+        return send(400, { error: "unknown method" });
+      });
+    });
+    await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    const address = stub.address();
+    try {
+      const port = typeof address === "object" && address ? address.port : 0;
+      const created = await json("/api/settings/mcp-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: `Probe ${Date.now()}`, serverUrl: `http://127.0.0.1:${port}/mcp`, authType: "none" }),
+      });
+      expect(created.response.status).toBe(201);
+      const tested = await json(`/api/settings/mcp-connections/${created.body.connection.id}/test`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(tested.response.status).toBe(200);
+      expect(tested.body.toolCount).toBe(1);
+      expect(tested.body.tools).toEqual(["echo"]);
+      await json(`/api/settings/mcp-connections/${created.body.connection.id}`, { method: "DELETE" });
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
   it("starts catalogue OAuth through a connected agent server", async () => {
     const connections = [];
     let oauthStarts = 0;

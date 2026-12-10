@@ -1661,13 +1661,8 @@ export function createUiServer(options = {}) {
         try {
           const resolved = await core.resolveMcpConnectionCredentials(store, id);
           if (!resolved) return send(response, 404, { error: "MCP connection config not found" });
-          const transport = await firstOnlineConnection(core, connectionsPath(root));
-          if (!transport) return send(response, 400, { error: "no online server connection — start/connect a server first to test through it" });
-          const client = new core.AgentServerClient({ baseUrl: transport.baseUrl, apiKey: transport.apiKey });
-          const toolId = await core.ensureMcpConnectionOnServer(client, resolved);
-          const connections = await client.mcpConnections();
-          const connection = connections.find((row) => String(row.id ?? "") && String(row.name ?? "").toLowerCase() === resolved.name.toLowerCase());
-          return send(response, 200, { ok: true, toolId, connectionName: resolved.name, status: String(connection?.status ?? "connected"), toolCount: Number(connection?.tool_count ?? 0) });
+          const result = await core.probeMcpConnection(resolved);
+          return send(response, 200, { ok: true, name: resolved.name, toolCount: result.toolCount, tools: result.tools });
         } catch (error) {
           return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
         }
