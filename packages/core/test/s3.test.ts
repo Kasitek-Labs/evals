@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { S3Client } from "@aws-sdk/client-s3";
+import { CreateBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { S3ArtifactStore } from "../src/artifacts/s3.js";
 
 function fakeClient() {
@@ -67,5 +67,41 @@ describe("S3ArtifactStore", () => {
     const { client } = fakeClient();
     const store = new S3ArtifactStore({ bucket: "b", client });
     expect(() => store.uri("../escape")).toThrow(/invalid artifact key/);
+  });
+});
+
+const liveEndpoint = process.env.EVALS_TEST_S3_ENDPOINT;
+const liveBucket = process.env.EVALS_TEST_S3_BUCKET ?? "evals-test";
+
+describe.skipIf(!liveEndpoint)("S3ArtifactStore live", () => {
+  it("round-trips artifacts against an S3-compatible endpoint", async () => {
+    const config = {
+      region: process.env.EVALS_TEST_S3_REGION ?? "us-east-1",
+      endpoint: liveEndpoint,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: process.env.EVALS_TEST_S3_ACCESS_KEY_ID ?? "minio",
+        secretAccessKey: process.env.EVALS_TEST_S3_SECRET_ACCESS_KEY ?? "minio12345",
+      },
+    };
+    const client = new S3Client(config);
+    await client.send(new CreateBucketCommand({ Bucket: liveBucket })).catch((error: { name?: string }) => {
+      if (error.name !== "BucketAlreadyOwnedByYou" && error.name !== "BucketAlreadyExists") throw error;
+    });
+    const store = new S3ArtifactStore({
+      bucket: liveBucket,
+      region: config.region,
+      endpoint: liveEndpoint,
+      forcePathStyle: true,
+      accessKeyId: config.credentials.accessKeyId,
+      secretAccessKey: config.credentials.secretAccessKey,
+    });
+    const key = `tests/${Date.now()}/artifact.txt`;
+    const stored = await store.put(key, "hello s3");
+    expect(stored.uri).toContain(`s3://${liveBucket}/`);
+    expect(await store.list(`tests`)).toContain(key);
+    expect(Buffer.from(await store.get(key)).toString()).toBe("hello s3");
+    await store.remove(key);
+    expect(await store.list(`tests`)).not.toContain(key);
   });
 });

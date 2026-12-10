@@ -17,3 +17,86 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: evals
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      minio:
+        image: minio/minio:latest
+        env:
+          MINIO_ROOT_USER: minio
+          MINIO_ROOT_PASSWORD: minio12345
+        ports:
+          - 9000:9000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - name: Wait for MinIO
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Run Postgres and S3 integration tests
+        env:
+          EVALS_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/evals
+          EVALS_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          EVALS_TEST_S3_BUCKET: evals-test
+          EVALS_TEST_S3_ACCESS_KEY_ID: minio
+          EVALS_TEST_S3_SECRET_ACCESS_KEY: minio12345
+        run: npx vitest run packages/core/test/postgres.test.ts packages/core/test/s3.test.ts
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the hosted stack
+        env:
+          EVALS_UI_TOKEN: ci-token
+        run: docker compose up -d --build
+      - name: Smoke test the hosted stack
+        env:
+          EVALS_UI_TOKEN: ci-token
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4320/api/health >/dev/null; then break; fi
+            sleep 2
+          done
+          auth="authorization: Bearer ${EVALS_UI_TOKEN}"
+          created=$(curl -fsS -X POST http://127.0.0.1:4320/api/runs \
+            -H "$auth" -H 'content-type: application/json' \
+            -d '{"suite":"suites/smoke/smoke.yaml","target":"targets/fixture.yaml","trials":1}')
+          id=$(echo "$created" | jq -r '.id')
+          for i in $(seq 1 60); do
+            body=$(curl -fsS -H "$auth" "http://127.0.0.1:4320/api/runs/${id}")
+            if echo "$body" | jq -e '.summary' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          echo "$body" | jq -e '.summary.passAt1 == 1'
+          run_id=$(echo "$body" | jq -r '.summary.runId')
+          curl -fsS -H "$auth" "http://127.0.0.1:4320/api/runs/${run_id}/artifacts" | jq -e '.files | length > 0'
+          curl -fsS -H "$auth" "http://127.0.0.1:4320/api/store/runs" | jq -e '.runs | length > 0'
+      - name: Stop the hosted stack
+        if: always()
+        run: docker compose down -v
