@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -736,6 +737,71 @@ describe("Evals UI server", () => {
       await rm(join(process.cwd(), "suites", "captured-ui.yaml"), { force: true });
       await rm(join(process.cwd(), "suites", "references", "captured-ui-task.trajectory.json"), { force: true });
     }
+  });
+
+  it("validates, saves, uploads documents for, and round-trips stored agent profiles", async () => {
+    const listed = await json("/api/agent-profiles");
+    expect(listed.response.status).toBe(200);
+    expect(listed.body.profiles.some((profile) => profile.id === "faq-agent")).toBe(true);
+
+    const invalid = await json("/api/agent-profiles/validate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ draft: { id: "bad", title: "", agent: { name: "", instructions: "", model: { model: "" } } } }),
+    });
+    expect(invalid.response.status).toBe(400);
+    expect(invalid.body.ok).toBe(false);
+
+    const upload = await fetch(`${baseUrl}/api/agent-profiles/new/documents?filename=note.md`, {
+      method: "POST",
+      body: "# Builder note\n",
+    });
+    expect(upload.status).toBe(201);
+    const uploaded = await upload.json();
+    expect(uploaded.document.sha256).toBe(createHash("sha256").update("# Builder note\n").digest("hex"));
+    expect(uploaded.document.name).toBe("note.md");
+
+    const draft = {
+      id: "builder-test-agent",
+      title: "Builder Test",
+      agent: {
+        name: "Builder Test Agent",
+        instructions: "Help politely.",
+        model: { model: "openrouter/free" },
+        knowledgeBases: [{ name: "Notes", documents: [uploaded.document] }],
+      },
+      credentials: [{ name: "api_key", label: "API key", required: false, target: "agent.tools[x].credentials.apiKey" }],
+      requires: { features: ["knowledge_bases"], toolRefs: [] },
+    };
+    const saved = await json("/api/agent-profiles", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ draft }),
+    });
+    expect(saved.response.status).toBe(201);
+    expect(saved.body.profile.id).toBe("builder-test-agent");
+
+    const savedAgain = await json("/api/agent-profiles", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ draft }),
+    });
+    expect(savedAgain.body.createdRevision).toBe(false);
+    expect(savedAgain.body.profile.revision).toBe(saved.body.profile.revision);
+
+    const exported = await fetch(`${baseUrl}/api/agent-profiles/builder-test-agent/export`);
+    expect(exported.status).toBe(200);
+    const zipBytes = new Uint8Array(await exported.arrayBuffer());
+    expect(zipBytes[0]).toBe(0x50);
+    const imported = await fetch(`${baseUrl}/api/agent-profiles/import`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: zipBytes,
+    });
+    expect(imported.status).toBe(201);
+    const importedBody = await imported.json();
+    expect(importedBody.profile.contentHash).toBe(saved.body.profile.contentHash);
+    expect(importedBody.profile.credentials[0]).not.toHaveProperty("value");
   });
 
   it("runs from a standalone data directory", async () => {

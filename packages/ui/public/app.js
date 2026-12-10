@@ -24,6 +24,10 @@ const state = {
   overviewDimension: "passAt1",
   annotations: [],
   releaseExperiment: "",
+  agentProfiles: [],
+  builder: null,
+  builderSavedId: "",
+  builderDirty: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -294,18 +298,20 @@ function renderConnectStatus() {
 
 async function loadBase(options = {}) {
   const healthPath = options.freshHealth ? "/api/connections/health?fresh=1" : "/api/connections/health";
-  const [profiles, suites, connectionPayload, runtimes, results] = await Promise.all([
+  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles] = await Promise.all([
     optionalApi("/api/profiles", { profiles: [] }),
     optionalApi("/api/suites", { suites: [] }),
     optionalApi(healthPath, null),
     optionalApi("/api/runtimes", { runtimes: [] }),
     optionalApi("/api/results", { results: [] }),
+    optionalApi("/api/agent-profiles", { profiles: [] }),
   ]);
   const fallbackConnections = connectionPayload?.connections ? null : await optionalApi("/api/connections", { connections: [] });
   state.profiles = profiles.profiles || [];
   state.suites = suites.suites || [];
   state.connections = connectionPayload?.connections || fallbackConnections?.connections || [];
   state.runtimes = runtimes.runtimes || [];
+  state.agentProfiles = storedProfiles?.profiles || [];
   state.results = results.results || [];
   renderConnectStatus();
 }
@@ -343,7 +349,7 @@ function translateServerError(message, model) {
 function renderProfiles() {
   const grid = $("profiles-grid");
   grid.replaceChildren();
-  $("profiles-empty").hidden = state.profiles.length > 0;
+  $("profiles-empty").hidden = state.profiles.length > 0 || (state.agentProfiles || []).length > 0;
 
   for (const profile of state.profiles) {
     const card = el("article", "profile-card");
@@ -395,6 +401,9 @@ function renderProfiles() {
     card.appendChild(meta);
 
     const actions = el("div", "row-actions profile-actions");
+    const edit = el("a", "button secondary", "Edit");
+    edit.href = `#/profiles/${encodeURIComponent(profile.id)}/edit`;
+    actions.appendChild(edit);
     const open = el("a", "button secondary", "Open");
     open.href = `#/agents/${encodeURIComponent(profile.id)}`;
     actions.appendChild(open);
@@ -404,6 +413,23 @@ function renderProfiles() {
     run.title = profile.suiteId ? "Run this profile" : "Choose a scenario suite in Settings first";
     run.addEventListener("click", () => void openRunForProfile(profile.id));
     actions.appendChild(run);
+    card.appendChild(actions);
+    grid.appendChild(card);
+  }
+
+  for (const stored of state.agentProfiles || []) {
+    if (state.profiles.some((profile) => profile.id === stored.id)) continue;
+    const card = el("article", "profile-card");
+    card.appendChild(el("p", "kicker", "Stored profile"));
+    const title = el("a", "profile-title", stored.title || stored.id);
+    title.href = `#/profiles/${encodeURIComponent(stored.id)}/edit`;
+    card.appendChild(title);
+    card.appendChild(el("p", "profile-agent", `${stored.agent?.name || stored.id} · ${stored.agent?.model?.model || ""}`));
+    card.appendChild(el("p", "profile-meta", `Revision ${stored.revision} · ${String(stored.contentHash || "").slice(0, 8)} · ${stored.source || "stored"}`));
+    const actions = el("div", "row-actions profile-actions");
+    const edit = el("a", "button primary", "Edit");
+    edit.href = `#/profiles/${encodeURIComponent(stored.id)}/edit`;
+    actions.appendChild(edit);
     card.appendChild(actions);
     grid.appendChild(card);
   }
@@ -2713,9 +2739,315 @@ async function openRunDetail(bundle, explicitProfileId) {
   }
 }
 
+function emptyBuilderDraft() {
+  return {
+    id: "",
+    title: "",
+    description: "",
+    agent: {
+      name: "",
+      instructions: "",
+      model: { model: "" },
+      builtinTools: [],
+      tools: [],
+      knowledgeBases: [],
+      metadata: {},
+    },
+    credentials: [],
+    requires: { features: [], toolRefs: [] },
+  };
+}
+
+function builderFromStored(profile) {
+  const draft = JSON.parse(JSON.stringify(profile));
+  draft.agent = draft.agent || {};
+  draft.agent.knowledgeBases = draft.agent.knowledgeBases || [];
+  draft.agent.model = draft.agent.model || { model: "" };
+  draft.credentials = draft.credentials || [];
+  draft.requires = draft.requires || { features: [], toolRefs: [] };
+  return draft;
+}
+
+function builderStatus(message, warn = false) {
+  const element = $("builder-status");
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+  element.classList.toggle("warn", warn);
+}
+
+async function uploadBuilderDocument(blob, filename) {
+  const token = authToken();
+  const profileSegment = encodeURIComponent(state.builderSavedId || state.builder?.id || "new");
+  const response = await fetch(`/api/agent-profiles/${profileSegment}/documents?filename=${encodeURIComponent(filename)}`, {
+    method: "POST",
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: blob,
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+  state.builderDirty = true;
+  return payload.document;
+}
+
+function renderBuilderSlots() {
+  const host = $("builder-slots");
+  host.replaceChildren();
+  const draft = state.builder;
+  if (!draft) return;
+  draft.credentials = draft.credentials || [];
+  draft.credentials.forEach((slot, index) => {
+    const row = el("div", "builder-slot-row");
+    const nameInput = document.createElement("input");
+    nameInput.placeholder = "Slot name (e.g. tavily_api_key)";
+    nameInput.value = slot.name || "";
+    nameInput.addEventListener("input", () => { slot.name = nameInput.value; });
+    const labelInput = document.createElement("input");
+    labelInput.placeholder = "Label shown at deploy";
+    labelInput.value = slot.label || "";
+    labelInput.addEventListener("input", () => { slot.label = labelInput.value; });
+    const targetInput = document.createElement("input");
+    targetInput.placeholder = "Target path (agent.tools[search].credentials.apiKey)";
+    targetInput.value = slot.target || "";
+    targetInput.addEventListener("input", () => { slot.target = targetInput.value; });
+    const requiredLabel = el("label", "", " Required ");
+    const required = document.createElement("input");
+    required.type = "checkbox";
+    required.checked = slot.required === true;
+    required.addEventListener("change", () => { slot.required = required.checked; });
+    requiredLabel.prepend(required);
+    const remove = el("button", "button secondary builder-remove", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      draft.credentials.splice(index, 1);
+      state.builderDirty = true;
+      renderBuilderSlots();
+    });
+    row.append(nameInput, labelInput, targetInput, requiredLabel, remove);
+    host.appendChild(row);
+  });
+  if (draft.credentials.length === 0) {
+    host.appendChild(el("p", "field-hint", "No credential slots declared. Tools that need secrets declare a slot here; values are only asked for at deploy time."));
+  }
+}
+
+function renderBuilderKnowledge() {
+  const host = $("builder-kbs");
+  host.replaceChildren();
+  const draft = state.builder;
+  if (!draft) return;
+  draft.agent.knowledgeBases = draft.agent.knowledgeBases || [];
+  draft.agent.knowledgeBases.forEach((kb, kbIndex) => {
+    const block = el("div", "builder-kb");
+    const nameInput = document.createElement("input");
+    nameInput.placeholder = "Knowledge base name";
+    nameInput.value = kb.name || "";
+    nameInput.addEventListener("input", () => { kb.name = nameInput.value; });
+    const descInput = document.createElement("input");
+    descInput.placeholder = "Description (optional)";
+    descInput.value = kb.description || "";
+    descInput.addEventListener("input", () => { kb.description = descInput.value || undefined; });
+    const citation = document.createElement("select");
+    for (const optionValue of ["", "none", "document", "link", "detailed"]) {
+      const option = document.createElement("option");
+      option.value = optionValue;
+      option.textContent = optionValue || "Citation mode (default)";
+      citation.appendChild(option);
+    }
+    citation.value = kb.citationMode || "";
+    citation.addEventListener("change", () => { kb.citationMode = citation.value || undefined; });
+    const removeKb = el("button", "button secondary builder-remove", "Remove knowledge base");
+    removeKb.type = "button";
+    removeKb.addEventListener("click", () => {
+      draft.agent.knowledgeBases.splice(kbIndex, 1);
+      state.builderDirty = true;
+      renderBuilderKnowledge();
+    });
+    const head = el("div", "builder-doc-row");
+    head.append(nameInput, descInput, citation, removeKb);
+    block.appendChild(head);
+
+    for (const [docIndex, doc] of (kb.documents || []).entries()) {
+      const row = el("div", "builder-doc-row");
+      row.appendChild(el("span", "doc-name", doc.name));
+      row.appendChild(el("span", "row-sub", `${doc.mimeType || "document"} · ${doc.sizeBytes ?? "?"} bytes`));
+      const remove = el("button", "button secondary builder-remove", "Remove");
+      remove.type = "button";
+      remove.addEventListener("click", () => {
+        kb.documents.splice(docIndex, 1);
+        state.builderDirty = true;
+        renderBuilderKnowledge();
+      });
+      row.appendChild(remove);
+      block.appendChild(row);
+    }
+
+    const uploadLabel = el("label", "button secondary", "Upload files");
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.multiple = true;
+    fileInput.hidden = true;
+    fileInput.addEventListener("change", async () => {
+      try {
+        for (const file of [...(fileInput.files || [])]) {
+          kb.documents.push(await uploadBuilderDocument(file, file.name));
+        }
+        renderBuilderKnowledge();
+        builderStatus(`Uploaded ${fileInput.files?.length || 0} document(s) to ${kb.name || "knowledge base"}.`);
+      } catch (error) {
+        builderStatus(error.message, true);
+      }
+      fileInput.value = "";
+    });
+    uploadLabel.appendChild(fileInput);
+    block.appendChild(uploadLabel);
+
+    const pasteName = document.createElement("input");
+    pasteName.placeholder = "Pasted document name (e.g. policy.md)";
+    const pasteText = document.createElement("textarea");
+    pasteText.rows = 3;
+    pasteText.placeholder = "Paste document text…";
+    const addPaste = el("button", "button secondary", "Add pasted document");
+    addPaste.type = "button";
+    addPaste.addEventListener("click", async () => {
+      const name = pasteName.value.trim();
+      if (!name || !pasteText.value.trim()) {
+        builderStatus("Give the pasted document a name and some text first.", true);
+        return;
+      }
+      try {
+        kb.documents.push(await uploadBuilderDocument(new Blob([pasteText.value], { type: "text/plain" }), name));
+        renderBuilderKnowledge();
+        builderStatus(`Added ${name}.`);
+      } catch (error) {
+        builderStatus(error.message, true);
+      }
+    });
+    const pasteRow = el("div");
+    pasteRow.append(pasteName, pasteText, addPaste);
+    block.appendChild(pasteRow);
+    host.appendChild(block);
+  });
+  if (draft.agent.knowledgeBases.length === 0) {
+    host.appendChild(el("p", "field-hint", "No knowledge bases yet. Add one to attach documents the agent can ground answers in."));
+  }
+}
+
+function renderBuilder() {
+  const draft = state.builder;
+  if (!draft) return;
+  const savedId = state.builderSavedId || "";
+  $("builder-title").textContent = savedId ? (draft.title || savedId) : "New profile";
+  $("builder-breadcrumb").textContent = savedId ? (draft.title || savedId) : "New profile";
+  $("builder-sub").textContent = savedId
+    ? `Revision ${draft.revision ?? "—"} · ${String(draft.contentHash || "").slice(0, 12)} · stored in evals`
+    : "Create a stored agent profile, then deploy it to a server when ready.";
+  $("builder-id").value = draft.id || "";
+  $("builder-id").disabled = Boolean(savedId);
+  $("builder-title-input").value = draft.title || "";
+  $("builder-agent-name").value = draft.agent?.name || "";
+  $("builder-model").value = draft.agent?.model?.model || "";
+  $("builder-instructions").value = draft.agent?.instructions || "";
+  $("builder-description").value = draft.description || "";
+  $("builder-builtins").value = (draft.agent?.builtinTools || []).join(", ");
+  $("builder-tools-json").value = draft.agent?.tools?.length ? JSON.stringify(draft.agent.tools, null, 2) : "";
+  $("builder-limits").value = draft.agent?.limits ? JSON.stringify(draft.agent.limits, null, 2) : "";
+  $("builder-session").value = draft.agent?.sessionPolicy ? JSON.stringify(draft.agent.sessionPolicy, null, 2) : "";
+  $("builder-eval-suite").value = draft.agent?.metadata?.evalSuite || "";
+  for (const box of document.querySelectorAll(".builder-feature")) {
+    box.checked = (draft.requires?.features || []).includes(box.value);
+  }
+  $("builder-toolrefs").value = (draft.requires?.toolRefs || []).join(", ");
+  $("builder-export").disabled = !savedId;
+  renderBuilderSlots();
+  renderBuilderKnowledge();
+}
+
+function collectBuilderDraft() {
+  const draft = state.builder;
+  if (!draft) throw new Error("No profile is being edited.");
+  const parseJsonField = (id, label) => {
+    const text = $(id).value.trim();
+    if (!text) return undefined;
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`${label} is not valid JSON.`);
+    }
+  };
+  const tools = parseJsonField("builder-tools-json", "Custom tools");
+  if (tools !== undefined && !Array.isArray(tools)) throw new Error("Custom tools must be a JSON array.");
+  const limits = parseJsonField("builder-limits", "Limits");
+  const sessionPolicy = parseJsonField("builder-session", "Session policy");
+  const evalSuite = $("builder-eval-suite").value.trim();
+  const metadata = { ...(draft.agent?.metadata || {}) };
+  if (evalSuite) metadata.evalSuite = evalSuite;
+  else delete metadata.evalSuite;
+  const features = [...document.querySelectorAll(".builder-feature:checked")].map((box) => box.value);
+  const toolRefs = $("builder-toolrefs").value.split(",").map((value) => value.trim()).filter(Boolean);
+  return {
+    id: $("builder-id").value.trim(),
+    title: $("builder-title-input").value.trim(),
+    description: $("builder-description").value.trim() || undefined,
+    agent: {
+      name: $("builder-agent-name").value.trim(),
+      instructions: $("builder-instructions").value,
+      model: { model: $("builder-model").value.trim() },
+      builtinTools: $("builder-builtins").value.split(",").map((value) => value.trim()).filter(Boolean),
+      ...(tools !== undefined ? { tools } : {}),
+      knowledgeBases: draft.agent.knowledgeBases || [],
+      ...(limits !== undefined ? { limits } : {}),
+      ...(sessionPolicy !== undefined ? { sessionPolicy } : {}),
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    },
+    credentials: draft.credentials || [],
+    requires: { features, toolRefs },
+  };
+}
+
+async function openProfileBuilder(id) {
+  state.builderDirty = false;
+  if (id) {
+    try {
+      const payload = await api(`/api/agent-profiles/${encodeURIComponent(id)}`);
+      state.builder = builderFromStored(payload.profile);
+      state.builderSavedId = payload.profile.id;
+    } catch (error) {
+      state.builder = emptyBuilderDraft();
+      state.builderSavedId = "";
+      setTimeout(() => builderStatus(error.message, true), 0);
+    }
+  } else {
+    state.builder = emptyBuilderDraft();
+    state.builderSavedId = "";
+  }
+  renderBuilder();
+}
+
 async function route() {
   const { segments, query } = parseRoute();
   const root = segments[0] || "agents";
+  if (state.builderDirty && root !== "profiles") {
+    if (!window.confirm("Discard unsaved profile changes?")) {
+      location.hash = state.builderSavedId
+        ? `#/profiles/${encodeURIComponent(state.builderSavedId)}/edit`
+        : "#/profiles/new";
+      return;
+    }
+    state.builderDirty = false;
+  }
+  if (root === "profiles" && segments[1] === "new") {
+    await loadBase();
+    showView("profile-builder");
+    await openProfileBuilder();
+    return;
+  }
+  if (root === "profiles" && segments[1] && segments[2] === "edit") {
+    await loadBase();
+    showView("profile-builder");
+    await openProfileBuilder(decodeURIComponent(segments[1]));
+    return;
+  }
   if (root === "agents" && !segments[1]) {
     await loadBase();
     renderProfiles();
@@ -2764,6 +3096,94 @@ function bind() {
       toast("Profiles refreshed.");
     } catch (error) {
       toast(translateServerError(error.message));
+    }
+  });
+  $("builder-form")?.addEventListener("input", () => { state.builderDirty = true; });
+  $("builder-add-slot")?.addEventListener("click", () => {
+    if (!state.builder) return;
+    state.builder.credentials = state.builder.credentials || [];
+    state.builder.credentials.push({ name: "", label: "", required: false, target: "" });
+    state.builderDirty = true;
+    renderBuilderSlots();
+  });
+  $("builder-add-kb")?.addEventListener("click", () => {
+    if (!state.builder) return;
+    state.builder.agent.knowledgeBases = state.builder.agent.knowledgeBases || [];
+    state.builder.agent.knowledgeBases.push({ name: "", documents: [] });
+    state.builderDirty = true;
+    renderBuilderKnowledge();
+  });
+  $("builder-validate")?.addEventListener("click", async () => {
+    try {
+      const draft = collectBuilderDraft();
+      const result = await api("/api/agent-profiles/validate", { method: "POST", body: { draft } });
+      builderStatus(result.ok ? "Draft is valid." : "Draft is invalid.", !result.ok);
+    } catch (error) {
+      builderStatus(error.message, true);
+    }
+  });
+  $("builder-save")?.addEventListener("click", async () => {
+    try {
+      const draft = collectBuilderDraft();
+      const result = await api("/api/agent-profiles", { method: "POST", body: { draft } });
+      state.builder = builderFromStored(result.profile);
+      state.builderSavedId = result.profile.id;
+      state.builderDirty = false;
+      renderBuilder();
+      builderStatus(`Saved ${result.profile.id} revision ${result.profile.revision}.`);
+      toast(`Saved ${result.profile.id} r${result.profile.revision}.`);
+      await loadBase();
+    } catch (error) {
+      builderStatus(error.message, true);
+    }
+  });
+  $("builder-export")?.addEventListener("click", async () => {
+    const id = state.builderSavedId;
+    if (!id) return;
+    try {
+      const token = authToken();
+      const response = await fetch(`/api/agent-profiles/${encodeURIComponent(id)}/export`, {
+        headers: { ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = el("a");
+      link.href = url;
+      link.download = `${id}.bundle.zip`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      builderStatus(error.message, true);
+    }
+  });
+  $("builder-import-file")?.addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const token = authToken();
+      const response = await fetch("/api/agent-profiles/import", {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: await file.arrayBuffer(),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      state.builder = builderFromStored(payload.profile);
+      state.builderSavedId = payload.profile.id;
+      state.builderDirty = false;
+      renderBuilder();
+      builderStatus(`Imported ${payload.profile.id} revision ${payload.profile.revision}.`);
+      await loadBase();
+    } catch (error) {
+      builderStatus(error.message, true);
     }
   });
   $("agent-run").addEventListener("click", () => openRunDialog());
