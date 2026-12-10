@@ -1398,6 +1398,18 @@ export function createUiServer(options = {}) {
         });
         return send(response, 202, { id: launched.id });
       }
+      if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/status") && request.method === "GET") {
+        const id = url.pathname.slice("/api/runs/".length, -"/status".length);
+        const run = runs.get(id);
+        if (!run) return send(response, 404, { error: "run not found" });
+        return send(response, 200, {
+          id: run.id,
+          status: run.status,
+          summary: run.summary,
+          bundle: run.bundle,
+          profileId: run.profileId,
+        });
+      }
       if (url.pathname.startsWith("/api/runs/") && request.method === "GET") {
         const id = url.pathname.slice("/api/runs/".length);
         const run = runs.get(id);
