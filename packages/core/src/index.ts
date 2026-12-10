@@ -16,6 +16,7 @@ export * from "./regression.js";
 export * from "./trace-diff.js";
 export * from "./capture.js";
 export * from "./profile-bundle.js";
+export * from "./profile-deploy.js";
 export * from "./datasets.js";
 export * from "./compare.js";
 export * from "./agent-server.js";

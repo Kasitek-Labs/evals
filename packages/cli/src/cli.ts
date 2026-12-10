@@ -12,6 +12,7 @@ import {
   type TrialResult,
 } from "@kasitek/evals-contracts";
 import {
+  AgentServerClient,
   EvalRunner,
   RunBundleReader,
   analyzeRegression,
@@ -22,6 +23,7 @@ import {
   connectAgentServer,
   createArtifactStore,
   createEvalStore,
+  deployStoredProfile,
   diffAtifTrajectories,
   gradeTrial,
   exportProfileBundle,
@@ -36,6 +38,7 @@ import {
   managedRuntimeLogs,
   loadSuite,
   persistRegressions,
+  preflightProfileDeploy,
   publicConnection,
   resolveAgentTarget,
   startManagedRuntime,
@@ -93,7 +96,7 @@ function usage(): string {
   evals profile show <id> [--json]
   evals profile import <bundleDirOrZipOrJson> [--json]
   evals profile export <id> [--out DIR_OR_ZIP] [--json]
-  evals profile apply <file> --connection <id> [--json]
+  evals profile apply <fileOrProfileId> --connection <id> [--set-credential name=value] [--preflight-only] [--json]
   evals runtime start [--keep] [--json]
   evals runtime list [--json]
   evals runtime stop <id> [--keep-volumes] [--json]
@@ -256,17 +259,64 @@ async function profileCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0] ?? "list";
 
   if (action === "apply") {
-    const profilePath = parsed.positionals[1];
+    const target = parsed.positionals[1];
     const connectionId = flag(parsed.flags, "connection");
-    if (!profilePath || !connectionId) throw new CliError("profile apply requires <file> and --connection <id>", 2);
-    // Best effort: record the file profile in the store before applying it.
+    if (!target || !connectionId) throw new CliError("profile apply requires <fileOrProfileId> and --connection <id>", 2);
     const { store, artifacts } = await openProfileStore(parsed.flags);
     try {
-      await importFileProfile(store, artifacts, resolve(profilePath)).catch(() => undefined);
+      const isFile = await stat(resolve(target)).then((info) => info.isFile()).catch(() => false);
+      if (!isFile) {
+        const stored = await store.getAgentProfile(target);
+        if (!stored) throw new CliError(`agent profile not found: ${target}`, 2);
+        const credentials: Record<string, string> = {};
+        for (const entry of flagAll(parsed.flags, "set-credential")) {
+          const separator = entry.indexOf("=");
+          if (separator <= 0) throw new CliError(`invalid --set-credential (expected name=value): ${entry}`, 2);
+          credentials[entry.slice(0, separator)] = entry.slice(separator + 1);
+        }
+        const connection = (await loadConnections()).find((item) => item.id === connectionId);
+        if (!connection) throw new CliError(`connection not found: ${connectionId}`, 2);
+        const client = new AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+        if (has(parsed.flags, "preflight-only")) {
+          const preflight = await preflightProfileDeploy({ stored, connection, artifacts, credentials, client });
+          if (jsonMode(parsed.flags)) {
+            console.log(JSON.stringify({ ok: preflight.ok, data: preflight }));
+          } else {
+            for (const check of preflight.checks) console.log(`${check.ok ? "ok  " : "FAIL"} ${check.name} — ${check.detail}`);
+            console.log(preflight.ok ? "preflight passed" : "preflight failed");
+          }
+          return preflight.ok ? 0 : 1;
+        }
+        let lastBucket = -1;
+        let lastPhase = "";
+        const deployed = await deployStoredProfile(store, artifacts, target, {
+          connectionId,
+          credentials,
+          client,
+          onProgress: (event) => {
+            if (jsonMode(parsed.flags)) return;
+            const bucket = Math.floor(event.percent / 10);
+            if (event.phase !== lastPhase || bucket !== lastBucket) {
+              lastPhase = event.phase;
+              lastBucket = bucket;
+              console.error(`${event.phase}… ${event.percent}%`);
+            }
+          },
+        });
+        const result = deployed.result;
+        if (jsonMode(parsed.flags)) {
+          console.log(JSON.stringify({ ok: true, data: { deployment: deployed.deployment, preflight: deployed.preflight, result } }));
+        } else {
+          console.log(`applied ${result.profileId} -> agent ${result.agentId} v${result.version} (${result.createdAgent ? "created" : result.createdVersion ? "new version" : "unchanged"})`);
+        }
+        return 0;
+      }
+      // Best effort: record the file profile in the store before applying it.
+      await importFileProfile(store, artifacts, resolve(target)).catch(() => undefined);
     } finally {
       await store.close();
     }
-    const result = await applyAgentProfile({ connectionId, profilePath });
+    const result = await applyAgentProfile({ connectionId, profilePath: target });
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
     else console.log(`applied ${result.profileId} -> agent ${result.agentId} v${result.version} (${result.createdAgent ? "created" : result.createdVersion ? "new version" : "unchanged"})`);
     return 0;
