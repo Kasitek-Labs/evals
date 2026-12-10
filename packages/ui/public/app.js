@@ -4394,7 +4394,7 @@ function deriveMcpName(serverUrl) {
   try {
     const hostname = new URL(serverUrl).hostname;
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return `MCP ${hostname}`;
-    const parts = hostname.split(".").filter((part) => part && part !== "mcp");
+    const parts = hostname.split(".").filter((part) => part && !["mcp", "api", "www"].includes(part));
     const base = (parts[0] || "mcp").replace(/[^a-z0-9-]/gi, "-");
     return base.charAt(0).toUpperCase() + base.slice(1);
   } catch {
@@ -4408,7 +4408,7 @@ function openMcpForm() {
   $("settings-mcp-token").value = "";
   $("settings-mcp-risk").checked = false;
   openDialog("mcp-custom-dialog");
-  setTimeout(() => $("settings-mcp-url").focus(), 0);
+  setTimeout(() => $("settings-mcp-name").focus(), 0);
 }
 
 async function saveMcpForm() {
@@ -4447,7 +4447,7 @@ async function saveMcpForm() {
       renderSettingsMcpCatalogue();
       renderBuilderMcpCatalogue();
     } catch (error) {
-      mcpSettingsStatus(`Saved ${saved.name}. ${error.message}`, true);
+      mcpSettingsStatus(`Saved ${saved.name}. Connect failed: ${error.message}`, true);
     }
   } catch (error) {
     mcpSettingsStatus(error.message, true);
@@ -4665,6 +4665,12 @@ function bind() {
     void saveWebSearchForm();
   });
   $("mcp-add")?.addEventListener("click", () => openMcpForm());
+  $("settings-mcp-url")?.addEventListener("input", () => {
+    const nameInput = $("settings-mcp-name");
+    if (nameInput && !nameInput.value.trim()) {
+      nameInput.value = deriveMcpName($("settings-mcp-url").value.trim());
+    }
+  });
   $("mcp-custom-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     void saveMcpForm();
