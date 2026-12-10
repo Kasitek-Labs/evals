@@ -3253,7 +3253,10 @@ function setBuilderStep(step, focus = true) {
   const back = $("builder-back");
   const next = $("builder-next");
   if (back) back.hidden = stepIndex <= 0;
-  if (next) next.hidden = stepIndex >= BUILDER_STEPS.length - 1;
+  if (next) {
+    next.hidden = false;
+    next.textContent = stepIndex >= BUILDER_STEPS.length - 1 ? "Complete" : "Next";
+  }
   for (const section of document.querySelectorAll(".builder-step")) {
     section.hidden = section.dataset.step !== step;
   }
@@ -4770,7 +4773,12 @@ function bind() {
   }
   $("builder-next")?.addEventListener("click", () => {
     const index = BUILDER_STEPS.indexOf(state.builderStep);
-    if (index >= 0 && index < BUILDER_STEPS.length - 1) setBuilderStep(BUILDER_STEPS[index + 1]);
+    if (index < 0) return;
+    if (index >= BUILDER_STEPS.length - 1) {
+      $("builder-save")?.click();
+      return;
+    }
+    setBuilderStep(BUILDER_STEPS[index + 1]);
   });
   $("builder-back")?.addEventListener("click", () => {
     const index = BUILDER_STEPS.indexOf(state.builderStep);
