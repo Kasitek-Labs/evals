@@ -265,18 +265,26 @@ function onlineConnections() {
   return state.connections.filter((connection) => connection.health?.status === "online");
 }
 
+function currentConnection() {
+  const preferredId = state.profile?.settings?.connectionId;
+  return state.connections.find((connection) => connection.id === preferredId && connection.health?.status === "online")
+    || onlineConnections()[0];
+}
+
 function renderConnectStatus() {
   const online = onlineConnections();
-  const label = online.length > 0
-    ? (online.length === 1 ? "Connected" : `${online.length} connected`)
+  const current = currentConnection();
+  const label = current
+    ? `Connected · ${displayServerLabel(current)}`
     : (state.connections.length > 0 ? "Reconnect" : "Connect");
   const button = $("connect-open");
   $("connect-label").textContent = label;
+  button.title = current ? current.baseUrl : "";
   $("connect-dot").className = `status-dot ${online.length > 0 ? "online" : ""}`;
   button.classList.toggle("primary", online.length === 0);
   button.classList.toggle("secondary", online.length > 0);
   if (!state.profile?.profile?.id) return;
-  const selected = state.connections.find((connection) => connection.id === state.profile.settings?.connectionId);
+  const selected = state.connections.find((connection) => connection.id === state.profile.settings?.connectionId) || current;
   const selectedOnline = selected?.health?.status === "online";
   $("agent-connect-label").textContent = selected
     ? (selectedOnline ? `Connected · ${displayServerLabel(selected)}` : "Reconnect")
@@ -479,7 +487,7 @@ function renderConnectSheet() {
   const list = $("server-list");
   if (!list) return;
   list.replaceChildren();
-  const selectedId = state.profile?.settings?.connectionId;
+  const current = currentConnection();
   const runtimeByConnection = new Map(
     (state.runtimes || []).filter((runtime) => runtime.connectionId).map((runtime) => [runtime.connectionId, runtime]),
   );
@@ -493,7 +501,7 @@ function renderConnectSheet() {
 
   for (const entry of entries) {
     const { connection, runtime } = entry;
-    const selected = Boolean(connection && selectedId === connection.id);
+    const selected = Boolean(connection && current?.id === connection.id);
     const row = el("div", `server-row${selected ? " selected" : ""}`);
     row.appendChild(el("span", `server-radio${selected ? " on" : ""}`));
 
@@ -524,12 +532,39 @@ function renderConnectSheet() {
     if (connection?.health?.error) statusPill.title = connection.health.error;
     row.appendChild(statusPill);
 
+    const removeConnection = async () => {
+      try {
+        await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
+        toast("Server removed.");
+        await loadBase({ freshHealth: true });
+        renderConnectSheet();
+        await refreshCurrentAgent();
+      } catch (error) {
+        toast(translateServerError(error.message));
+      }
+    };
+
     const group = el("div", "row-actions");
-    if (connection?.health?.status === "online" && state.profile?.profile?.id) {
-      const use = el("button", selected ? "button primary" : "button secondary", "Use");
-      use.type = "button";
-      use.addEventListener("click", () => void useConnection(connection));
-      group.appendChild(use);
+    if (connection?.health?.status === "online") {
+      if (selected) {
+        const inUse = el("button", "button primary", "In use");
+        inUse.type = "button";
+        inUse.disabled = true;
+        group.appendChild(inUse);
+        const disconnect = el("button", "button secondary", "Disconnect");
+        disconnect.type = "button";
+        disconnect.addEventListener("click", async () => {
+          disconnect.disabled = true;
+          disconnect.textContent = "Disconnecting…";
+          await removeConnection();
+        });
+        group.appendChild(disconnect);
+      } else if (state.profile?.profile?.id) {
+        const use = el("button", "button secondary", "Use");
+        use.type = "button";
+        use.addEventListener("click", () => void useConnection(connection));
+        group.appendChild(use);
+      }
     }
     if (connection && connection.health?.status !== "online") {
       const reconnect = el("button", "button secondary", "Reconnect");
@@ -591,20 +626,10 @@ function renderConnectSheet() {
       });
       menuItems.push(logs);
     }
-    if (connection) {
+    if (connection && !(selected && connection.health?.status === "online")) {
       const remove = el("button", "menu-item", connection.health?.status === "online" ? "Disconnect" : "Remove");
       remove.type = "button";
-      remove.addEventListener("click", async () => {
-        try {
-          await api(`/api/connections/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
-          toast("Server removed.");
-          await loadBase({ freshHealth: true });
-          renderConnectSheet();
-          await refreshCurrentAgent();
-        } catch (error) {
-          toast(translateServerError(error.message));
-        }
-      });
+      remove.addEventListener("click", () => void removeConnection());
       menuItems.push(remove);
     }
     if (menuItems.length > 0) {
