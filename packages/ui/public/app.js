@@ -4309,6 +4309,11 @@ function renderSettingsMcp() {
       el("span", "mcp-card-url", conn.serverUrl),
     );
     card.append(mcpIconNode(null, (conn.name || "?").slice(0, 1)), main);
+    const testBtn = el("button", "button secondary mcp-test-btn", "Test");
+    testBtn.type = "button";
+    testBtn.title = `Probe ${conn.name} directly (no server needed)`;
+    testBtn.addEventListener("click", () => void testVaultMcp(conn));
+    card.appendChild(testBtn);
     const remove = el("button", "button secondary mcp-add-btn");
     remove.innerHTML = X_ICON_SVG;
     remove.type = "button";
@@ -4390,6 +4395,16 @@ function openMcpSetupForm(entry) {
 
 function renderSettingsMcpConnections() { renderSettingsMcp(); }
 
+async function testVaultMcp(conn) {
+  try {
+    mcpSettingsStatus(`Probing ${conn.name}…`);
+    const result = await api(`/api/settings/mcp-connections/${encodeURIComponent(conn.id)}/test`, { method: "POST", body: {} });
+    mcpSettingsStatus(`${conn.name}: reachable — ${result.toolCount ?? 0} tool(s).`);
+  } catch (error) {
+    mcpSettingsStatus(`${conn.name}: probe failed — ${error.message}`, true);
+  }
+}
+
 function deriveMcpName(serverUrl) {
   try {
     const hostname = new URL(serverUrl).hostname;
@@ -4441,13 +4456,13 @@ async function saveMcpForm() {
     renderBuilderMcpConnections();
     try {
       const tested = await api(`/api/settings/mcp-connections/${encodeURIComponent(saved.id)}/test`, { method: "POST", body: {} });
-      mcpSettingsStatus(`${saved.name}: connected — ${tested.toolCount ?? 0} tool(s).`);
-      toast(`${saved.name} connected.`);
+      mcpSettingsStatus(`${saved.name}: saved — probe found ${tested.toolCount ?? 0} tool(s).`);
+      toast(`${saved.name} saved.`);
       await refreshServerMcp();
       renderSettingsMcpCatalogue();
       renderBuilderMcpCatalogue();
     } catch (error) {
-      mcpSettingsStatus(`Saved ${saved.name}. Connect failed: ${error.message}`, true);
+      mcpSettingsStatus(`${saved.name}: saved. Probe failed: ${error.message}`, true);
     }
   } catch (error) {
     mcpSettingsStatus(error.message, true);

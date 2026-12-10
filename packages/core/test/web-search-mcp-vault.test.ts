@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   createMcpConnectionConfig,
   publicMcpConnectionConfig,
+  probeMcpConnection,
   resolveMcpConnectionCredentials,
   updateMcpConnectionConfig,
 } from "../src/mcp-connections.js";
@@ -172,6 +173,62 @@ describe("testWebSearchProvider (direct provider test)", () => {
       const port = typeof address === "object" && address ? address.port : 0;
       await expect(testWebSearchProvider("tavily", "bad-key-9999", `http://127.0.0.1:${port}`))
         .rejects.toThrow(/Tavily rejected the test request \(HTTP 401\)/);
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+    }
+  });
+});
+
+describe("probeMcpConnection (direct, no agent server)", () => {
+  it("initializes and lists tools against a stub MCP server", async () => {
+    const seenSessions: Array<string | undefined> = [];
+    const seenAuth: Array<string | undefined> = [];
+    const stub = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      request.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { id?: number; method?: string };
+        seenAuth.push(request.headers.authorization);
+        seenSessions.push(request.headers["mcp-session-id"] as string | undefined);
+        if (body.method === "initialize") {
+          response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "session-1" });
+          response.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "stub", version: "1" } } }));
+        } else if (body.method === "notifications/initialized") {
+          response.writeHead(202);
+          response.end();
+        } else if (body.method === "tools/list") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "search" }, { name: "fetch" }] } }));
+        } else {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: "unknown method" }));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = stub.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      const result = await probeMcpConnection({ serverUrl: `http://127.0.0.1:${port}/mcp`, token: "probe-key-1" });
+      expect(result).toEqual({ ok: true, toolCount: 2, tools: ["search", "fetch"] });
+      expect(seenAuth[0]).toBe("Bearer probe-key-1");
+      expect(seenSessions.at(-1)).toBe("session-1");
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+    }
+  });
+
+  it("surfaces HTTP rejections (e.g. missing API key) without container DNS involvement", async () => {
+    const stub = createServer((_request, response) => {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "UNAUTHORIZED", message: "An agent key is required" }));
+    });
+    await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = stub.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      await expect(probeMcpConnection({ serverUrl: `http://127.0.0.1:${port}/mcp`, token: "" }))
+        .rejects.toThrow(/returned HTTP 401/);
     } finally {
       await new Promise((resolve) => stub.close(() => resolve()));
     }
