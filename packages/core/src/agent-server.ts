@@ -359,6 +359,77 @@ export class AgentServerClient {
     return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
   }
 
+  async createSession(input: { deploymentId?: string; agentId?: string; model?: string | null; title?: string | null }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request("/v1/sessions", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async getSession(id: string, options: { limit?: number; before?: number } = {}): Promise<Record<string, unknown>> {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.before !== undefined) query.set("before", String(options.before));
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}${suffix}`);
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async patchSession(id: string, input: { model?: string | null; title?: string | null }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.session && typeof value.session === "object" ? value.session as Record<string, unknown> : value;
+  }
+
+  async sendSessionMessage(id: string, input: { content: string; idempotencyKey?: string; model?: string | null }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async cancelSession(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({}) });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async closeSession(id: string): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}/close`, { method: "POST", body: JSON.stringify({}) });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
+  async sessionActivity(id: string, options: { after?: string; limit?: number } = {}): Promise<Array<Record<string, unknown>>> {
+    const query = new URLSearchParams();
+    if (options.after) query.set("after", options.after);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    const { payload } = await this.request(`/v1/sessions/${encodeURIComponent(id)}/activity${suffix}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.events) ? value.events : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async sessionApprovals(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    const query = new URLSearchParams({ sessionId, status: "pending", limit: "50" });
+    const { payload } = await this.request(`/v1/approvals?${query.toString()}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.approvals) ? value.approvals : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async decideApproval(id: string, input: { approved: boolean; scope?: string }): Promise<Record<string, unknown>> {
+    const { payload } = await this.request(`/v1/approvals/${encodeURIComponent(id)}/decision`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  }
+
   async createTool(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { payload } = await this.request("/v1/tools", {
       method: "POST",

@@ -557,6 +557,18 @@ export function createUiServer(options = {}) {
     })();
     return storePromise;
   };
+  async function chatClientFor(profileId, connectionId) {
+    const store = await getStore();
+    const stored = await store.getAgentProfile(profileId);
+    if (!stored) throw Object.assign(new Error("agent profile not found"), { statusCode: 404 });
+    const connection = await core.getConnection(String(connectionId ?? ""), connectionsPath(root));
+    if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+    const deployments = await store.listProfileDeployments({ profileId, connectionId: connection.id, status: "deployed", limit: 1 });
+    const deployment = deployments[0];
+    if (!deployment) throw Object.assign(new Error("profile is not deployed to this server yet — deploy it first"), { statusCode: 400 });
+    return { store, stored, connection, deployment, client: new core.AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey }) };
+  }
+
   let artifactStorePromise;
   const getArtifactStore = () => {
     artifactStorePromise ??= core.createArtifactStore({ root: resultsDir });
@@ -1351,9 +1363,9 @@ export function createUiServer(options = {}) {
         const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50));
         return send(response, 200, { deployments: await store.listProfileDeployments({ profileId: id, limit }) });
       }
-      if (url.pathname.startsWith("/api/agent-profiles/") && request.method === "GET") {
+      if (url.pathname.startsWith("/api/agent-profiles/") && request.method === "GET" && !url.pathname.slice("/api/agent-profiles/".length).includes("/")) {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length));
-        if (!id || id.includes("/")) return send(response, 404, { error: "agent profile not found" });
+        if (!id) return send(response, 404, { error: "agent profile not found" });
         const store = await getStore();
         const profile = await store.getAgentProfile(id);
         if (!profile) return send(response, 404, { error: "agent profile not found" });
@@ -1373,6 +1385,125 @@ export function createUiServer(options = {}) {
         const credentials = input.credentials && typeof input.credentials === "object" ? input.credentials : {};
         const preflight = await core.preflightProfileDeploy({ stored, connection, artifacts, credentials, client, store });
         return send(response, 200, { preflight });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/") && request.method === "GET" && url.pathname.endsWith("/approvals")) {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length).split("/")[0]);
+        const { client } = await chatClientFor(profileId, url.searchParams.get("connectionId") ?? "");
+        const sessionId = url.searchParams.get("sessionId") ?? "";
+        if (!sessionId) return send(response, 400, { error: "sessionId is required" });
+        return send(response, 200, { approvals: await client.sessionApprovals(sessionId) });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/approvals/") && url.pathname.endsWith("/decision") && request.method === "POST") {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const profileId = decodeURIComponent(rest[0]);
+        const approvalId = decodeURIComponent(rest[3]);
+        const input = await body(request);
+        const { client } = await chatClientFor(profileId, String(input.connectionId ?? ""));
+        if (typeof input.approved !== "boolean") return send(response, 400, { error: "approved must be boolean" });
+        return send(response, 200, await client.decideApproval(approvalId, { approved: input.approved, ...(typeof input.scope === "string" ? { scope: input.scope } : {}) }));
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions") && request.method === "POST" && url.pathname.endsWith("/chat/sessions")) {
+        const profileId = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length).split("/")[0]);
+        const input = await body(request);
+        const { deployment, client } = await chatClientFor(profileId, String(input.connectionId ?? ""));
+        const model = input.model !== undefined && input.model !== null ? String(input.model).trim() : undefined;
+        if (model !== undefined && (!model || model.length > 128)) return send(response, 400, { error: "model must be a non-empty string" });
+        const session = await client.createSession({
+          ...(deployment.deploymentId ? { deploymentId: deployment.deploymentId } : {}),
+          agentId: deployment.agentId,
+          ...(model ? { model } : {}),
+          ...(typeof input.title === "string" && input.title.trim() ? { title: input.title.trim() } : {}),
+        });
+        return send(response, 201, { session });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions/") && request.method === "GET" && url.pathname.endsWith("/activity")) {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const { client } = await chatClientFor(decodeURIComponent(rest[0]), url.searchParams.get("connectionId") ?? "");
+        const events = await client.sessionActivity(decodeURIComponent(rest[3]), {
+          ...(url.searchParams.get("after") ? { after: url.searchParams.get("after") } : {}),
+          limit: Math.min(Math.max(Number(url.searchParams.get("limit") ?? 200) || 200, 1), 500),
+        });
+        return send(response, 200, { events });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions/") && request.method === "GET") {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const { client } = await chatClientFor(decodeURIComponent(rest[0]), url.searchParams.get("connectionId") ?? "");
+        const detail = await client.getSession(decodeURIComponent(rest[3]), {
+          limit: Math.min(Math.max(Number(url.searchParams.get("limit") ?? 100) || 100, 1), 200),
+          ...(url.searchParams.get("before") ? { before: Number(url.searchParams.get("before")) } : {}),
+        });
+        return send(response, 200, detail);
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions/") && request.method === "PATCH") {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const input = await body(request);
+        const { client } = await chatClientFor(decodeURIComponent(rest[0]), String(input.connectionId ?? ""));
+        if (input.model !== undefined && input.model !== null && (typeof input.model !== "string" || !input.model.trim() || input.model.length > 128)) {
+          return send(response, 400, { error: "model must be a non-empty string or null" });
+        }
+        const session = await client.patchSession(decodeURIComponent(rest[3]), {
+          ...(input.model !== undefined ? { model: input.model === null ? null : String(input.model).trim() } : {}),
+          ...(typeof input.title === "string" ? { title: input.title } : {}),
+        });
+        return send(response, 200, { session });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions/") && request.method === "POST" && (url.pathname.endsWith("/messages") || url.pathname.endsWith("/cancel") || url.pathname.endsWith("/close"))) {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const input = await body(request);
+        const { client } = await chatClientFor(decodeURIComponent(rest[0]), String(input.connectionId ?? ""));
+        const sessionId = decodeURIComponent(rest[3]);
+        if (url.pathname.endsWith("/cancel")) return send(response, 200, await client.cancelSession(sessionId));
+        if (url.pathname.endsWith("/close")) return send(response, 200, await client.closeSession(sessionId));
+        const content = String(input.content ?? "");
+        if (!content.trim()) return send(response, 400, { error: "content is required" });
+        if (content.length > 32_000) return send(response, 400, { error: "content is too long" });
+        const result = await client.sendSessionMessage(sessionId, {
+          content: content.trim(),
+          ...(typeof input.idempotencyKey === "string" && input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+          ...(typeof input.model === "string" && input.model.trim() ? { model: input.model.trim() } : {}),
+        });
+        return send(response, 202, result);
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions/") && request.method === "GET" && url.pathname.endsWith("/events/stream")) {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const { connection } = await chatClientFor(decodeURIComponent(rest[0]), url.searchParams.get("connectionId") ?? "");
+        const sessionId = decodeURIComponent(rest[3]);
+        const upstream = new URL(`/v1/sessions/${encodeURIComponent(sessionId)}/events/stream`, connection.baseUrl);
+        const lastEventId = request.headers["last-event-id"];
+        let upstreamResponse;
+        try {
+          upstreamResponse = await fetch(upstream, {
+            headers: {
+              authorization: `Bearer ${connection.apiKey}`,
+              accept: "text/event-stream",
+              ...(lastEventId ? { "last-event-id": String(lastEventId) } : {}),
+            },
+            signal: AbortSignal.timeout(0),
+          });
+        } catch (error) {
+          return send(response, 502, { error: `agent server events stream unavailable: ${error instanceof Error ? error.message : String(error)}` });
+        }
+        if (!upstreamResponse.ok || !upstreamResponse.body) {
+          const text = await upstreamResponse.text().catch(() => "");
+          return send(response, upstreamResponse.status || 502, { error: text.slice(0, 300) || "agent server events stream unavailable" });
+        }
+        response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+        const reader = upstreamResponse.body.getReader();
+        const onClose = () => { reader.cancel().catch(() => undefined); };
+        request.on("close", onClose);
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            response.write(value);
+          }
+        } catch {
+          // Client disconnected or upstream ended.
+        } finally {
+          request.off("close", onClose);
+          response.end();
+        }
+        return;
       }
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/run") && request.method === "POST") {
         if ([...runs.values()].some((run) => run.status === "running")) throw Object.assign(new Error("a run is already active"), { statusCode: 409 });

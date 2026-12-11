@@ -92,6 +92,7 @@
           <button type="button" id="builder-preview-btn" class="button secondary">Preview</button>
           <button type="button" id="builder-validate" class="button secondary">Validate</button>
           <button type="button" id="builder-save" class="button secondary">Save profile</button>
+          <button type="button" id="builder-chat" class="button secondary" hidden>Chat</button>
           <button type="button" id="builder-run" class="button primary" hidden>Run</button>
           <button type="button" id="builder-deploy" class="button primary" disabled>Deploy…</button>
         </div>
@@ -178,6 +179,64 @@
         <button type="button" id="builder-next" class="button primary">Next</button>
       </div>
       </div>
+    </section>
+
+    <section id="view-profile-chat" class="view" hidden>
+      <div class="breadcrumb"><a href="#/agents">Agents</a><span>/</span><span id="chat-breadcrumb">Chat</span></div>
+      <div class="page-head compact">
+        <div>
+          <p class="kicker">Chat</p>
+          <h1 id="chat-title">Chat</h1>
+          <p class="sub" id="chat-sub"></p>
+        </div>
+        <div class="actions">
+          <button type="button" id="chat-new" class="button secondary">New chat</button>
+          <a id="chat-back-edit" class="button secondary" href="#/agents">Edit profile</a>
+        </div>
+      </div>
+
+      <div id="chat-empty" class="panel" hidden>
+        <p id="chat-empty-text"></p>
+        <button type="button" id="chat-empty-deploy" class="button primary">Deploy</button>
+      </div>
+
+      <section id="chat-layout" class="panel chat-shell">
+        <div class="chat-toolbar">
+          <label class="chat-toolbar-field">Server<select id="chat-server"></select></label>
+          <label class="chat-toolbar-field">Model<select id="chat-model"></select></label>
+          <div id="chat-context" class="chat-context" hidden>
+            <div class="chat-context-head"><span>Context</span><strong id="chat-context-label">—</strong></div>
+            <div class="chat-context-bar"><div id="chat-context-fill"></div></div>
+            <p id="chat-context-detail" class="chat-context-detail"></p>
+          </div>
+        </div>
+
+        <div id="chat-error" class="chat-error" hidden>
+          <span id="chat-error-text"></span>
+          <button type="button" id="chat-redeploy" class="button secondary">Redeploy to refresh</button>
+        </div>
+        <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+        <div id="chat-activity-card" class="chat-activity-card" hidden>
+          <button type="button" id="chat-activity-toggle" class="chat-activity-head" aria-expanded="true">
+            <span id="chat-activity-title">Working</span>
+            <span id="chat-activity-meta" class="meta"></span>
+            <span class="meta">›</span>
+          </button>
+          <div id="chat-activity" class="chat-activity-steps"></div>
+          <p id="chat-usage" class="chat-usage" hidden></p>
+        </div>
+
+        <div id="chat-approvals"></div>
+
+        <form id="chat-form" class="chat-composer">
+          <textarea id="chat-input" rows="3" placeholder="Message the agent…  (Enter to send · Shift+Enter for a new line)"></textarea>
+          <div class="chat-composer-actions">
+            <button type="button" id="chat-stop" class="button secondary" hidden>Stop</button>
+            <button type="submit" id="chat-send" class="button primary">Send</button>
+          </div>
+        </form>
+      </section>
     </section>
 
     <section id="view-agent" class="view" hidden>
