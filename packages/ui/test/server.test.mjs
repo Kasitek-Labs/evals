@@ -1042,6 +1042,14 @@ describe("Evals UI server", () => {
     });
     expect(run.response.status).toBe(400);
     expect(run.body.error).toContain("no eval suite");
+
+    const withSuite = await json(`/api/agent-profiles/runless-agent-${stamp}/run`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "missing-conn", credentials: {}, suiteId: "faq" }),
+    });
+    expect(withSuite.response.status).toBe(400);
+    expect(withSuite.body.error).toContain("connection not found");
   });
 
   it("stores provider configs encrypted via the settings API", async () => {
