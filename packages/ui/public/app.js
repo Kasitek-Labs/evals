@@ -3794,8 +3794,16 @@ async function refreshDeployStateLine() {
   }
 }
 
+function setDeployHint(message) {
+  const hint = $("deploy-hint");
+  if (!hint) return;
+  hint.hidden = !message;
+  hint.textContent = message || "";
+}
+
 function resetDeployPreflight() {
   state.deployPreflightOk = false;
+  setDeployHint("Check readiness first — Deploy unlocks when all checks pass.");
   $("deploy-checks").replaceChildren();
   $("deploy-start").disabled = true;
   const card = $("deploy-progress-card");
@@ -3875,6 +3883,7 @@ async function runDeployPreflight() {
     }
     state.deployPreflightOk = preflight.ok === true;
     $("deploy-start").disabled = !state.deployPreflightOk;
+    setDeployHint(state.deployPreflightOk ? "" : "Fix the ✗ items above, then check readiness again.");
     if (!state.deployPreflightOk) toast("Some checks failed — fix the items above.");
   } catch (error) {
     toast(error.message);
