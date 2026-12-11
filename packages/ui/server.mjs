@@ -1372,6 +1372,93 @@ export function createUiServer(options = {}) {
         return send(response, 200, { profile });
       }
 
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/settings/providers")) {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/settings/providers".length));
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        if (request.method === "GET") return send(response, 200, await requestConnectionProvider(connection));
+        if (request.method === "PUT") {
+          const input = await body(request);
+          const result = await requestConnectionProvider(connection, {
+            method: "PUT",
+            body: {
+              provider: String(input.provider ?? ""),
+              ...(input.baseUrl !== undefined ? { baseUrl: String(input.baseUrl) } : {}),
+              ...(input.model ? { model: String(input.model) } : {}),
+              ...(input.apiKey ? { apiKey: String(input.apiKey) } : {}),
+            },
+          });
+          return send(response, 200, result);
+        }
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/settings/providers/test") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/settings/providers/test".length));
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        const input = await body(request);
+        return send(response, 200, await requestConnectionProvider(connection, { method: "POST", path: "/v1/providers/test", body: input }));
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/settings/web-search")) {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/settings/web-search".length));
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        if (request.method === "GET") return send(response, 200, await requestConnectionProvider(connection, { path: "/v1/web-search" }));
+        if (request.method === "PUT") {
+          const input = await body(request);
+          return send(response, 200, await requestConnectionProvider(connection, { method: "PUT", path: "/v1/web-search", body: input }));
+        }
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/settings/web-search/test") && request.method === "POST") {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/settings/web-search/test".length));
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        return send(response, 200, await requestConnectionProvider(connection, { method: "POST", path: "/v1/web-search/test", body: await body(request) }));
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.includes("/settings/web-search/") && request.method === "DELETE") {
+        const rest = url.pathname.slice("/api/connections/".length).split("/");
+        const id = decodeURIComponent(rest[0]);
+        const providerId = decodeURIComponent(rest[3]);
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        return send(response, 200, await requestConnectionProvider(connection, { method: "DELETE", path: `/v1/web-search/credentials/${encodeURIComponent(providerId)}` }));
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/settings/mcp")) {
+        const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/settings/mcp".length));
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        if (request.method === "GET") {
+          const [connectionsPayload, cataloguePayload] = await Promise.all([
+            requestConnectionProvider(connection, { path: "/v1/mcp/connections" }),
+            requestConnectionProvider(connection, { path: "/v1/mcp/catalogue" }),
+          ]);
+          return send(response, 200, {
+            connections: connectionsPayload.connections || [],
+            catalogue: cataloguePayload.entries || [],
+          });
+        }
+        if (request.method === "POST") {
+          const input = await body(request);
+          return send(response, 201, await requestConnectionProvider(connection, { method: "POST", path: "/v1/mcp/connections", body: input }));
+        }
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.includes("/settings/mcp/") && request.method === "DELETE") {
+        const rest = url.pathname.slice("/api/connections/".length).split("/");
+        const id = decodeURIComponent(rest[0]);
+        const mcpId = decodeURIComponent(rest[3]);
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        return send(response, 200, await requestConnectionProvider(connection, { method: "DELETE", path: `/v1/mcp/connections/${encodeURIComponent(mcpId)}` }));
+      }
+      if (url.pathname.startsWith("/api/connections/") && url.pathname.includes("/settings/mcp/") && request.method === "POST") {
+        const rest = url.pathname.slice("/api/connections/".length).split("/");
+        const id = decodeURIComponent(rest[0]);
+        const mcpId = decodeURIComponent(rest[3]);
+        const action = rest[4];
+        const connection = await core.getConnection(id, connectionsPath(root));
+        if (!connection) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
+        if (action === "discover") return send(response, 200, await requestConnectionProvider(connection, { method: "POST", path: `/v1/mcp/connections/${encodeURIComponent(mcpId)}/discover`, body: {} }));
+        if (action === "oauth") return send(response, 200, await requestConnectionProvider(connection, { method: "POST", path: `/v1/mcp/connections/${encodeURIComponent(mcpId)}/oauth/start`, body: {} }));
+      }
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/preflight") && request.method === "POST") {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/preflight".length));
         const input = await body(request);
