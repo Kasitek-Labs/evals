@@ -306,6 +306,7 @@ describe("custom MCP OAuth (discovery, registration, exchange, refresh)", () => 
             }
             if (form.get("grant_type") === "refresh_token") {
               expect(form.get("refresh_token")).toBe("refresh-1");
+              expect(form.get("resource")).toBe(`${origin}/mcp`);
               return send(200, { access_token: "access-2", expires_in: 3600, token_type: "Bearer" });
             }
             return send(400, { error: "unsupported_grant_type" });
