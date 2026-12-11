@@ -1507,6 +1507,7 @@ function chatBasePath() {
 }
 
 function stopChatPolling() {
+  stopChatStream();
   if (state.chat?.timer) {
     clearTimeout(state.chat.timer);
     state.chat.timer = null;
@@ -1516,6 +1517,14 @@ function stopChatPolling() {
 function resetChatConversation() {
   if (!state.chat) return;
   stopChatPolling();
+  stopChatStream();
+  state.chat.lanes = new Map();
+  state.chat.seenEvents = new Set();
+  state.chat.draft = null;
+  state.chat.rootRunId = "";
+  state.chat.terminal = false;
+  state.chat.activityUserExpanded = null;
+  state.chat.lifecycleSeen = new Set();
   state.chat.sessionId = "";
   state.chat.messages = [];
   state.chat.activity = [];
@@ -1573,6 +1582,16 @@ async function openChat(profileId, sessionIdFromQuery = "") {
     sessionModel: null,
     timer: null,
     sending: false,
+    lanes: new Map(),
+    seenEvents: new Set(),
+    draft: null,
+    source: null,
+    workTimer: null,
+    rootRunId: "",
+    terminal: false,
+    lifecycleSeen: new Set(),
+    activityUserExpanded: null,
+    streamError: false,
   };
 
   $("chat-title").textContent = profile.title || profileId;
@@ -1602,6 +1621,7 @@ async function openChat(profileId, sessionIdFromQuery = "") {
   await populateChatModels();
   if (state.chat.sessionId) {
     await pollChatOnce().catch(() => undefined);
+    startChatStream();
   }
   renderChatMessages();
   renderChatActivity();
@@ -1685,16 +1705,23 @@ function renderChatMessages() {
   const messages = state.chat.messages || [];
   const pendingCovered = state.chat.pendingUser
     && messages.some((message) => message.role === "user" && message.content === state.chat.pendingUser);
-  if (messages.length === 0 && !state.chat.pendingUser) {
+  if (messages.length === 0 && !state.chat.pendingUser && !state.chat.draft?.text) {
     host.appendChild(el("p", "empty", "No messages yet. Say hello to the deployed agent."));
     return;
   }
+  let previousAssistant = "";
   for (const message of messages) {
+    const trimmed = (message.content || "").trim();
+    if (message.role === "assistant" && trimmed && trimmed === previousAssistant) continue;
+    previousAssistant = message.role === "assistant" ? trimmed : "";
     const bubble = el("div", `chat-msg ${message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant"}`, message.content);
     host.appendChild(bubble);
   }
   if (state.chat.pendingUser && !pendingCovered) {
     host.appendChild(el("div", "chat-msg user", state.chat.pendingUser));
+  }
+  if (state.chat.draft?.text) {
+    host.appendChild(el("div", "chat-msg assistant", state.chat.draft.text));
   }
   host.scrollTop = host.scrollHeight;
 }
@@ -1766,6 +1793,12 @@ function renderChatUsage() {
 }
 
 function chatActivitySummary(event, data) {
+  if (event.type === "tool.catalog.loaded") return `Catalog loaded: ${Array.isArray(data.tools) ? data.tools.length : 0} tools`;
+  if (event.type === "tool.search") return `Searching tools: ${data.query || "all"}`;
+  if (event.type === "tool.loaded") return `Loaded ${Array.isArray(data.tools) ? data.tools.length : 0} tools`;
+  if (event.type === "run.completed") return "Completed";
+  if (event.type === "run.failed") return `Failed: ${data.message || "unknown error"}`;
+  if (event.type === "run.cancelled") return `Cancelled${data.reason ? `: ${data.reason}` : ""}`;
   if (event.type === "tool.requested") return `Calling ${data.toolName || "tool"}`;
   if (event.type === "tool.completed") return data.isError ? `${data.toolName || "Tool"} failed` : `${data.toolName || "Tool"} completed`;
   if (event.type === "tool.denied") return `${data.toolName || "Tool"} denied`;
@@ -1783,52 +1816,307 @@ function chatActivitySummary(event, data) {
   return String(data.summary || data.message || data.error || event.type);
 }
 
-function renderChatActivity() {
-  const host = $("chat-activity");
-  if (!host || !state.chat) return;
-  host.replaceChildren();
-  const events = state.chat.activity || [];
-  if (events.length === 0) {
-    host.appendChild(el("p", "field-hint", "Activity appears here while the agent works."));
+function chatLaneKeyFor(event) {
+  if (event.runId) return `run:${event.runId}`;
+  if (event.sessionId) return `session:${event.sessionId}`;
+  return `run:${state.chat.rootRunId || "root"}`;
+}
+
+function ensureChatLane(key, patch = {}) {
+  if (!state.chat.lanes) state.chat.lanes = new Map();
+  let lane = state.chat.lanes.get(key);
+  if (!lane) {
+    lane = {
+      key,
+      parentKey: null,
+      runId: patch.runId || "",
+      sessionId: patch.sessionId || "",
+      agentId: patch.agentId || "",
+      status: "running",
+      startedAt: patch.startedAt || new Date().toISOString(),
+      endedAt: "",
+      steps: [],
+      stepByKey: new Map(),
+    };
+    state.chat.lanes.set(key, lane);
+  }
+  if (patch.parentKey && !lane.parentKey) lane.parentKey = patch.parentKey;
+  if (patch.runId && !lane.runId) lane.runId = patch.runId;
+  if (patch.sessionId && !lane.sessionId) lane.sessionId = patch.sessionId;
+  if (patch.agentId && !lane.agentId) lane.agentId = patch.agentId;
+  if (patch.startedAt && (!lane.startedAt || patch.startedAt < lane.startedAt)) lane.startedAt = patch.startedAt;
+  return lane;
+}
+
+function addChatStep(lane, step) {
+  const existing = lane.stepByKey.get(step.key);
+  if (existing) {
+    Object.assign(existing, step, { startedAt: existing.startedAt || step.startedAt });
+    return existing;
+  }
+  lane.stepByKey.set(step.key, step);
+  lane.steps.push(step);
+  return step;
+}
+
+function chatActivityDuration(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function ingestChatEvent(event) {
+  if (!state.chat || !event?.type) return;
+  if (!state.chat.seenEvents) state.chat.seenEvents = new Set();
+  const id = String(event.id ?? "");
+  if (id) {
+    if (state.chat.seenEvents.has(id)) return;
+    state.chat.seenEvents.add(id);
+    state.chat.activityAfter = id;
+  }
+  const ev = { ...event, createdAt: event.createdAt || event.created_at || "" };
+  const data = ev.data || {};
+  if (ev.type === "context.usage") {
+    state.chat.contextUsage = { ...data };
+    renderChatContext();
+  }
+  if (ev.type === "message.started") {
+    state.chat.draft = { runId: data.runId || ev.runId || "", messageId: data.messageId || "", text: "" };
+    renderChatMessages();
     return;
   }
-  const steps = [];
-  const byKey = new Map();
-  for (const event of events) {
-    const data = event.data || {};
-    const callId = data.callId || event.id;
-    const toolKey = `tool:${callId}`;
-    if (String(event.type).startsWith("tool.") && byKey.has(toolKey)) {
-      const step = byKey.get(toolKey);
-      step.summary = chatActivitySummary(event, data);
-      step.status = event.type === "tool.completed" && !data.isError ? "completed" : event.type === "tool.retried" ? "running" : "failed";
-      step.data = { ...step.data, ...data };
-      continue;
+  if (ev.type === "text.delta") {
+    const messageId = data.messageId || state.chat.draft?.messageId || "";
+    if (!state.chat.draft || state.chat.draft.messageId !== messageId) {
+      state.chat.draft = { runId: data.runId || ev.runId || "", messageId, text: "" };
     }
-    const step = {
-      key: toolKey,
-      summary: chatActivitySummary(event, data),
-      status: event.type === "tool.requested" ? "running" : event.type.includes("failed") || event.type === "tool.denied" || event.type === "tool.timed_out" ? "failed" : "completed",
-      at: event.createdAt || "",
-      data,
-    };
-    if (String(event.type).startsWith("tool.")) byKey.set(toolKey, step);
-    steps.push(step);
+    state.chat.draft.text += data.delta || "";
+    renderChatMessages();
+    return;
   }
-  for (const step of steps) {
-    const row = el("div", "chat-trace-row");
-    const title = el("div", "", step.summary);
-    const metaParts = [step.at ? new Date(step.at).toLocaleTimeString() : "", step.status].filter(Boolean);
-    row.append(title, el("span", "row-sub", metaParts.join(" · ")));
-    const detailSource = step.data?.result ?? step.data?.arguments ?? step.data?.args;
-    if (detailSource !== undefined) {
-      const details = document.createElement("details");
-      details.appendChild(el("summary", "", "Details"));
-      const pre = el("pre", "", JSON.stringify(detailSource, null, 2).slice(0, 600));
-      details.appendChild(pre);
-      row.appendChild(details);
+  if (ev.type === "message.completed") {
+    if (state.chat.draft && (!data.messageId || state.chat.draft.messageId === data.messageId)) {
+      state.chat.draft = null;
+      renderChatMessages();
     }
-    host.appendChild(row);
+    void pollChatOnce().catch(() => undefined);
+    return;
+  }
+  if (ev.runId && !state.chat.rootRunId) state.chat.rootRunId = ev.runId;
+  const knownRunIds = new Set([...state.chat.lanes.values()].map((lane) => lane.runId).filter(Boolean));
+  if (state.chat.rootRunId) knownRunIds.add(state.chat.rootRunId);
+  const belongs = !ev.runId
+    || knownRunIds.has(ev.runId)
+    || (ev.parentRunId && knownRunIds.has(ev.parentRunId))
+    || ev.type === "run.delegated";
+  if (!belongs) return;
+
+  if (!state.chat.lifecycleSeen) state.chat.lifecycleSeen = new Set();
+  const lifecycleKey = `${ev.type}:${ev.runId || ""}:${data.turn ?? ""}`;
+  if (["tool.catalog.loaded", "run.started", "run.completed", "run.failed", "run.cancelled", "context.usage"].includes(ev.type)) {
+    if (state.chat.lifecycleSeen.has(lifecycleKey)) return;
+    state.chat.lifecycleSeen.add(lifecycleKey);
+  }
+  state.chat.activity.push(ev);
+  const parentLane = ev.parentRunId
+    ? [...state.chat.lanes.values()].find((lane) => lane.runId === ev.parentRunId)
+    : null;
+  const lane = ensureChatLane(chatLaneKeyFor(ev), {
+    runId: ev.runId || "",
+    sessionId: ev.sessionId || "",
+    agentId: ev.agentId || data.agentId || data.childAgentId || "",
+    parentKey: parentLane?.key || null,
+    startedAt: ev.createdAt || "",
+  });
+  if (ev.type === "run.delegated" && data.childRunId) {
+    ensureChatLane(`run:${data.childRunId}`, { runId: data.childRunId, agentId: data.childAgentId || "", parentKey: lane.key, startedAt: ev.createdAt || "" });
+  }
+  if (ev.type === "approval.requested") lane.status = "waiting";
+  else if (ev.type === "run.completed") { lane.status = "completed"; lane.endedAt = ev.createdAt; }
+  else if (ev.type === "run.failed") { lane.status = "failed"; lane.endedAt = ev.createdAt; }
+  else if (ev.type === "run.cancelled") { lane.status = "cancelled"; lane.endedAt = ev.createdAt; }
+  else if (lane.status === "completed" || lane.status === "failed" || lane.status === "cancelled") lane.status = "running";
+
+  if (ev.type === "run.started") {
+    lane.status = "running";
+    renderChatActivity();
+    return;
+  }
+  const callId = data.callId || ev.id;
+  if (String(ev.type).startsWith("tool.")) {
+    const existing = lane.stepByKey.get(`tool:${callId}`);
+    addChatStep(lane, {
+      key: `tool:${callId}`,
+      summary: chatActivitySummary(ev, data),
+      status: ev.type === "tool.requested" ? "running" : ev.type === "tool.completed" && !data.isError ? "completed" : ev.type === "tool.retried" ? "running" : ["tool.catalog.loaded", "tool.search", "tool.loaded"].includes(ev.type) ? "completed" : "failed",
+      at: ev.createdAt || existing?.at || "",
+      data: { ...(existing?.data || {}), ...data },
+    });
+  } else if (ev.type === "context.usage") {
+    const key = `context.usage:${ev.runId || ""}:${data.turn ?? ""}`;
+    if (!lane.stepByKey.has(key)) {
+      addChatStep(lane, { key, summary: chatActivitySummary(ev, data), status: "completed", at: ev.createdAt || "", data });
+    }
+  } else if (ev.type === "tool.catalog.loaded") {
+    const key = `tool.catalog.loaded:${ev.runId || ""}`;
+    if (!lane.stepByKey.has(key)) {
+      addChatStep(lane, { key, summary: chatActivitySummary(ev, data), status: "completed", at: ev.createdAt || "", data });
+    }
+  } else if (!String(ev.type).startsWith("model.")) {
+    addChatStep(lane, {
+      key: String(ev.id || `${ev.type}:${lane.steps.length}`),
+      summary: chatActivitySummary(ev, data),
+      status: ev.type === "approval.requested" ? "waiting" : ev.type.endsWith("failed") || ev.type === "approval.expired" ? "failed" : "completed",
+      at: ev.createdAt || "",
+      data,
+    });
+  } else {
+    addChatStep(lane, {
+      key: String(ev.id || `${ev.type}:${lane.steps.length}`),
+      summary: chatActivitySummary(ev, data),
+      status: "completed",
+      at: ev.createdAt || "",
+      data,
+    });
+  }
+
+  const isRootTerminal = ["run.completed", "run.failed", "run.cancelled"].includes(ev.type) && ev.runId === state.chat.rootRunId;
+  if (isRootTerminal) {
+    state.chat.terminal = true;
+    if (state.chat.workTimer) { clearInterval(state.chat.workTimer); state.chat.workTimer = null; }
+  }
+  renderChatActivity();
+  renderChatUsage();
+}
+
+function stopChatStream() {
+  if (state.chat?.source) {
+    state.chat.source.close();
+    state.chat.source = null;
+  }
+  if (state.chat?.workTimer) {
+    clearInterval(state.chat.workTimer);
+    state.chat.workTimer = null;
+  }
+}
+
+const CHAT_STREAM_EVENT_TYPES = [
+  "message.started", "text.delta", "message.completed",
+  "context.usage", "context.compacted", "context.maintained",
+  "tool.requested", "tool.completed", "tool.denied", "tool.timed_out", "tool.retried",
+  "tool.catalog.loaded", "tool.search", "tool.loaded",
+  "approval.requested", "approval.decided", "approval.escalated", "approval.expired",
+  "run.started", "run.completed", "run.failed", "run.cancelled", "run.delegated", "run.wrapup_started",
+  "session.spawned",
+];
+
+function startChatStream() {
+  stopChatStream();
+  if (!state.chat?.sessionId) return;
+  const url = `${chatBasePath()}/${encodeURIComponent(state.chat.sessionId)}/events/stream?connectionId=${encodeURIComponent(state.chat.connectionId)}`;
+  let source;
+  try {
+    source = new EventSource(url);
+  } catch {
+    return;
+  }
+  state.chat.source = source;
+  const handle = (message) => {
+    try {
+      const frame = JSON.parse(message.data);
+      const row = frame && typeof frame === "object" ? frame : {};
+      ingestChatEvent({
+        ...row,
+        id: String(row.id ?? ""),
+        type: message.type || row.type || "",
+        runId: row.runId || row.data?.runId || "",
+        sessionId: row.sessionId || row.data?.sessionId || "",
+        parentRunId: row.parentRunId || "",
+        createdAt: row.createdAt || row.created_at || "",
+        data: row.data && typeof row.data === "object" ? row.data : row,
+      });
+    } catch {
+      // Ignore malformed frames.
+    }
+  };
+  for (const type of CHAT_STREAM_EVENT_TYPES) source.addEventListener(type, handle);
+  source.onopen = () => {
+    if (state.chat) state.chat.streamError = false;
+    renderChatActivity();
+  };
+  source.onerror = () => {
+    if (state.chat) state.chat.streamError = true;
+    renderChatActivity();
+  };
+  state.chat.workTimer = setInterval(() => renderChatActivity(), 1000);
+}
+
+function renderChatActivity() {
+  const card = $("chat-activity-card");
+  const host = $("chat-activity");
+  if (!card || !host || !state.chat) return;
+  if (!state.chat.lanes) state.chat.lanes = new Map();
+  const lanes = [...state.chat.lanes.values()];
+  const stepCount = lanes.reduce((count, lane) => count + lane.steps.length, 0);
+  const runningLanes = lanes.filter((lane) => lane.status === "running" || lane.status === "waiting");
+  const active = !state.chat.terminal && runningLanes.length > 0;
+  card.hidden = stepCount === 0 && !active;
+  if (card.hidden) return;
+
+  const rootLane = lanes.find((lane) => lane.runId === state.chat.rootRunId) || lanes[0];
+  const started = rootLane?.startedAt ? new Date(rootLane.startedAt).getTime() : 0;
+  const ended = rootLane?.endedAt ? new Date(rootLane.endedAt).getTime() : active ? Date.now() : 0;
+  const durationMs = started && ended ? ended - started : 0;
+  const waiting = runningLanes.some((lane) => lane.status === "waiting");
+  const failed = rootLane?.status === "failed";
+  const cancelled = rootLane?.status === "cancelled";
+  const workingSeconds = active && started ? Math.max(0, Math.round((Date.now() - started) / 1000)) : 0;
+  $("chat-activity-title").textContent = active
+    ? waiting ? `Waiting for approval${workingSeconds ? ` · ${workingSeconds}s` : ""}` : `Working${workingSeconds ? ` · ${workingSeconds}s` : ""}`
+    : failed ? "Run failed" : cancelled ? "Run cancelled" : durationMs ? `Worked for ${chatActivityDuration(durationMs)}` : "Completed";
+  const childCount = lanes.filter((lane) => lane.parentKey).length;
+  $("chat-activity-meta").textContent = [
+    stepCount ? `${stepCount} step${stepCount === 1 ? "" : "s"}` : "",
+    childCount ? `${childCount} subagent${childCount === 1 ? "" : "s"}` : "",
+    state.chat.streamError ? "reconnecting…" : "",
+  ].filter(Boolean).join(" · ");
+
+  const expanded = state.chat.activityUserExpanded ?? !state.chat.terminal;
+  $("chat-activity-toggle").setAttribute("aria-expanded", String(expanded));
+  host.replaceChildren();
+  if (!expanded) return;
+  const renderLane = (lane, depth) => {
+    if (depth > 4) return;
+    const wrap = el("div", "");
+    if (depth > 0) wrap.style.marginLeft = `${depth * 14}px`;
+    const header = el("div", "chat-trace-row");
+    const deployment = (state.chat.deployments || []).find((entry) => entry.connectionId === state.chat.connectionId);
+    const laneName = lane.agentId && deployment && lane.agentId === deployment.agentId ? (state.chat.profile.agent?.name || "Agent") : lane.agentId ? lane.agentId.slice(0, 8) : "Agent";
+    header.append(el("span", "trace-summary", laneName), el("span", "row-sub", lane.status));
+    wrap.appendChild(header);
+    for (const step of lane.steps) {
+      const row = el("div", "chat-trace-row");
+      row.style.marginLeft = `${depth * 14}px`;
+      const dot = el("span", `chat-step-dot ${step.status || "completed"}`);
+      const body = el("span", "trace-summary");
+      body.appendChild(el("span", "", step.summary));
+      const detailSource = step.data?.result ?? step.data?.arguments ?? step.data?.args;
+      if (detailSource !== undefined) {
+        const details = document.createElement("details");
+        details.appendChild(el("summary", "", "Details"));
+        details.appendChild(el("pre", "", JSON.stringify(detailSource, null, 2).slice(0, 600)));
+        body.appendChild(details);
+      }
+      const metaParts = [step.at ? new Date(step.at).toLocaleTimeString() : "", step.status].filter(Boolean);
+      row.append(dot, body, el("span", "row-sub", metaParts.join(" · ")));
+      wrap.appendChild(row);
+    }
+    for (const child of lanes.filter((item) => item.parentKey === lane.key)) renderLane(child, depth + 1);
+    host.appendChild(wrap);
+  };
+  if (rootLane) renderLane(rootLane, 0);
+  for (const lane of lanes) {
+    if (lane !== rootLane && !lane.parentKey) renderLane(lane, 0);
   }
 }
 
@@ -1874,7 +2162,9 @@ async function pollChatOnce() {
   const base = `/api/agent-profiles/${encodeURIComponent(profileId)}/chat/sessions/${encodeURIComponent(sessionId)}`;
   const [detail, events, approvalsPayload] = await Promise.all([
     api(`${base}?connectionId=${encodeURIComponent(connectionId)}&limit=100`),
-    api(`${base}/activity?connectionId=${encodeURIComponent(connectionId)}&limit=200${state.chat.activityAfter ? `&after=${encodeURIComponent(state.chat.activityAfter)}` : ""}`).catch(() => ({ events: [] })),
+    (state.chat.source && state.chat.source.readyState === 1)
+      ? Promise.resolve({ events: [] })
+      : api(`${base}/activity?connectionId=${encodeURIComponent(connectionId)}&limit=200${state.chat.activityAfter ? `&after=${encodeURIComponent(state.chat.activityAfter)}` : ""}`).catch(() => ({ events: [] })),
     api(`/api/agent-profiles/${encodeURIComponent(profileId)}/chat/approvals?connectionId=${encodeURIComponent(connectionId)}&sessionId=${encodeURIComponent(sessionId)}`).catch(() => ({ approvals: [] })),
   ]);
   state.chat.messages = (detail.messages || []).map(normalizeChatMessage);
@@ -1884,11 +2174,7 @@ async function pollChatOnce() {
     const select = $("chat-model");
     if (select) select.value = sessionModel || "";
   }
-  for (const event of events.events || []) {
-    if (event.type === "context.usage") state.chat.contextUsage = { ...(event.data || {}) };
-    if (event.id) state.chat.activityAfter = String(event.id);
-    state.chat.activity.push(event);
-  }
+  for (const event of events.events || []) ingestChatEvent(event);
   state.chat.approvals = approvalsPayload.approvals || [];
   renderChatMessages();
   renderChatActivity();
@@ -1936,11 +2222,17 @@ async function sendChatMessage(text) {
     const sessionId = await ensureChatSession();
     state.chat.pendingUser = content;
     renderChatMessages();
-    await api(`${chatBasePath()}/${encodeURIComponent(sessionId)}/messages`, {
+    const result = await api(`${chatBasePath()}/${encodeURIComponent(sessionId)}/messages`, {
       method: "POST",
       body: { connectionId: state.chat.connectionId, content, idempotencyKey: crypto.randomUUID() },
     });
     state.chat.pendingUser = "";
+    state.chat.rootRunId = result.runId || state.chat.rootRunId;
+    state.chat.lanes = new Map();
+    state.chat.activity = [];
+    state.chat.terminal = false;
+    state.chat.draft = null;
+    startChatStream();
     startChatPolling();
   } catch (error) {
     state.chat.pendingUser = "";
@@ -5514,6 +5806,12 @@ function bind() {
     list.replaceChildren(...kbDocFiles.map((file) => el("span", "meta", file.name)));
   });
   $("kb-doc-form")?.addEventListener("submit", (event) => void submitKbDocDialog(event));
+  $("chat-activity-toggle")?.addEventListener("click", () => {
+    if (!state.chat) return;
+    const current = state.chat.activityUserExpanded ?? !state.chat.terminal;
+    state.chat.activityUserExpanded = !current;
+    renderChatActivity();
+  });
   $("builder-chat")?.addEventListener("click", () => {
     if (state.builderSavedId) location.hash = `#/profiles/${encodeURIComponent(state.builderSavedId)}/chat`;
   });

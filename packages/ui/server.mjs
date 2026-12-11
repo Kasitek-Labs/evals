@@ -1464,6 +1464,47 @@ export function createUiServer(options = {}) {
         });
         return send(response, 202, result);
       }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.includes("/chat/sessions/") && request.method === "GET" && url.pathname.endsWith("/events/stream")) {
+        const rest = url.pathname.slice("/api/agent-profiles/".length).split("/");
+        const { connection } = await chatClientFor(decodeURIComponent(rest[0]), url.searchParams.get("connectionId") ?? "");
+        const sessionId = decodeURIComponent(rest[3]);
+        const upstream = new URL(`/v1/sessions/${encodeURIComponent(sessionId)}/events/stream`, connection.baseUrl);
+        const lastEventId = request.headers["last-event-id"];
+        let upstreamResponse;
+        try {
+          upstreamResponse = await fetch(upstream, {
+            headers: {
+              authorization: `Bearer ${connection.apiKey}`,
+              accept: "text/event-stream",
+              ...(lastEventId ? { "last-event-id": String(lastEventId) } : {}),
+            },
+            signal: AbortSignal.timeout(0),
+          });
+        } catch (error) {
+          return send(response, 502, { error: `agent server events stream unavailable: ${error instanceof Error ? error.message : String(error)}` });
+        }
+        if (!upstreamResponse.ok || !upstreamResponse.body) {
+          const text = await upstreamResponse.text().catch(() => "");
+          return send(response, upstreamResponse.status || 502, { error: text.slice(0, 300) || "agent server events stream unavailable" });
+        }
+        response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+        const reader = upstreamResponse.body.getReader();
+        const onClose = () => { reader.cancel().catch(() => undefined); };
+        request.on("close", onClose);
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            response.write(value);
+          }
+        } catch {
+          // Client disconnected or upstream ended.
+        } finally {
+          request.off("close", onClose);
+          response.end();
+        }
+        return;
+      }
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/run") && request.method === "POST") {
         if ([...runs.values()].some((run) => run.status === "running")) throw Object.assign(new Error("a run is already active"), { statusCode: 409 });
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/run".length));
