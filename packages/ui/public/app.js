@@ -1738,7 +1738,10 @@ function renderChatContext() {
   const usage = state.chat?.contextUsage;
   if (!panel) return;
   if (!usage || !Number.isFinite(Number(usage.usageRatio))) {
-    panel.hidden = true;
+    const label = $("chat-context-label");
+    if (label) label.textContent = "—";
+    const detail = $("chat-context-detail");
+    if (detail) detail.textContent = "";
     return;
   }
   const ratio = Math.max(0, Math.min(1, Number(usage.usageRatio)));
@@ -1750,10 +1753,13 @@ function renderChatContext() {
   const reserveTokens = Math.max(0, windowTokens - usableTokens);
   panel.hidden = false;
   panel.dataset.level = percent >= 95 ? "critical" : percent >= 80 ? "high" : percent >= 50 ? "medium" : "low";
-  $("chat-context-label").textContent = `${ratio > 0 && ratio < 0.01 ? "<1" : percent}% used`;
+  const label = $("chat-context-label");
+  if (label) label.textContent = `${ratio > 0 && ratio < 0.01 ? "<1" : percent}% used`;
   $("chat-context-fill").style.width = `${ratio * 100}%`;
   const trigger = usage.trigger && usage.trigger !== "none" ? String(usage.trigger).replace(/_/g, " ") : "";
-  $("chat-context-detail").textContent = [
+  const detail = $("chat-context-detail");
+  if (!detail) return;
+  detail.textContent = [
     `${usedTokens.toLocaleString()} / ${windowTokens.toLocaleString()} tokens`,
     modelWindow !== windowTokens ? `model window ${modelWindow.toLocaleString()}` : "",
     reserveTokens ? `reserve ${reserveTokens.toLocaleString()}` : "",
@@ -2181,6 +2187,12 @@ async function pollChatOnce() {
   renderChatApprovals();
   renderChatContext();
   renderChatUsage();
+  const chatError = $("chat-error");
+  if (chatError) {
+    const message = detail.latestRun?.status === "failed" ? String(detail.latestRun.error || "Run failed") : "";
+    chatError.hidden = !message;
+    chatError.textContent = message;
+  }
   const runStatus = String(detail.latestRun?.status || "");
   const running = ["running", "queued", "pending"].includes(runStatus);
   const stop = $("chat-stop");
