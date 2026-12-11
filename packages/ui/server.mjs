@@ -1363,7 +1363,7 @@ export function createUiServer(options = {}) {
         if (!connection) return send(response, 404, { error: "connection not found" });
         const client = new core.AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
         const credentials = input.credentials && typeof input.credentials === "object" ? input.credentials : {};
-        const preflight = await core.preflightProfileDeploy({ stored, connection, artifacts, credentials, client });
+        const preflight = await core.preflightProfileDeploy({ stored, connection, artifacts, credentials, client, store });
         return send(response, 200, { preflight });
       }
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/deploy") && request.method === "POST") {
