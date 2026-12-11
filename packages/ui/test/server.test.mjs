@@ -919,6 +919,93 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("preflight resolves vault-backed provider, web search, and MCP checks via the store", async () => {
+    const previous = process.env.EVALS_SECRETS_KEY;
+    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+    const stamp = Date.now();
+    const stub = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (status, value) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
+      if (url.pathname === "/health") return send(200, { status: "ok" });
+      if (url.pathname === "/v1/auth/me") return send(200, { tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [] });
+      if (url.pathname === "/v1/agents") return send(200, { agents: [] });
+      if (url.pathname === "/v1/tools") return send(200, { tools: [{ id: "tool-1", name: "search_knowledge" }] });
+      if (url.pathname === "/v1/knowledge-bases") return send(200, { knowledgeBases: [] });
+      return send(404, { error: { message: `stub 404 ${url.pathname}` } });
+    });
+    await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = stub.address().port;
+      const connected = await json("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: `http://127.0.0.1:${port}/`, apiKey: "test-key", label: `Preflight stub ${stamp}` }),
+      });
+      expect(connected.response.status).toBe(201);
+      const connectionId = connected.body.connection.id;
+
+      const provider = await json("/api/settings/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: `Preflight Provider ${stamp}`, preset: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-preflight-1" }),
+      });
+      expect(provider.response.status).toBe(201);
+      const webSearch = await json("/api/settings/web-search/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: "tvly-preflight-1" }),
+      });
+      expect(webSearch.response.status).toBe(200);
+      const mcp = await json("/api/settings/mcp-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: `Preflight MCP ${stamp}`, serverUrl: "https://mcp.example.com/mcp", authType: "none" }),
+      });
+      expect(mcp.response.status).toBe(201);
+
+      const profileId = `preflight-agent-${stamp}`;
+      const draft = {
+        id: profileId,
+        title: "Preflight Agent",
+        agent: {
+          name: "Preflight Agent",
+          instructions: "Help politely.",
+          model: { model: "openrouter/free", provider: "openrouter", providerConfigId: provider.body.provider.id },
+          builtinTools: ["web_search", "web_fetch"],
+          webSearchProvider: "tavily",
+          mcpConnectionConfigIds: [mcp.body.connection.id],
+          knowledgeBases: [],
+        },
+        credentials: [],
+        requires: { features: ["tools"], toolRefs: [] },
+      };
+      const saved = await json("/api/agent-profiles", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ draft }),
+      });
+      expect(saved.response.status).toBe(201);
+
+      const preflight = await json(`/api/agent-profiles/${profileId}/preflight`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connectionId, credentials: {} }),
+      });
+      expect(preflight.response.status).toBe(200);
+      expect(preflight.body.preflight.ok).toBe(true);
+      const byName = Object.fromEntries(preflight.body.preflight.checks.map((check) => [check.name, check]));
+      expect(byName.provider.detail).toContain("in vault");
+      expect(byName.webSearch.detail).toContain("key in vault");
+      expect(byName[`mcpConnection:Preflight MCP ${stamp}`]?.detail).toContain("will be connected");
+
+      await json(`/api/connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
+      else process.env.EVALS_SECRETS_KEY = previous;
+    }
+  });
+
   it("stores provider configs encrypted via the settings API", async () => {
     const previous = process.env.EVALS_SECRETS_KEY;
     process.env.EVALS_SECRETS_KEY = "settings-test-secret";
