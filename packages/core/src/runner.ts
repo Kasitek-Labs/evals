@@ -69,7 +69,7 @@ function bundleDirFor(options: RunOptions, runId: string): string {
 
 function gitSha(): string | undefined {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 }).trim();
+    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }
