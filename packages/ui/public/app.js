@@ -5876,6 +5876,11 @@ function bind() {
   $("chat-empty-deploy")?.addEventListener("click", () => {
     if (state.chat?.profileId) void openDeployDialog(state.chat.profileId);
   });
+  $("chat-input")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    $("chat-form")?.requestSubmit();
+  });
   $("chat-input")?.addEventListener("input", () => {
     if (!state.chat) return;
     try { localStorage.setItem(`evals-chat-draft:${state.chat.profileId}`, $("chat-input").value); } catch {}
