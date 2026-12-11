@@ -331,6 +331,10 @@ export class AgentServerClient {
     return value.connection && typeof value.connection === "object" ? value.connection as Record<string, unknown> : value;
   }
 
+  async deleteMcpConnection(id: string): Promise<void> {
+    await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
   async discoverMcpConnection(id: string): Promise<Record<string, unknown>> {
     const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}/discover`, {
       method: "POST",
