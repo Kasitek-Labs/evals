@@ -501,7 +501,7 @@ function launchRunProcess(options) {
   } else {
     throw Object.assign(new Error("agent connection or target is required"), { statusCode: 400 });
   }
-  args.push("--trials", String(trials), "--concurrency", String(concurrency), "--out", out, "--json");
+  args.push("--trials", String(trials), "--concurrency", String(concurrency), "--out", out);
   if (options.experimentId) args.push("--experiment", String(options.experimentId));
   for (const tag of Array.isArray(options.tags) ? options.tags : []) args.push("--tag", String(tag));
   for (const task of Array.isArray(options.tasks) ? options.tasks : []) args.push("--task", String(task));
