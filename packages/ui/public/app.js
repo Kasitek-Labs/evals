@@ -1502,6 +1502,19 @@ function renderSettings() {
   if (state.profileTab === "settings") void ensureProviderConfig(detail);
 }
 
+function chatErrorText(error) {
+  if (!error) return "";
+  const raw = typeof error === "string"
+    ? error
+    : typeof error === "object"
+      ? String(error.message || error.code || JSON.stringify(error))
+      : String(error);
+  if (/UNAUTHORIZED|agent key is invalid|revoked/i.test(raw)) {
+    return `${raw} — the MCP credential baked into this deployed version expired or was revoked. Redeploy the profile (or give that MCP connection a long-lived API key) to refresh it.`;
+  }
+  return raw;
+}
+
 function chatBasePath() {
   return `/api/agent-profiles/${encodeURIComponent(state.chat.profileId)}/chat/sessions`;
 }
@@ -2189,9 +2202,12 @@ async function pollChatOnce() {
   renderChatUsage();
   const chatError = $("chat-error");
   if (chatError) {
-    const message = detail.latestRun?.status === "failed" ? String(detail.latestRun.error || "Run failed") : "";
+    const message = detail.latestRun?.status === "failed" ? chatErrorText(detail.latestRun.error) : "";
     chatError.hidden = !message;
-    chatError.textContent = message;
+    const errorText = $("chat-error-text");
+    if (errorText) errorText.textContent = message;
+    const redeploy = $("chat-redeploy");
+    if (redeploy) redeploy.hidden = !message;
   }
   const runStatus = String(detail.latestRun?.status || "");
   const running = ["running", "queued", "pending"].includes(runStatus);
@@ -5554,7 +5570,7 @@ async function route() {
   if (root === "profiles" && segments[1] && segments[2] === "chat") {
     await loadBase();
     showView("profile-chat");
-    await openChat(decodeURIComponent(segments[1]), query.session || "");
+    await openChat(decodeURIComponent(segments[1]), query.get("session") || "");
     return;
   }
   if (root === "profiles" && segments[1] === "new") {
@@ -5872,6 +5888,9 @@ function bind() {
     } catch (error) {
       toast(error.message);
     }
+  });
+  $("chat-redeploy")?.addEventListener("click", () => {
+    if (state.chat?.profileId) void openDeployDialog(state.chat.profileId);
   });
   $("chat-empty-deploy")?.addEventListener("click", () => {
     if (state.chat?.profileId) void openDeployDialog(state.chat.profileId);

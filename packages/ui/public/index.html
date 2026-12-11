@@ -211,7 +211,10 @@
           </div>
         </div>
 
-        <p id="chat-error" class="chat-error" hidden></p>
+        <div id="chat-error" class="chat-error" hidden>
+          <span id="chat-error-text"></span>
+          <button type="button" id="chat-redeploy" class="button secondary">Redeploy to refresh</button>
+        </div>
         <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
 
         <div id="chat-activity-card" class="chat-activity-card" hidden>
