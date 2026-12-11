@@ -924,9 +924,7 @@ describe("Evals UI server", () => {
     }
   });
 
-  it("preflight resolves vault-backed provider, web search, and MCP checks via the store", async () => {
-    const previous = process.env.EVALS_SECRETS_KEY;
-    process.env.EVALS_SECRETS_KEY = "settings-test-secret";
+  it("preflight verifies server-owned provider, web search, and MCP state", async () => {
     const stamp = Date.now();
     const stub = createServer(async (request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -936,6 +934,18 @@ describe("Evals UI server", () => {
       if (url.pathname === "/v1/agents") return send(200, { agents: [] });
       if (url.pathname === "/v1/tools") return send(200, { tools: [{ id: "tool-1", name: "search_knowledge" }] });
       if (url.pathname === "/v1/knowledge-bases") return send(200, { knowledgeBases: [] });
+      if (url.pathname === "/v1/providers") {
+        return send(200, {
+          provider: { provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", hasApiKey: true },
+          presets: [{ id: "openrouter", name: "OpenRouter" }],
+        });
+      }
+      if (url.pathname === "/v1/web-search") {
+        return send(200, { provider: "tavily", enabled: true, providers: [{ id: "tavily", name: "Tavily", hasApiKey: true }] });
+      }
+      if (url.pathname === "/v1/mcp/connections") {
+        return send(200, { connections: [{ id: "mcp-conn-1", name: "Preflight MCP", status: "connected" }] });
+      }
       return send(404, { error: { message: `stub 404 ${url.pathname}` } });
     });
     await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
@@ -949,45 +959,27 @@ describe("Evals UI server", () => {
       expect(connected.response.status).toBe(201);
       const connectionId = connected.body.connection.id;
 
-      const provider = await json("/api/settings/providers", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: `Preflight Provider ${stamp}`, preset: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-preflight-1" }),
-      });
-      expect(provider.response.status).toBe(201);
-      const webSearch = await json("/api/settings/web-search/tavily", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ apiKey: "tvly-preflight-1" }),
-      });
-      expect(webSearch.response.status).toBe(200);
-      const mcp = await json("/api/settings/mcp-connections", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: `Preflight MCP ${stamp}`, serverUrl: "https://mcp.example.com/mcp", authType: "none" }),
-      });
-      expect(mcp.response.status).toBe(201);
-
       const profileId = `preflight-agent-${stamp}`;
-      const draft = {
-        id: profileId,
-        title: "Preflight Agent",
-        agent: {
-          name: "Preflight Agent",
-          instructions: "Help politely.",
-          model: { model: "openrouter/free", provider: "openrouter", providerConfigId: provider.body.provider.id },
-          builtinTools: ["web_search", "web_fetch"],
-          webSearchProvider: "tavily",
-          mcpConnectionConfigIds: [mcp.body.connection.id],
-          knowledgeBases: [],
-        },
-        credentials: [],
-        requires: { features: ["tools"], toolRefs: [] },
-      };
       const saved = await json("/api/agent-profiles", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ draft }),
+        body: JSON.stringify({
+          draft: {
+            id: profileId,
+            title: "Preflight Agent",
+            agent: {
+              name: "Preflight Agent",
+              instructions: "Help politely.",
+              model: { model: "openrouter/free", provider: "openrouter" },
+              builtinTools: ["web_search", "web_fetch"],
+              webSearchProvider: "tavily",
+              mcpConnectionConfigIds: ["mcp-conn-1"],
+              knowledgeBases: [],
+            },
+            credentials: [],
+            requires: { features: ["tools"], toolRefs: [] },
+          },
+        }),
       });
       expect(saved.response.status).toBe(201);
 
@@ -999,15 +991,13 @@ describe("Evals UI server", () => {
       expect(preflight.response.status).toBe(200);
       expect(preflight.body.preflight.ok).toBe(true);
       const byName = Object.fromEntries(preflight.body.preflight.checks.map((check) => [check.name, check]));
-      expect(byName.provider.detail).toContain("in vault");
-      expect(byName.webSearch.detail).toContain("key in vault");
-      expect(byName[`mcpConnection:Preflight MCP ${stamp}`]?.detail).toContain("will be connected");
+      expect(byName.provider.detail).toContain("configured");
+      expect(byName.webSearch.detail).toContain("web search");
+      expect(byName["mcpConnection:Preflight MCP"]?.ok).toBe(true);
 
       await json(`/api/connections/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
     } finally {
       await new Promise((resolve) => stub.close(() => resolve()));
-      if (previous === undefined) delete process.env.EVALS_SECRETS_KEY;
-      else process.env.EVALS_SECRETS_KEY = previous;
     }
   });
 

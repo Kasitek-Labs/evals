@@ -322,17 +322,14 @@ function renderConnectStatus() {
 
 async function loadBase(options = {}) {
   const healthPath = options.freshHealth ? "/api/connections/health?fresh=1" : "/api/connections/health";
-  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles, vaultPayload, vaultToolsPayload, vaultWebPayload, vaultMcpPayload] = await Promise.all([
+  const [profiles, suites, connectionPayload, runtimes, results, storedProfiles, vaultToolsPayload] = await Promise.all([
     optionalApi("/api/profiles", { profiles: [] }),
     optionalApi("/api/suites", { suites: [] }),
     optionalApi(healthPath, null),
     optionalApi("/api/runtimes", { runtimes: [] }),
     optionalApi("/api/results", { results: [] }),
     optionalApi("/api/agent-profiles", { profiles: [] }),
-    optionalApi("/api/settings/providers", { providers: [], secretsConfigured: false }),
     optionalApi("/api/settings/tools", { tools: [] }),
-    optionalApi("/api/settings/web-search", { providers: [] }),
-    optionalApi("/api/settings/mcp-connections", { connections: [] }),
   ]);
   const fallbackConnections = connectionPayload?.connections ? null : await optionalApi("/api/connections", { connections: [] });
   state.profiles = profiles.profiles || [];
@@ -340,11 +337,7 @@ async function loadBase(options = {}) {
   state.connections = connectionPayload?.connections || fallbackConnections?.connections || [];
   state.runtimes = runtimes.runtimes || [];
   state.agentProfiles = storedProfiles?.profiles || [];
-  state.vaultProviders = vaultPayload?.providers || [];
   state.vaultTools = vaultToolsPayload?.tools || [];
-  state.vaultWebSearch = vaultWebPayload?.providers || [];
-  state.vaultMcpConnections = vaultMcpPayload?.connections || [];
-  state.secretsConfigured = vaultPayload?.secretsConfigured === true;
   state.results = results.results || [];
   const deploymentEntries = await Promise.all((state.agentProfiles || []).map(async (stored) => {
     const payload = await optionalApi(`/api/agent-profiles/${encodeURIComponent(stored.id)}/deployments`, { deployments: [] });
@@ -3817,39 +3810,57 @@ function renderBuilderMcpCatalogue() {
 }
 
 async function refreshVaultWebSearch() {
+  const current = currentConnection();
+  if (!current) {
+    state.vaultWebSearch = [];
+    return;
+  }
   try {
-    const payload = await api("/api/settings/web-search");
-    state.vaultWebSearch = payload.providers || [];
-    if (payload.secretsConfigured === true) state.secretsConfigured = true;
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/web-search`);
+    const fallbackBase = { tavily: "https://api.tavily.com", brave: "https://api.search.brave.com", exa: "https://api.exa.ai" };
+    state.vaultWebSearch = (payload.providers || []).map((provider) => {
+      const id = String(provider.id ?? provider.provider);
+      return {
+      provider: id,
+      name: String(provider.name || id),
+      baseUrl: String(provider.baseUrl || fallbackBase[id] || ""),
+      hasApiKey: provider.hasApiKey === true,
+      maskedKey: null,
+      };
+    });
   } catch {
     state.vaultWebSearch = [];
   }
 }
 
 async function refreshVaultMcpConnections() {
+  const current = currentConnection();
+  if (!current) {
+    state.vaultMcpConnections = [];
+    return;
+  }
   try {
-    const payload = await api("/api/settings/mcp-connections");
-    state.vaultMcpConnections = payload.connections || [];
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp`);
+    const connections = payload.connections || [];
+    state.serverMcpCatalogue = payload.catalogue || [];
+    state.serverMcpConnections = connections;
+    state.vaultMcpConnections = connections
+      .filter((conn) => !(conn.catalogue_id || conn.catalogueId))
+      .map((conn) => ({
+        id: String(conn.id),
+        name: String(conn.name ?? conn.id),
+        serverUrl: String(conn.server_url || conn.serverUrl || ""),
+        authType: String(conn.auth_type || conn.authType || "none"),
+        status: String(conn.status || ""),
+        hasToken: conn.auth_type === "bearer" || conn.auth_type === "oauth",
+      }));
   } catch {
     state.vaultMcpConnections = [];
   }
 }
 
 async function refreshServerMcp() {
-  const current = currentConnection();
-  if (!current) {
-    state.serverMcpCatalogue = [];
-    state.serverMcpConnections = [];
-    return;
-  }
-  try {
-    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/mcp`);
-    state.serverMcpCatalogue = payload.catalogue || [];
-    state.serverMcpConnections = payload.connections || [];
-  } catch {
-    state.serverMcpCatalogue = [];
-    state.serverMcpConnections = [];
-  }
+  await refreshVaultMcpConnections();
 }
 
 function renderBuilderToolConfigs() {
@@ -4250,11 +4261,26 @@ async function refreshBuilderProviders() {
 }
 
 async function refreshVaultProviders() {
+  const current = currentConnection();
+  state.serverProviderConfig = null;
+  state.vaultProviders = [];
+  if (!current) return;
   try {
-    const payload = await api("/api/settings/providers");
-    state.vaultProviders = payload.providers || [];
-    state.secretsConfigured = payload.secretsConfigured === true;
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/providers`);
+    state.providerPresets = Array.isArray(payload.presets) && payload.presets.length > 0 ? payload.presets : state.providerPresets;
+    const provider = payload.provider;
+    if (provider) {
+      state.serverProviderConfig = provider;
+      state.vaultProviders = [{
+        id: String(provider.provider),
+        preset: String(provider.provider),
+        name: String(provider.name || provider.provider),
+        baseUrl: String(provider.baseUrl || ""),
+        hasApiKey: provider.hasApiKey === true,
+      }];
+    }
   } catch {
+    state.serverProviderConfig = null;
     state.vaultProviders = [];
   }
 }
@@ -4262,22 +4288,18 @@ async function refreshVaultProviders() {
 function populateBuilderProviders() {
   const select = $("builder-provider");
   if (!select) return;
-  const wanted = state.builder?.agent?.model?.providerConfigId
-    || (state.vaultProviders || []).find((item) => item.preset === state.builder?.agent?.model?.provider)?.id
-    || (state.vaultProviders || []).find((item) => item.preset === state.serverProvider?.provider)?.id
-    || "";
-  select.replaceChildren(option(select, "", "Choose a provider"));
-  if ((state.vaultProviders || []).length === 0) option(select, "", "No providers configured — add one in Settings");
-  for (const config of state.vaultProviders || []) {
-    option(select, config.id, `${config.name} (${config.preset})`);
+  const provider = state.serverProviderConfig;
+  const wanted = state.builder?.agent?.model?.provider || "";
+  select.replaceChildren(option(select, "", provider ? `Server: ${provider.provider}` : "No provider configured on this server"));
+  if (provider) {
+    option(select, String(provider.provider), `${provider.provider}${provider.hasApiKey === false ? " (no key)" : ""}`);
   }
   select.value = wanted && [...select.options].some((item) => item.value === wanted) ? wanted : "";
   void populateBuilderModels();
 }
 
 function builderModelOptions() {
-  const providerConfigId = $("builder-provider")?.value || "";
-  if (!providerConfigId || state.vaultModelsProviderConfigId !== providerConfigId) return [];
+  if (!state.serverProviderConfig) return [];
   return (state.vaultModels || []).map((model) => ({
     value: model.id,
     label: model.name && model.name !== model.id ? `${model.name} (${model.id})${model.free ? " · free" : ""}` : `${model.id}${model.free ? " · free" : ""}`,
@@ -4313,35 +4335,33 @@ function setBuilderModelValue(modelId) {
 function updateModelHint() {
   const hint = $("builder-model-hint");
   if (!hint) return;
-  const provider = $("builder-provider")?.value || "";
-  const vault = (state.vaultProviders || []).find((item) => item.id === provider);
-  hint.textContent = builderModelOptions().length > 0
-    ? "Live models."
-    : provider
-      ? "No models — check the key in Settings."
-      : "Pick a provider first.";
+  const provider = state.serverProviderConfig;
+  hint.textContent = !provider
+    ? "No model provider configured on this server — add one in Settings."
+    : builderModelOptions().length > 0
+      ? `Live models from ${provider.provider}.`
+      : `No models returned by ${provider.provider} — check its API key.`;
 }
 
 async function populateBuilderModels() {
   const select = $("builder-model");
   if (!select) return;
-  const provider = $("builder-provider")?.value || "";
+  const current = currentConnection();
   fillModelSelect(select, state.builder?.agent?.model?.model || "");
   updateModelHint();
-  if (!provider || state.vaultModelsProviderConfigId === provider) return;
+  if (!current || !state.serverProviderConfig) {
+    state.vaultModels = [];
+    return;
+  }
   try {
-    const payload = await api(`/api/settings/providers/${encodeURIComponent(provider)}/models`);
+    const payload = await api(`/api/connections/${encodeURIComponent(current.id)}/models`);
     state.vaultModels = payload.models || [];
-    state.vaultModelsProviderConfigId = provider;
   } catch {
     state.vaultModels = [];
-    state.vaultModelsProviderConfigId = provider;
   }
-  if ($("builder-provider")?.value === provider) {
-    fillModelSelect(select, state.builder?.agent?.model?.model || "");
-    updateModelHint();
-    renderBuilderPreview();
-  }
+  fillModelSelect(select, state.builder?.agent?.model?.model || "");
+  updateModelHint();
+  renderBuilderPreview();
 }
 
 function populateSuiteSelect(current) {
@@ -4448,10 +4468,7 @@ function collectBuilderDraft() {
       instructions: $("builder-instructions").value,
       model: {
         model: currentBuilderModelId(),
-        ...($("builder-provider")?.value ? {
-          provider: (state.vaultProviders || []).find((item) => item.id === $("builder-provider").value)?.preset,
-          providerConfigId: $("builder-provider").value,
-        } : {}),
+        ...($("builder-provider")?.value ? { provider: $("builder-provider").value } : {}),
       },
       builtinTools,
       ...($("builder-citation")?.value ? { citationMode: $("builder-citation").value } : {}),
@@ -4830,101 +4847,82 @@ function renderSettingsProviders() {
   if (!host) return;
   host.replaceChildren();
   const warning = $("settings-secrets-warning");
-  if (warning) warning.hidden = state.secretsConfigured;
-  const list = state.vaultProviders || [];
-  if (list.length === 0) {
-    host.appendChild(el("p", "empty", "No providers configured yet. Add one to use its models in profiles."));
+  if (warning) warning.hidden = true;
+  const current = currentConnection();
+  if (!current) {
+    host.appendChild(el("p", "empty", "Connect a server to configure its model provider."));
     return;
   }
-  for (const provider of list) {
-    const row = el("div", "settings-provider-row");
-    const main = el("div", "server-main");
-    main.appendChild(el("div", "row-title", provider.name));
-    main.appendChild(el("span", "row-sub", `${provider.preset} · ${provider.baseUrl || "—"} · ${provider.maskedKey || (provider.hasApiKey ? "key saved" : "no key")}`));
-    row.appendChild(main);
-    const actions = el("div", "row-actions");
-    const test = el("button", "button secondary", "Test");
-    test.type = "button";
-    test.addEventListener("click", async () => {
-      try {
-        const result = await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/test`, { method: "POST", body: {} });
-        providerStatus(result.ok ? `${provider.name}: connection OK — ${result.models} model(s) available.` : `${provider.name}: test failed.`, !result.ok);
-      } catch (error) {
-        providerStatus(error.message, true);
-      }
-    });
-    const edit = el("button", "button secondary", "Edit");
-    edit.type = "button";
-    edit.addEventListener("click", () => openProviderForm(provider));
-    const remove = el("button", "button secondary", "Delete");
-    remove.type = "button";
-    remove.addEventListener("click", async () => {
-      const confirmed = await confirmAction({
-        title: "Delete provider?",
-        message: `Delete provider config ${provider.name}? Profiles referencing it will fail preflight until updated.`,
-        confirmLabel: "Delete",
-      });
-      if (!confirmed) return;
-      try {
-        await api(`/api/settings/providers/${encodeURIComponent(provider.id)}`, { method: "DELETE" });
-        await refreshVaultProviders();
-        renderSettingsProviders();
-        populateBuilderProviders();
-        toast("Provider deleted.");
-      } catch (error) {
-        providerStatus(error.message, true);
-      }
-    });
-    actions.append(test, edit, remove);
-    row.appendChild(actions);
-    host.appendChild(row);
+  const provider = state.serverProviderConfig;
+  if (!provider) {
+    host.appendChild(el("p", "empty", `No model provider configured on ${displayServerLabel(current)} yet.`));
+    return;
   }
+  const row = el("div", "settings-provider-row");
+  const main = el("div", "server-main");
+  main.appendChild(el("div", "row-title", String(provider.name || provider.provider)));
+  main.appendChild(el("span", "row-sub", `${provider.provider} · ${provider.baseUrl || "—"} · ${provider.hasApiKey ? "key saved" : "no key"}`));
+  row.appendChild(main);
+  const actions = el("div", "row-actions");
+  const test = el("button", "button secondary", "Test");
+  test.type = "button";
+  test.addEventListener("click", async () => {
+    try {
+      const result = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/providers/test`, {
+        method: "POST",
+        body: { provider: provider.provider, baseUrl: provider.baseUrl || "" },
+      });
+      providerStatus(`Connection OK — ${result.models ?? 0} model(s) available.`, false);
+    } catch (error) {
+      providerStatus(error.message, true);
+    }
+  });
+  const edit = el("button", "button secondary", "Edit");
+  edit.type = "button";
+  edit.addEventListener("click", () => openProviderForm(provider));
+  actions.append(test, edit);
+  row.appendChild(actions);
+  host.appendChild(row);
 }
 
 function openProviderForm(record) {
-  state.providerEditingId = record?.id || "";
+  state.providerEditingId = record?.provider || "";
   populateSettingsPresets();
-  $("settings-prov-name").value = record?.name || "";
-  $("settings-prov-preset").value = record?.preset || "";
+  $("settings-prov-preset").value = record?.provider || "";
   $("settings-prov-baseurl").value = record?.baseUrl || "";
   const keyInput = $("settings-prov-key");
   keyInput.value = "";
   keyInput.placeholder = record?.hasApiKey ? "Leave blank to keep the saved key" : "API key";
   $("vault-provider-form").hidden = false;
   providerStatus(record ? "Blank key = keep saved key." : "");
-  $("settings-prov-name").focus();
+  $("settings-prov-preset").focus();
 }
 
 async function saveProviderForm() {
+  const current = currentConnection();
+  if (!current) {
+    providerStatus("Connect a server first.", true);
+    return;
+  }
   const presetId = $("settings-prov-preset").value;
-  const presets = (state.providerPresets || []).length > 0 ? state.providerPresets : FALLBACK_PROVIDER_PRESETS;
-  const preset = presets.find((item) => String(item.id) === presetId);
-  const baseName = $("settings-prov-name").value.trim() || String(preset?.name || presetId);
+  if (!presetId) {
+    providerStatus("Choose a provider.", true);
+    return;
+  }
   const apiKey = $("settings-prov-key").value;
   try {
-    let saved = null;
-    for (let attempt = 0; attempt < 5 && !saved; attempt += 1) {
-      const name = attempt === 0 ? baseName : `${baseName} ${attempt + 1}`;
-      const body = {
-        name,
-        preset: presetId,
+    await api(`/api/connections/${encodeURIComponent(current.id)}/settings/providers`, {
+      method: "PUT",
+      body: {
+        provider: presetId,
         baseUrl: $("settings-prov-baseurl").value.trim(),
-      };
-      if (apiKey) body.apiKey = apiKey;
-      try {
-        const path = state.providerEditingId && attempt === 0
-          ? `/api/settings/providers/${encodeURIComponent(state.providerEditingId)}`
-          : "/api/settings/providers";
-        const result = await api(path, { method: state.providerEditingId && attempt === 0 ? "PUT" : "POST", body });
-        saved = result.provider;
-      } catch (error) {
-        if (state.providerEditingId || !/already exists/.test(error.message) || attempt === 4) throw error;
-      }
-    }
+        ...(apiKey ? { apiKey } : {}),
+      },
+    });
     $("vault-provider-form").hidden = true;
     state.providerEditingId = "";
-    providerStatus(`Saved provider ${saved.name}.`);
-    toast(`Saved provider ${saved.name}.`);
+    providerStatus(`Saved ${presetId} on ${displayServerLabel(current)}.`);
+    toast(`Provider saved on ${displayServerLabel(current)}.`);
     await refreshVaultProviders();
     renderSettingsProviders();
     populateBuilderProviders();
@@ -4934,21 +4932,21 @@ async function saveProviderForm() {
 }
 
 async function testProviderForm() {
+  const current = currentConnection();
+  if (!current) {
+    providerStatus("Connect a server first.", true);
+    return;
+  }
   try {
-    let result;
-    if (state.providerEditingId && !$("settings-prov-key").value) {
-      result = await api(`/api/settings/providers/${encodeURIComponent(state.providerEditingId)}/test`, { method: "POST", body: {} });
-    } else {
-      result = await api("/api/settings/providers/test", {
-        method: "POST",
-        body: {
-          preset: $("settings-prov-preset").value,
-          baseUrl: $("settings-prov-baseurl").value.trim(),
-          apiKey: $("settings-prov-key").value,
-        },
-      });
-    }
-    providerStatus(result.ok ? `Connection OK — ${result.models} model(s) available.` : "Provider test failed — check the details and try again.", !result.ok);
+    const result = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/providers/test`, {
+      method: "POST",
+      body: {
+        provider: $("settings-prov-preset").value,
+        baseUrl: $("settings-prov-baseurl").value.trim(),
+        apiKey: $("settings-prov-key").value,
+      },
+    });
+    providerStatus(result.ok ? `Connection OK — ${result.models ?? 0} model(s) available.` : "Provider test failed — check the details and try again.", !result.ok);
   } catch (error) {
     providerStatus(error.message, true);
   }
@@ -5167,12 +5165,14 @@ function renderSettingsWebSearch() {
       remove.addEventListener("click", async () => {
         const confirmed = await confirmAction({
           title: "Disconnect web search?",
-          message: `Remove the saved ${provider.name || provider.provider} API key from the evals vault? Deployed servers keep their own copy.`,
+          message: `Remove the saved ${provider.name || provider.provider} API key from this server?`,
           confirmLabel: "Disconnect",
         });
         if (!confirmed) return;
         try {
-          await api(`/api/settings/web-search/${encodeURIComponent(provider.provider)}`, { method: "DELETE" });
+          const current = currentConnection();
+          if (!current) throw new Error("Connect a server first.");
+          await api(`/api/connections/${encodeURIComponent(current.id)}/settings/web-search/${encodeURIComponent(provider.provider)}`, { method: "DELETE" });
           await refreshVaultWebSearch();
           renderSettingsWebSearch();
           updateWebHint();
@@ -5201,12 +5201,14 @@ function openWebSearchForm(record) {
 }
 
 async function saveWebSearchForm() {
+  const current = currentConnection();
+  if (!current) { webSearchStatus("Connect a server first.", true); return; }
   const provider = $("settings-web-provider").value;
-  const body = { baseUrl: $("settings-web-baseurl").value.trim() };
+  const body = { provider, baseUrl: $("settings-web-baseurl").value.trim(), enabled: true };
   const apiKey = $("settings-web-key").value;
   if (apiKey) body.apiKey = apiKey;
   try {
-    await api(`/api/settings/web-search/${encodeURIComponent(provider)}`, { method: "PUT", body });
+    await api(`/api/connections/${encodeURIComponent(current.id)}/settings/web-search`, { method: "PUT", body });
     $("vault-websearch-form").hidden = true;
     webSearchStatus(`Saved ${provider} web search provider.`);
     toast("Web search provider saved.");
@@ -5219,11 +5221,13 @@ async function saveWebSearchForm() {
 }
 
 async function testWebSearchForm() {
+  const current = currentConnection();
+  if (!current) { webSearchStatus("Connect a server first.", true); return; }
   const provider = $("settings-web-provider").value;
   try {
-    const result = await api(`/api/settings/web-search/${encodeURIComponent(provider)}/test`, {
+    const result = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/web-search/test`, {
       method: "POST",
-      body: { apiKey: $("settings-web-key").value, baseUrl: $("settings-web-baseurl").value.trim() },
+      body: { provider, apiKey: $("settings-web-key").value, baseUrl: $("settings-web-baseurl").value.trim() },
     });
     webSearchStatus(result.ok === false ? `${provider} test failed.` : `Connection OK — ${result.resultCount ?? 0} result(s).`, result.ok === false);
   } catch (error) {
@@ -5319,11 +5323,6 @@ function renderSettingsMcp() {
       el("span", "mcp-card-url", conn.serverUrl),
     );
     card.append(mcpIconNode(null, (conn.name || "?").slice(0, 1)), main);
-    const editBtn = el("button", "button secondary mcp-test-btn", "Edit");
-    editBtn.type = "button";
-    editBtn.title = `Edit ${conn.name}`;
-    editBtn.addEventListener("click", () => openMcpForm(conn));
-    card.appendChild(editBtn);
     const testBtn = el("button", "button secondary mcp-test-btn", "Test");
     testBtn.type = "button";
     testBtn.title = `Probe ${conn.name} directly (no server needed)`;
@@ -5342,7 +5341,9 @@ function renderSettingsMcp() {
       });
       if (!confirmed) return;
       try {
-        await api(`/api/settings/mcp-connections/${encodeURIComponent(conn.id)}`, { method: "DELETE" });
+        const current = currentConnection();
+        if (!current) throw new Error("Connect a server first.");
+        await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp/${encodeURIComponent(conn.id)}`, { method: "DELETE" });
         await refreshVaultMcpConnections();
         renderSettingsMcp();
         renderBuilderMcpConnections();
@@ -5412,9 +5413,13 @@ function renderSettingsMcpConnections() { renderSettingsMcp(); }
 
 async function testVaultMcp(conn) {
   try {
-    mcpSettingsStatus(`Probing ${conn.name}…`);
-    const result = await api(`/api/settings/mcp-connections/${encodeURIComponent(conn.id)}/test`, { method: "POST", body: {} });
-    mcpSettingsStatus(`${conn.name}: reachable — ${result.toolCount ?? 0} tool(s).`);
+    const current = currentConnection();
+    if (!current) throw new Error("Connect a server first.");
+    mcpSettingsStatus(`Refreshing ${conn.name}…`);
+    const result = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp/${encodeURIComponent(conn.id)}/discover`, { method: "POST", body: {} });
+    await refreshVaultMcpConnections();
+    renderSettingsMcp();
+    mcpSettingsStatus(`${conn.name}: ${result.connection?.status || "connected"} — ${result.connection?.tool_count ?? 0} tool(s).`);
   } catch (error) {
     mcpSettingsStatus(`${conn.name}: probe failed — ${error.message}`, true);
   }
@@ -5450,31 +5455,38 @@ function openMcpForm(record) {
 }
 
 async function startOAuthMcp(name, serverUrl) {
+  const current = currentConnection();
+  if (!current) { mcpSettingsStatus("Connect a server first.", true); return; }
   try {
-    mcpSettingsStatus(`Starting sign-in for ${name}…`);
-    const started = await api("/api/settings/mcp-connections/oauth/start", {
+    mcpSettingsStatus(`Creating ${name} on this server…`);
+    const created = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp`, {
       method: "POST",
-      body: { name, serverUrl, ...(state.mcpEditingId ? { configId: state.mcpEditingId } : {}) },
+      body: { name, serverUrl, authType: "oauth", transport: "streamable_http" },
     });
-    state.mcpEditingId = "";
+    const connectionId = created.connection?.id;
+    if (!connectionId) throw new Error("server did not return an MCP connection id");
     closeDialog("mcp-custom-dialog");
-    window.open(started.authorizationUrl, "_blank", "noopener");
-    mcpSettingsStatus(`Waiting for sign-in for ${name}…`);
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      const payload = await api("/api/settings/mcp-connections").catch(() => ({ connections: [] }));
-      const record = (payload.connections || []).find((conn) => conn.id === started.configId);
-      if (record?.hasToken) {
+    mcpSettingsStatus(`Starting sign-in for ${name}…`);
+    const started = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp/${encodeURIComponent(connectionId)}/oauth`, { method: "POST", body: {} });
+    if (started.authorizationUrl) {
+      window.open(started.authorizationUrl, "_blank", "noopener");
+      mcpSettingsStatus(`Waiting for sign-in for ${name}…`);
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
         await refreshVaultMcpConnections();
         renderSettingsMcp();
         renderBuilderMcpConnections();
-        mcpSettingsStatus(`${name}: signed in.`);
-        toast(`${name} signed in.`);
-        void testVaultMcp(record);
-        return;
+        const record = (state.serverMcpConnections || []).find((conn) => conn.id === connectionId);
+        if (record?.status === "connected") {
+          mcpSettingsStatus(`${name}: signed in.`);
+          toast(`${name} signed in.`);
+          return;
+        }
       }
+      mcpSettingsStatus(`${name}: sign-in not completed yet — finish it in the opened tab, then press Test.`, true);
+    } else {
+      mcpSettingsStatus(`${name}: ${started.status || "started"}.`);
     }
-    mcpSettingsStatus(`${name}: sign-in not completed yet — finish it in the opened tab, then press Test.`, true);
     await refreshVaultMcpConnections();
     renderSettingsMcp();
     renderBuilderMcpConnections();
@@ -5484,64 +5496,55 @@ async function startOAuthMcp(name, serverUrl) {
 }
 
 async function saveMcpForm() {
+  const current = currentConnection();
+  if (!current) { mcpSettingsStatus("Connect a server first.", true); return; }
   const serverUrl = $("settings-mcp-url").value.trim();
   const selectedAuth = $("settings-mcp-auth").value || "bearer";
   if (selectedAuth === "oauth") {
-    const oauthName = $("settings-mcp-name").value.trim() || deriveMcpName(serverUrl);
-    await startOAuthMcp(oauthName, serverUrl);
+    await startOAuthMcp($("settings-mcp-name").value.trim() || deriveMcpName(serverUrl), serverUrl);
     return;
   }
   const token = $("settings-mcp-token").value;
   const baseName = $("settings-mcp-name").value.trim() || deriveMcpName(serverUrl);
-  if (selectedAuth === "bearer" && !token && state.mcpEditingId && !state.mcpEditingHasToken) {
+  if (selectedAuth === "bearer" && !token) {
     mcpSettingsStatus("Enter an API key, or switch authentication to OAuth.", true);
     return;
   }
   try {
     let saved = null;
-    if (state.mcpEditingId) {
-      const result = await api(`/api/settings/mcp-connections/${encodeURIComponent(state.mcpEditingId)}`, {
-        method: "PUT",
-        body: {
-          name: baseName,
-          serverUrl,
-          authType: selectedAuth,
-          ...(selectedAuth === "bearer" && token ? { token } : {}),
-        },
-      });
-      saved = result.connection;
-      state.mcpEditingId = "";
-    } else for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < 5 && !saved; attempt += 1) {
       const name = attempt === 0 ? baseName : `${baseName}-${attempt + 1}`;
       try {
-        const result = await api("/api/settings/mcp-connections", {
+        const result = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp`, {
           method: "POST",
           body: {
             name,
             serverUrl,
             authType: selectedAuth,
+            transport: "streamable_http",
             ...(selectedAuth === "bearer" && token ? { token } : {}),
           },
         });
         saved = result.connection;
-        break;
       } catch (error) {
-        if (!/already exists/.test(error.message) || attempt === 4) throw error;
+        if (!/already exists|NAME_TAKEN/i.test(error.message) || attempt === 4) throw error;
       }
     }
     closeDialog("mcp-custom-dialog");
     await refreshVaultMcpConnections();
-    renderSettingsMcpConnections();
+    renderSettingsMcp();
     renderBuilderMcpConnections();
     try {
-      const tested = await api(`/api/settings/mcp-connections/${encodeURIComponent(saved.id)}/test`, { method: "POST", body: {} });
-      mcpSettingsStatus(`${saved.name}: saved — probe found ${tested.toolCount ?? 0} tool(s).`);
-      toast(`${saved.name} saved.`);
-      await refreshServerMcp();
-      renderSettingsMcpCatalogue();
-      renderBuilderMcpCatalogue();
+      const tested = await api(`/api/connections/${encodeURIComponent(current.id)}/settings/mcp/${encodeURIComponent(saved.id)}/discover`, { method: "POST", body: {} });
+      const status = tested.connection?.status || "connected";
+      const tools = tested.connection?.tool_count ?? 0;
+      mcpSettingsStatus(`${saved.name}: ${status} — ${tools} tool(s).`);
+      toast(`${saved.name} added on ${displayServerLabel(current)}.`);
+      await refreshVaultMcpConnections();
+      renderSettingsMcp();
+      renderBuilderMcpConnections();
     } catch (error) {
-      mcpSettingsStatus(`${saved.name}: saved. Probe failed: ${error.message}`, true);
+      mcpSettingsStatus(`${saved.name}: saved. Discovery failed: ${error.message}`, true);
     }
   } catch (error) {
     mcpSettingsStatus(error.message, true);
