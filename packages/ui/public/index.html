@@ -92,6 +92,7 @@
           <button type="button" id="builder-preview-btn" class="button secondary">Preview</button>
           <button type="button" id="builder-validate" class="button secondary">Validate</button>
           <button type="button" id="builder-save" class="button secondary">Save profile</button>
+          <button type="button" id="builder-chat" class="button secondary" hidden>Chat</button>
           <button type="button" id="builder-run" class="button primary" hidden>Run</button>
           <button type="button" id="builder-deploy" class="button primary" disabled>Deploy…</button>
         </div>
@@ -177,6 +178,50 @@
         <button type="button" id="builder-back" class="button secondary" hidden>Back</button>
         <button type="button" id="builder-next" class="button primary">Next</button>
       </div>
+      </div>
+    </section>
+
+    <section id="view-profile-chat" class="view" hidden>
+      <div class="breadcrumb"><a href="#/agents">Agents</a><span>/</span><span id="chat-breadcrumb">Chat</span></div>
+      <div class="page-head compact">
+        <div>
+          <p class="kicker">Chat</p>
+          <h1 id="chat-title">Chat</h1>
+          <p class="sub" id="chat-sub"></p>
+        </div>
+        <div class="actions">
+          <label class="field chat-head-field">Server<select id="chat-server"></select></label>
+          <label class="field chat-head-field">Model<select id="chat-model"></select></label>
+          <button type="button" id="chat-new" class="button secondary">New chat</button>
+          <a id="chat-back-edit" class="button secondary" href="#/agents">Edit profile</a>
+        </div>
+      </div>
+      <div id="chat-context" class="panel" hidden>
+        <div class="chat-context-head"><span>Context</span><strong id="chat-context-label"></strong></div>
+        <div class="chat-context-bar"><div id="chat-context-fill"></div></div>
+        <p id="chat-context-detail" class="field-hint"></p>
+      </div>
+      <div id="chat-empty" class="panel" hidden>
+        <p id="chat-empty-text"></p>
+        <button type="button" id="chat-empty-deploy" class="button primary">Deploy</button>
+      </div>
+      <div id="chat-layout" class="chat-layout">
+        <section class="panel chat-main">
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+          <div id="chat-approvals"></div>
+          <form id="chat-form" class="chat-composer">
+            <label class="field">Message<textarea id="chat-input" rows="3" placeholder="Message the agent…"></textarea></label>
+            <div class="actions">
+              <button type="button" id="chat-stop" class="button secondary" hidden>Stop</button>
+              <button type="submit" id="chat-send" class="button primary">Send</button>
+            </div>
+          </form>
+        </section>
+        <aside class="panel chat-trace">
+          <div class="panel-head"><h2>Activity</h2><span id="chat-trace-status" class="meta"></span></div>
+          <p id="chat-usage" class="field-hint"></p>
+          <div id="chat-activity"></div>
+        </aside>
       </div>
     </section>
 

@@ -527,6 +527,24 @@ td.bad { color: var(--bad); }
 .check-row input[type="checkbox"] { flex: none; margin: 0; width: auto; }
 .builder-nav { display: flex; justify-content: space-between; margin-top: 12px; }
 .builder-nav #builder-next { margin-left: auto; }
+.chat-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .chat-layout { grid-template-columns: minmax(0, 1fr); } }
+.chat-head-field { margin: 0; min-width: 190px; }
+.chat-messages { display: flex; flex-direction: column; gap: 10px; min-height: 320px; max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+.chat-msg { max-width: 85%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-msg.user { align-self: flex-end; background: var(--accent); border-color: var(--accent); color: #fff; }
+.chat-msg.assistant { align-self: flex-start; background: var(--surface); }
+.chat-msg.system { align-self: center; max-width: 100%; font-size: 12px; color: var(--muted, #777); }
+.chat-composer { display: grid; gap: 8px; margin-top: 12px; }
+.chat-context-head { display: flex; justify-content: space-between; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #777); }
+.chat-context-bar { height: 8px; margin-top: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+#chat-context-fill { height: 100%; width: 0%; background: #3aa655; }
+#chat-context[data-level="medium"] #chat-context-fill { background: #d9a441; }
+#chat-context[data-level="high"] #chat-context-fill { background: #e07b39; }
+#chat-context[data-level="critical"] #chat-context-fill { background: #d9534f; }
+.chat-trace-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.chat-trace-row pre { margin: 6px 0 0; max-height: 160px; overflow: auto; font-size: 11px; }
+.chat-approval { border: 1px solid var(--line-strong); border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
 .deployed-meta { color: #3aa655; }
 .failed-meta { color: #d9534f; }
 .mcp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }

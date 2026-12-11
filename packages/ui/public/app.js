@@ -26,6 +26,7 @@ const state = {
   releaseExperiment: "",
   agentProfiles: [],
   profileDeployments: {},
+  chat: null,
   builder: null,
   builderSavedId: "",
   builderDirty: false,
@@ -473,6 +474,9 @@ function renderProfiles() {
       card.appendChild(el("p", "profile-meta failed-meta", "Last deploy failed"));
     }
     const actions = el("div", "row-actions profile-actions");
+    const chatLink = el("a", "button secondary", "Chat");
+    chatLink.href = `#/profiles/${encodeURIComponent(stored.id)}/chat`;
+    actions.appendChild(chatLink);
     const run = el("button", "button primary", "Run");
     run.type = "button";
     run.title = "Deploy (if needed) and run an eval suite";
@@ -1496,6 +1500,456 @@ function renderSettings() {
 
   renderProviderPanel(detail);
   if (state.profileTab === "settings") void ensureProviderConfig(detail);
+}
+
+function chatBasePath() {
+  return `/api/agent-profiles/${encodeURIComponent(state.chat.profileId)}/chat/sessions`;
+}
+
+function stopChatPolling() {
+  if (state.chat?.timer) {
+    clearTimeout(state.chat.timer);
+    state.chat.timer = null;
+  }
+}
+
+function resetChatConversation() {
+  if (!state.chat) return;
+  stopChatPolling();
+  state.chat.sessionId = "";
+  state.chat.messages = [];
+  state.chat.activity = [];
+  state.chat.activityAfter = "";
+  state.chat.approvals = [];
+  state.chat.contextUsage = null;
+  state.chat.pendingUser = "";
+  state.chat.sessionModel = null;
+  try {
+    history.replaceState(null, "", `#/profiles/${state.chat.profileId}/chat`);
+  } catch {}
+  renderChatMessages();
+  renderChatActivity();
+  renderChatApprovals();
+  renderChatContext();
+  const stop = $("chat-stop");
+  if (stop) stop.hidden = true;
+}
+
+async function openChat(profileId, sessionIdFromQuery = "") {
+  stopChatPolling();
+  await loadBase();
+  let profile;
+  try {
+    profile = (await api(`/api/agent-profiles/${encodeURIComponent(profileId)}`)).profile;
+  } catch (error) {
+    toast(error.message);
+    navigate("/agents");
+    return;
+  }
+  let deployments = [];
+  try {
+    deployments = (await api(`/api/agent-profiles/${encodeURIComponent(profileId)}/deployments`)).deployments || [];
+  } catch {
+    deployments = [];
+  }
+  const deployedRecords = deployments.filter((entry) => entry.status === "deployed");
+  const deploymentByConnection = new Map();
+  for (const record of deployedRecords) {
+    if (!deploymentByConnection.has(record.connectionId)) deploymentByConnection.set(record.connectionId, record);
+  }
+
+  state.chat = {
+    profileId,
+    profile,
+    deployments: deployedRecords,
+    connectionId: deploymentByConnection.keys().next().value || "",
+    sessionId: sessionIdFromQuery || "",
+    messages: [],
+    activity: [],
+    activityAfter: "",
+    approvals: [],
+    contextUsage: null,
+    pendingUser: "",
+    sessionModel: null,
+    timer: null,
+    sending: false,
+  };
+
+  $("chat-title").textContent = profile.title || profileId;
+  $("chat-breadcrumb").textContent = profile.title || profileId;
+  $("chat-back-edit").href = `#/profiles/${encodeURIComponent(profileId)}/edit`;
+
+  const serverSelect = $("chat-server");
+  serverSelect.replaceChildren();
+  if (deploymentByConnection.size === 0) option(serverSelect, "", "No deployed server");
+  for (const connectionId of deploymentByConnection.keys()) {
+    const connection = (state.connections || []).find((item) => item.id === connectionId);
+    option(serverSelect, connectionId, connection ? displayServerLabel(connection) : connectionId);
+  }
+  serverSelect.value = state.chat.connectionId;
+  serverSelect.disabled = deploymentByConnection.size <= 1;
+
+  const hasDeployment = deploymentByConnection.size > 0;
+  $("chat-empty").hidden = hasDeployment;
+  $("chat-layout").hidden = !hasDeployment;
+  $("chat-context").hidden = !hasDeployment;
+  if (!hasDeployment) {
+    $("chat-empty-text").textContent = "This profile is not deployed anywhere yet. Deploy it, then come back to chat with the deployed agent.";
+    $("chat-sub").textContent = "Not deployed yet";
+    return;
+  }
+  updateChatHeader();
+  await populateChatModels();
+  if (state.chat.sessionId) {
+    await pollChatOnce().catch(() => undefined);
+  }
+  renderChatMessages();
+  renderChatActivity();
+  try {
+    const draftText = localStorage.getItem(`evals-chat-draft:${profileId}`);
+    if (draftText) $("chat-input").value = draftText;
+  } catch {}
+  $("chat-input")?.focus();
+}
+
+function updateChatHeader() {
+  const deployment = (state.chat.deployments || []).find((entry) => entry.connectionId === state.chat.connectionId);
+  const connection = (state.connections || []).find((item) => item.id === state.chat.connectionId);
+  const parts = [];
+  if (deployment) parts.push(`Deployed v${deployment.version ?? 1} · ${String(deployment.contentHash || "").slice(0, 8)}`);
+  if (connection) parts.push(displayServerLabel(connection));
+  parts.push(state.chat.profile.agent?.model?.model || "model");
+  $("chat-sub").textContent = parts.join(" · ");
+}
+
+async function populateChatModels() {
+  const select = $("chat-model");
+  if (!select || !state.chat) return;
+  const defaultModel = state.chat.profile.agent?.model?.model || "";
+  select.replaceChildren(option(select, "", `Deployed: ${defaultModel}`));
+  let models = [];
+  try {
+    const providerConfigId = state.chat.profile.agent?.model?.providerConfigId;
+    if (providerConfigId) {
+      models = (await api(`/api/settings/providers/${encodeURIComponent(providerConfigId)}/models`)).models || [];
+    } else {
+      models = (await api(`/api/connections/${encodeURIComponent(state.chat.connectionId)}/models`)).models || [];
+    }
+  } catch {
+    models = [];
+  }
+  for (const model of models) {
+    const label = model.name && model.name !== model.id ? `${model.name} (${model.id})` : String(model.id);
+    option(select, String(model.id), `${label}${model.free ? " · free" : ""}${model.contextLength ? ` · ${model.contextLength} ctx` : ""}`);
+  }
+  select.value = state.chat.sessionModel || "";
+}
+
+async function ensureChatSession() {
+  if (state.chat.sessionId) return state.chat.sessionId;
+  const model = $("chat-model")?.value || "";
+  const result = await api(chatBasePath(), {
+    method: "POST",
+    body: {
+      connectionId: state.chat.connectionId,
+      ...(model ? { model } : {}),
+    },
+  });
+  const session = result.session || {};
+  state.chat.sessionId = session.sessionId || session.id || "";
+  state.chat.sessionModel = model || null;
+  try {
+    history.replaceState(null, "", `#/profiles/${state.chat.profileId}/chat?session=${encodeURIComponent(state.chat.sessionId)}`);
+  } catch {}
+  return state.chat.sessionId;
+}
+
+function normalizeChatMessage(message) {
+  const raw = message?.content ?? message?.text ?? "";
+  const content = typeof raw === "string"
+    ? raw
+    : Array.isArray(raw)
+      ? raw.map((part) => (typeof part === "string" ? part : part?.text || "")).join("")
+      : "";
+  return {
+    id: String(message?.id || message?.messageId || ""),
+    role: String(message?.role || "assistant"),
+    content,
+  };
+}
+
+function renderChatMessages() {
+  const host = $("chat-messages");
+  if (!host || !state.chat) return;
+  host.replaceChildren();
+  const messages = state.chat.messages || [];
+  const pendingCovered = state.chat.pendingUser
+    && messages.some((message) => message.role === "user" && message.content === state.chat.pendingUser);
+  if (messages.length === 0 && !state.chat.pendingUser) {
+    host.appendChild(el("p", "empty", "No messages yet. Say hello to the deployed agent."));
+    return;
+  }
+  for (const message of messages) {
+    const bubble = el("div", `chat-msg ${message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant"}`, message.content);
+    host.appendChild(bubble);
+  }
+  if (state.chat.pendingUser && !pendingCovered) {
+    host.appendChild(el("div", "chat-msg user", state.chat.pendingUser));
+  }
+  host.scrollTop = host.scrollHeight;
+}
+
+function formatChatTokens(value) {
+  const tokens = Number(value) || 0;
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
+  return tokens.toLocaleString();
+}
+
+function renderChatContext() {
+  const panel = $("chat-context");
+  const usage = state.chat?.contextUsage;
+  if (!panel) return;
+  if (!usage || !Number.isFinite(Number(usage.usageRatio))) {
+    panel.hidden = true;
+    return;
+  }
+  const ratio = Math.max(0, Math.min(1, Number(usage.usageRatio)));
+  const percent = Math.round(ratio * 100);
+  const windowTokens = Number(usage.effectiveContextWindow ?? usage.contextWindow ?? 0);
+  const modelWindow = Number(usage.contextWindow ?? windowTokens);
+  const usableTokens = Number(usage.usableTokens || windowTokens);
+  const usedTokens = Number(usage.estimatedInputTokens ?? 0);
+  const reserveTokens = Math.max(0, windowTokens - usableTokens);
+  panel.hidden = false;
+  panel.dataset.level = percent >= 95 ? "critical" : percent >= 80 ? "high" : percent >= 50 ? "medium" : "low";
+  $("chat-context-label").textContent = `${ratio > 0 && ratio < 0.01 ? "<1" : percent}% used`;
+  $("chat-context-fill").style.width = `${ratio * 100}%`;
+  const trigger = usage.trigger && usage.trigger !== "none" ? String(usage.trigger).replace(/_/g, " ") : "";
+  $("chat-context-detail").textContent = [
+    `${usedTokens.toLocaleString()} / ${windowTokens.toLocaleString()} tokens`,
+    modelWindow !== windowTokens ? `model window ${modelWindow.toLocaleString()}` : "",
+    reserveTokens ? `reserve ${reserveTokens.toLocaleString()}` : "",
+    trigger,
+  ].filter(Boolean).join(" · ");
+}
+
+function chatUsageTotals(events) {
+  const totals = { input: 0, output: 0, total: 0, cost: 0, seen: false };
+  for (const event of events || []) {
+    if (event.type === "context.usage") continue;
+    const data = event.data || {};
+    const usage = data.usage && typeof data.usage === "object" ? data.usage : data;
+    for (const [key, field] of [["input", "inputTokens"], ["output", "outputTokens"], ["total", "totalTokens"], ["cost", "costUsd"]]) {
+      const value = Number(usage[field]);
+      if (Number.isFinite(value) && value > 0) {
+        totals[key] += value;
+        totals.seen = true;
+      }
+    }
+  }
+  return totals;
+}
+
+function renderChatUsage() {
+  const host = $("chat-usage");
+  if (!host || !state.chat) return;
+  const totals = chatUsageTotals(state.chat.activity);
+  const parts = [];
+  if (totals.seen) {
+    if (totals.total) parts.push(`${formatChatTokens(totals.total)} tokens`);
+    else if (totals.input || totals.output) parts.push(`${formatChatTokens(totals.input + totals.output)} tokens`);
+    if (totals.cost) parts.push(`$${totals.cost.toFixed(4)}`);
+  }
+  host.textContent = parts.join(" · ");
+  host.hidden = parts.length === 0;
+}
+
+function chatActivitySummary(event, data) {
+  if (event.type === "tool.requested") return `Calling ${data.toolName || "tool"}`;
+  if (event.type === "tool.completed") return data.isError ? `${data.toolName || "Tool"} failed` : `${data.toolName || "Tool"} completed`;
+  if (event.type === "tool.denied") return `${data.toolName || "Tool"} denied`;
+  if (event.type === "tool.timed_out") return `${data.toolName || "Tool"} timed out`;
+  if (event.type === "tool.retried") return `Retrying ${data.toolName || "tool"}`;
+  if (event.type === "context.usage") return `Context ${Math.round((Number(data.usageRatio) || 0) * 100)}% used`;
+  if (event.type === "context.compacted") return "Context compacted";
+  if (event.type === "context.maintained") return "Context maintained";
+  if (event.type === "approval.requested") return `Approval requested: ${data.request?.toolName || "tool"}`;
+  if (event.type === "approval.decided") return `Approval ${data.approved ? "approved" : "denied"}`;
+  if (event.type === "approval.escalated") return "Approval escalated";
+  if (event.type === "approval.expired") return "Approval expired";
+  if (event.type === "run.delegated") return "Delegated to sub-agent";
+  if (event.type === "session.spawned") return "Sub-session spawned";
+  return String(data.summary || data.message || data.error || event.type);
+}
+
+function renderChatActivity() {
+  const host = $("chat-activity");
+  if (!host || !state.chat) return;
+  host.replaceChildren();
+  const events = state.chat.activity || [];
+  if (events.length === 0) {
+    host.appendChild(el("p", "field-hint", "Activity appears here while the agent works."));
+    return;
+  }
+  const steps = [];
+  const byKey = new Map();
+  for (const event of events) {
+    const data = event.data || {};
+    const callId = data.callId || event.id;
+    const toolKey = `tool:${callId}`;
+    if (String(event.type).startsWith("tool.") && byKey.has(toolKey)) {
+      const step = byKey.get(toolKey);
+      step.summary = chatActivitySummary(event, data);
+      step.status = event.type === "tool.completed" && !data.isError ? "completed" : event.type === "tool.retried" ? "running" : "failed";
+      step.data = { ...step.data, ...data };
+      continue;
+    }
+    const step = {
+      key: toolKey,
+      summary: chatActivitySummary(event, data),
+      status: event.type === "tool.requested" ? "running" : event.type.includes("failed") || event.type === "tool.denied" || event.type === "tool.timed_out" ? "failed" : "completed",
+      at: event.createdAt || "",
+      data,
+    };
+    if (String(event.type).startsWith("tool.")) byKey.set(toolKey, step);
+    steps.push(step);
+  }
+  for (const step of steps) {
+    const row = el("div", "chat-trace-row");
+    const title = el("div", "", step.summary);
+    const metaParts = [step.at ? new Date(step.at).toLocaleTimeString() : "", step.status].filter(Boolean);
+    row.append(title, el("span", "row-sub", metaParts.join(" · ")));
+    const detailSource = step.data?.result ?? step.data?.arguments ?? step.data?.args;
+    if (detailSource !== undefined) {
+      const details = document.createElement("details");
+      details.appendChild(el("summary", "", "Details"));
+      const pre = el("pre", "", JSON.stringify(detailSource, null, 2).slice(0, 600));
+      details.appendChild(pre);
+      row.appendChild(details);
+    }
+    host.appendChild(row);
+  }
+}
+
+function renderChatApprovals() {
+  const host = $("chat-approvals");
+  if (!host || !state.chat) return;
+  host.replaceChildren();
+  for (const approval of state.chat.approvals || []) {
+    const toolName = approval.tool_name || approval.toolName || approval.request?.toolName || "tool";
+    const card = el("div", "chat-approval");
+    card.append(
+      el("div", "", `Approval needed: ${toolName}`),
+      el("span", "row-sub", [approval.risk ? `risk ${approval.risk}` : "", approval.status || "pending"].filter(Boolean).join(" · ")),
+    );
+    const actions = el("div", "row-actions");
+    const approve = el("button", "button primary", "Approve");
+    approve.type = "button";
+    approve.addEventListener("click", () => void decideChatApproval(approval.id, true));
+    const deny = el("button", "button secondary", "Deny");
+    deny.type = "button";
+    deny.addEventListener("click", () => void decideChatApproval(approval.id, false));
+    actions.append(approve, deny);
+    card.appendChild(actions);
+    host.appendChild(card);
+  }
+}
+
+async function decideChatApproval(approvalId, approved) {
+  try {
+    await api(`/api/agent-profiles/${encodeURIComponent(state.chat.profileId)}/chat/approvals/${encodeURIComponent(approvalId)}/decision`, {
+      method: "POST",
+      body: { connectionId: state.chat.connectionId, approved },
+    });
+    await pollChatOnce().catch(() => undefined);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function pollChatOnce() {
+  if (!state.chat?.sessionId) return false;
+  const { profileId, connectionId, sessionId } = state.chat;
+  const base = `/api/agent-profiles/${encodeURIComponent(profileId)}/chat/sessions/${encodeURIComponent(sessionId)}`;
+  const [detail, events, approvalsPayload] = await Promise.all([
+    api(`${base}?connectionId=${encodeURIComponent(connectionId)}&limit=100`),
+    api(`${base}/activity?connectionId=${encodeURIComponent(connectionId)}&limit=200${state.chat.activityAfter ? `&after=${encodeURIComponent(state.chat.activityAfter)}` : ""}`).catch(() => ({ events: [] })),
+    api(`/api/agent-profiles/${encodeURIComponent(profileId)}/chat/approvals?connectionId=${encodeURIComponent(connectionId)}&sessionId=${encodeURIComponent(sessionId)}`).catch(() => ({ approvals: [] })),
+  ]);
+  state.chat.messages = (detail.messages || []).map(normalizeChatMessage);
+  const sessionModel = detail.session?.model ?? detail.session?.descriptor?.model ?? null;
+  if (sessionModel !== undefined && sessionModel !== state.chat.sessionModel) {
+    state.chat.sessionModel = sessionModel;
+    const select = $("chat-model");
+    if (select) select.value = sessionModel || "";
+  }
+  for (const event of events.events || []) {
+    if (event.type === "context.usage") state.chat.contextUsage = { ...(event.data || {}) };
+    if (event.id) state.chat.activityAfter = String(event.id);
+    state.chat.activity.push(event);
+  }
+  state.chat.approvals = approvalsPayload.approvals || [];
+  renderChatMessages();
+  renderChatActivity();
+  renderChatApprovals();
+  renderChatContext();
+  renderChatUsage();
+  const runStatus = String(detail.latestRun?.status || "");
+  const running = ["running", "queued", "pending"].includes(runStatus);
+  const stop = $("chat-stop");
+  if (stop) stop.hidden = !running;
+  const traceStatus = $("chat-trace-status");
+  if (traceStatus) traceStatus.textContent = running ? `${detail.latestRun?.phase || runStatus}` : runStatus;
+  return running;
+}
+
+function startChatPolling() {
+  stopChatPolling();
+  let attempts = 0;
+  const tick = async () => {
+    attempts += 1;
+    let running = false;
+    try {
+      running = await pollChatOnce();
+    } catch {
+      running = false;
+    }
+    if (!state.chat) return;
+    const replied = (state.chat.messages || []).some((message) => message.role === "assistant" && message.content.trim());
+    if ((!running && attempts >= 3 && replied) || attempts >= 60) {
+      stopChatPolling();
+      return;
+    }
+    state.chat.timer = setTimeout(tick, 900);
+  };
+  void tick();
+}
+
+async function sendChatMessage(text) {
+  const content = text.trim();
+  if (!content || state.chat?.sending) return;
+  state.chat.sending = true;
+  const sendBtn = $("chat-send");
+  if (sendBtn) sendBtn.disabled = true;
+  try {
+    const sessionId = await ensureChatSession();
+    state.chat.pendingUser = content;
+    renderChatMessages();
+    await api(`${chatBasePath()}/${encodeURIComponent(sessionId)}/messages`, {
+      method: "POST",
+      body: { connectionId: state.chat.connectionId, content, idempotencyKey: crypto.randomUUID() },
+    });
+    state.chat.pendingUser = "";
+    startChatPolling();
+  } catch (error) {
+    state.chat.pendingUser = "";
+    renderChatMessages();
+    toast(translateServerError(error.message, state.chat.profile?.agent?.model?.model));
+  } finally {
+    state.chat.sending = false;
+    if (sendBtn) sendBtn.disabled = false;
+  }
 }
 
 async function openStoredRunDialog(stored) {
@@ -3612,6 +4066,7 @@ function renderBuilder() {
   $("builder-save").hidden = choosing;
   $("builder-export").hidden = !savedId;
   $("builder-export").disabled = !savedId;
+  $("builder-chat").hidden = !savedId;
   $("builder-run").hidden = !savedId;
   $("builder-deploy").hidden = !savedId;
   $("builder-deploy").disabled = !savedId;
@@ -4792,6 +5247,12 @@ async function route() {
     state.builderDirty = false;
     clearBuilderDraft(state.builderSavedId);
   }
+  if (root === "profiles" && segments[1] && segments[2] === "chat") {
+    await loadBase();
+    showView("profile-chat");
+    await openChat(decodeURIComponent(segments[1]), query.session || "");
+    return;
+  }
   if (root === "profiles" && segments[1] === "new") {
     await loadBase();
     showView("profile-builder");
@@ -4810,6 +5271,7 @@ async function route() {
     showView("agents");
     return;
   }
+  if (!(root === "profiles" && segments[2] === "chat")) stopChatPolling();
   if (root === "settings") {
     await loadBase();
     await refreshBuilderProviders().catch(() => undefined);
@@ -5052,6 +5514,62 @@ function bind() {
     list.replaceChildren(...kbDocFiles.map((file) => el("span", "meta", file.name)));
   });
   $("kb-doc-form")?.addEventListener("submit", (event) => void submitKbDocDialog(event));
+  $("builder-chat")?.addEventListener("click", () => {
+    if (state.builderSavedId) location.hash = `#/profiles/${encodeURIComponent(state.builderSavedId)}/chat`;
+  });
+  $("chat-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = $("chat-input");
+    const text = input.value;
+    input.value = "";
+    try { localStorage.removeItem(`evals-chat-draft:${state.chat?.profileId}`); } catch {}
+    void sendChatMessage(text);
+  });
+  $("chat-server")?.addEventListener("change", () => {
+    if (!state.chat) return;
+    state.chat.connectionId = $("chat-server").value;
+    resetChatConversation();
+    updateChatHeader();
+    void populateChatModels();
+  });
+  $("chat-model")?.addEventListener("change", async () => {
+    if (!state.chat) return;
+    const model = $("chat-model").value || null;
+    state.chat.sessionModel = model;
+    if (!state.chat.sessionId) return;
+    try {
+      await api(`${chatBasePath()}/${encodeURIComponent(state.chat.sessionId)}`, {
+        method: "PATCH",
+        body: { connectionId: state.chat.connectionId, model },
+      });
+      toast(model ? `Chat model: ${model}` : "Chat model reset to deployed default.");
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("chat-new")?.addEventListener("click", () => {
+    resetChatConversation();
+    $("chat-input")?.focus();
+  });
+  $("chat-stop")?.addEventListener("click", async () => {
+    if (!state.chat?.sessionId) return;
+    try {
+      await api(`${chatBasePath()}/${encodeURIComponent(state.chat.sessionId)}/cancel`, {
+        method: "POST",
+        body: { connectionId: state.chat.connectionId },
+      });
+      await pollChatOnce().catch(() => undefined);
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("chat-empty-deploy")?.addEventListener("click", () => {
+    if (state.chat?.profileId) void openDeployDialog(state.chat.profileId);
+  });
+  $("chat-input")?.addEventListener("input", () => {
+    if (!state.chat) return;
+    try { localStorage.setItem(`evals-chat-draft:${state.chat.profileId}`, $("chat-input").value); } catch {}
+  });
   $("builder-validate")?.addEventListener("click", async () => {
     try {
       const draft = collectBuilderDraft();

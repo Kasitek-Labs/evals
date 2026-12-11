@@ -1052,6 +1052,69 @@ describe("Evals UI server", () => {
     expect(withSuite.body.error).toContain("connection not found");
   });
 
+  it("chat proxy requires an existing profile and a deployment on the chosen server", async () => {
+    const missingProfile = await json("/api/agent-profiles/no-such-profile/chat/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "missing-conn" }),
+    });
+    expect(missingProfile.response.status).toBe(404);
+    expect(missingProfile.body.error).toContain("agent profile not found");
+
+    const stamp = Date.now();
+    const saved = await json("/api/agent-profiles", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        draft: {
+          id: `chatless-agent-${stamp}`,
+          title: "Chatless Agent",
+          agent: { name: "Chatless Agent", instructions: "Help politely.", model: { model: "openrouter/free" }, knowledgeBases: [] },
+          credentials: [],
+          requires: { features: [], toolRefs: [] },
+        },
+      }),
+    });
+    expect(saved.response.status).toBe(201);
+
+    const missingConnection = await json(`/api/agent-profiles/chatless-agent-${stamp}/chat/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "missing-conn" }),
+    });
+    expect(missingConnection.response.status).toBe(404);
+    expect(missingConnection.body.error).toContain("connection not found");
+
+    const stub = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const send = (status, value) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
+      if (url.pathname === "/health") return send(200, { status: "ok" });
+      if (url.pathname === "/v1/auth/me") return send(200, { tenantId: "tenant-test", principalId: "principal-test", role: "admin", grants: [] });
+      if (url.pathname === "/v1/agents") return send(200, { agents: [] });
+      return send(404, { error: { message: "not found" } });
+    });
+    await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = stub.address().port;
+      const connected = await json("/api/connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseUrl: `http://127.0.0.1:${port}/`, apiKey: "test-key", label: `Chat stub ${stamp}` }),
+      });
+      expect(connected.response.status).toBe(201);
+      const notDeployed = await json(`/api/agent-profiles/chatless-agent-${stamp}/chat/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ connectionId: connected.body.connection.id }),
+      });
+      expect(notDeployed.response.status).toBe(400);
+      expect(notDeployed.body.error).toContain("not deployed");
+      await json(`/api/connections/${encodeURIComponent(connected.body.connection.id)}`, { method: "DELETE" });
+    } finally {
+      await new Promise((resolve) => stub.close(() => resolve()));
+    }
+  });
+
   it("stores provider configs encrypted via the settings API", async () => {
     const previous = process.env.EVALS_SECRETS_KEY;
     process.env.EVALS_SECRETS_KEY = "settings-test-secret";
