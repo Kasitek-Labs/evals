@@ -3875,12 +3875,12 @@ async function runDeployPreflight() {
     }
     state.deployPreflightOk = preflight.ok === true;
     $("deploy-start").disabled = !state.deployPreflightOk;
-    if (!state.deployPreflightOk) toast("Preflight failed — fix the checks above.");
+    if (!state.deployPreflightOk) toast("Some checks failed — fix the items above.");
   } catch (error) {
     toast(error.message);
   } finally {
     button.disabled = false;
-    button.textContent = "Run preflight";
+    button.textContent = "Check readiness";
   }
 }
 
