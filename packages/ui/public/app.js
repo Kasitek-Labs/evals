@@ -25,6 +25,7 @@ const state = {
   annotations: [],
   releaseExperiment: "",
   agentProfiles: [],
+  profileDeployments: {},
   builder: null,
   builderSavedId: "",
   builderDirty: false,
@@ -344,6 +345,12 @@ async function loadBase(options = {}) {
   state.vaultMcpConnections = vaultMcpPayload?.connections || [];
   state.secretsConfigured = vaultPayload?.secretsConfigured === true;
   state.results = results.results || [];
+  const deploymentEntries = await Promise.all((state.agentProfiles || []).map(async (stored) => {
+    const payload = await optionalApi(`/api/agent-profiles/${encodeURIComponent(stored.id)}/deployments`, { deployments: [] });
+    const list = payload?.deployments || [];
+    return [stored.id, list.find((entry) => entry.status === "deployed") || list[0] || null];
+  }));
+  state.profileDeployments = Object.fromEntries(deploymentEntries);
   renderConnectStatus();
 }
 
@@ -457,8 +464,16 @@ function renderProfiles() {
     card.appendChild(title);
     card.appendChild(el("p", "profile-agent", `${stored.agent?.name || stored.id} · ${stored.agent?.model?.model || ""}`));
     card.appendChild(el("p", "profile-meta", `Revision ${stored.revision} · ${String(stored.contentHash || "").slice(0, 8)} · ${stored.source || "stored"}`));
+    const deployment = (state.profileDeployments || {})[stored.id];
+    if (deployment?.status === "deployed") {
+      const connection = (state.connections || []).find((item) => item.id === deployment.connectionId);
+      const deployedAt = deployment.deployedAt ? new Date(deployment.deployedAt).toLocaleString() : "";
+      card.appendChild(el("p", "profile-meta deployed-meta", `Deployed v${deployment.version ?? 1} · ${connection ? displayServerLabel(connection) : "server"}${deployedAt ? ` · ${deployedAt}` : ""}`));
+    } else if (deployment?.status === "failed") {
+      card.appendChild(el("p", "profile-meta failed-meta", "Last deploy failed"));
+    }
     const actions = el("div", "row-actions profile-actions");
-    const deploy = el("button", "button secondary", "Deploy");
+    const deploy = el("button", "button secondary", deployment?.status === "deployed" ? "Redeploy" : "Deploy");
     deploy.type = "button";
     deploy.addEventListener("click", () => void openDeployDialog(stored.id));
     actions.appendChild(deploy);
