@@ -43,6 +43,7 @@ describe("managed agent-server runtime", () => {
     expect(override).toContain("SERVER_PRINCIPAL_ROLE: admin");
     expect(override).toContain("1.1.1.1");
     expect(override).toContain("8.8.8.8");
+    expect(override).toMatch(/PUBLIC_BASE_URL: http:\/\/127\.0\.0\.1:\d+/);
     expect(calls.some((call) => call.includes("-p") && call.includes("up"))).toBe(true);
     expect(calls.some((call) => call.includes("api") && call.includes("knowledge-worker"))).toBe(true);
   });

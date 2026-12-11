@@ -184,7 +184,8 @@ async function writeOverride(file: string, port: number): Promise<void> {
       REGISTRATION_MODE: closed
       EXECUTION_MODE: ${executionMode}
       WORKER_INLINE: "${workerInline}"
-      KNOWLEDGE_WORKER_INLINE: "false"`;
+      KNOWLEDGE_WORKER_INLINE: "false"
+      PUBLIC_BASE_URL: http://127.0.0.1:${port}`;
   const dns = `dns:\n      - 1.1.1.1\n      - 8.8.8.8`;
   const content = `services:\n  api:\n    ports: !override\n      - "${port}:3100"\n    ${dns}\n    ${environment.replace(/\n/g, "\n    ")}\n  worker:\n    ${dns}\n    ${environment.replace(/\n/g, "\n    ")}\n  knowledge-worker:\n    ${dns}\n`;
   await writeFile(file, content, "utf8");
