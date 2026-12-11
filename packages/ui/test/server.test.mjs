@@ -1011,6 +1011,39 @@ describe("Evals UI server", () => {
     }
   });
 
+  it("serves suite details and rejects stored-profile runs without a suite", async () => {
+    const suite = await json("/api/suites/faq");
+    expect(suite.response.status).toBe(200);
+    expect(suite.body.suite.id).toBe("faq");
+    expect(suite.body.suite.tasks.map((task) => task.id)).toContain("refund-window");
+
+    const missing = await json("/api/suites/does-not-exist");
+    expect(missing.response.status).toBe(404);
+
+    const stamp = Date.now();
+    const saved = await json("/api/agent-profiles", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        draft: {
+          id: `runless-agent-${stamp}`,
+          title: "Runless Agent",
+          agent: { name: "Runless Agent", instructions: "Help politely.", model: { model: "openrouter/free" }, knowledgeBases: [] },
+          credentials: [],
+          requires: { features: [], toolRefs: [] },
+        },
+      }),
+    });
+    expect(saved.response.status).toBe(201);
+    const run = await json(`/api/agent-profiles/runless-agent-${stamp}/run`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ connectionId: "anything", credentials: {} }),
+    });
+    expect(run.response.status).toBe(400);
+    expect(run.body.error).toContain("no eval suite");
+  });
+
   it("stores provider configs encrypted via the settings API", async () => {
     const previous = process.env.EVALS_SECRETS_KEY;
     process.env.EVALS_SECRETS_KEY = "settings-test-secret";

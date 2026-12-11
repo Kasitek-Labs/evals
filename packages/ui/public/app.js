@@ -473,11 +473,18 @@ function renderProfiles() {
       card.appendChild(el("p", "profile-meta failed-meta", "Last deploy failed"));
     }
     const actions = el("div", "row-actions profile-actions");
+    const run = el("button", "button primary", "Run");
+    run.type = "button";
+    const hasSuite = Boolean(stored.agent?.metadata?.evalSuite);
+    run.disabled = !hasSuite;
+    run.title = hasSuite ? "Deploy (if needed) and run the eval suite" : "Choose an eval suite in Options first";
+    run.addEventListener("click", () => void openStoredRunDialog(stored));
+    actions.appendChild(run);
     const deploy = el("button", "button secondary", deployment?.status === "deployed" ? "Redeploy" : "Deploy");
     deploy.type = "button";
     deploy.addEventListener("click", () => void openDeployDialog(stored.id));
     actions.appendChild(deploy);
-    const edit = el("a", "button primary", "Edit");
+    const edit = el("a", "button secondary", "Edit");
     edit.href = `#/profiles/${encodeURIComponent(stored.id)}/edit`;
     actions.appendChild(edit);
     card.appendChild(actions);
@@ -1493,6 +1500,30 @@ function renderSettings() {
   if (state.profileTab === "settings") void ensureProviderConfig(detail);
 }
 
+async function openStoredRunDialog(stored) {
+  const suiteId = stored?.agent?.metadata?.evalSuite;
+  if (!suiteId) {
+    toast("Choose an eval suite in Options first.");
+    return;
+  }
+  await loadBase();
+  let suite;
+  try {
+    suite = (await api(`/api/suites/${encodeURIComponent(suiteId)}`)).suite;
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  const deployment = (state.profileDeployments || {})[stored.id];
+  state.profile = {
+    profile: { id: stored.id, title: stored.title || stored.id, agent: { name: stored.agent?.name || stored.id, model: stored.agent?.model || {} } },
+    suite: { id: suite.id, title: suite.title },
+    scenarios: suite.tasks || [],
+    settings: { connectionId: deployment?.status === "deployed" ? deployment.connectionId : "", trials: 1, concurrency: 4 },
+  };
+  openRunDialog();
+}
+
 async function openRunForProfile(id) {
   if (!state.profile || state.profile.profile.id !== id) {
     state.profile = await api(`/api/profiles/${encodeURIComponent(id)}`);
@@ -1641,7 +1672,10 @@ async function startProfileRun(event) {
   button.disabled = true;
   button.textContent = "Deploying and starting…";
   try {
-    const run = await api(`/api/profiles/${encodeURIComponent(detail.profile.id)}/run`, {
+    const isStored = !state.profiles.some((item) => item.id === detail.profile.id);
+    const run = await api(isStored
+      ? `/api/agent-profiles/${encodeURIComponent(detail.profile.id)}/run`
+      : `/api/profiles/${encodeURIComponent(detail.profile.id)}/run`, {
       method: "POST",
       body: {
         connectionId,
@@ -3565,6 +3599,7 @@ function renderBuilder() {
   $("builder-save").hidden = choosing;
   $("builder-export").hidden = !savedId;
   $("builder-export").disabled = !savedId;
+  $("builder-run").hidden = !(savedId && draft.agent?.metadata?.evalSuite);
   $("builder-deploy").hidden = !savedId;
   $("builder-deploy").disabled = !savedId;
   renderBuilderWebAccess();
@@ -4874,6 +4909,16 @@ function bind() {
     $("builder-import-file").click();
   });
   $("builder-deploy")?.addEventListener("click", () => void openDeployDialog(state.builderSavedId));
+  $("builder-run")?.addEventListener("click", () => {
+    const draft = state.builder;
+    if (!draft) return;
+    const stored = {
+      ...draft,
+      id: state.builderSavedId || draft.id,
+      agent: { ...draft.agent, metadata: { ...(draft.agent?.metadata || {}), evalSuite: $("builder-eval-suite")?.value || draft.agent?.metadata?.evalSuite } },
+    };
+    void openStoredRunDialog(stored);
+  });
   $("deploy-server")?.addEventListener("change", () => {
     resetDeployPreflight();
     void refreshDeployStateLine();

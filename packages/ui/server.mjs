@@ -573,6 +573,14 @@ export function createUiServer(options = {}) {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
+      if (url.pathname.startsWith("/api/suites/") && request.method === "GET") {
+        const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length));
+        const entry = (await listSuitesFor(root)).find((suite) => suite.id === suiteId);
+        if (!entry?.path) throw Object.assign(new Error("suite not found"), { statusCode: 404 });
+        const suiteAbs = resolve(root, entry.path);
+        const data = parseData(await readFile(suiteAbs, "utf8"), extname(suiteAbs));
+        return send(response, 200, { suite: { id: data.id, title: data.title, path: entry.path, tasks: (Array.isArray(data.tasks) ? data.tasks : []).map((task) => ({ id: String(task.id), title: String(task.title ?? task.id) })) } });
+      }
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/runtimes" && request.method === "GET") {
         const core = await coreModule();
@@ -1365,6 +1373,53 @@ export function createUiServer(options = {}) {
         const credentials = input.credentials && typeof input.credentials === "object" ? input.credentials : {};
         const preflight = await core.preflightProfileDeploy({ stored, connection, artifacts, credentials, client, store });
         return send(response, 200, { preflight });
+      }
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/run") && request.method === "POST") {
+        if ([...runs.values()].some((run) => run.status === "running")) throw Object.assign(new Error("a run is already active"), { statusCode: 409 });
+        const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/run".length));
+        const input = await body(request);
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        const stored = await store.getAgentProfile(id);
+        if (!stored) return send(response, 404, { error: "agent profile not found" });
+        const suiteId = String(stored.agent?.metadata?.evalSuite ?? "");
+        if (!suiteId) return send(response, 400, { error: "profile has no eval suite; choose one in Options first" });
+        const suiteEntry = (await listSuitesFor(root)).find((suite) => suite.id === suiteId && suite.path);
+        if (!suiteEntry) return send(response, 400, { error: `eval suite not found: ${suiteId}` });
+        const suiteAbs = resolve(root, suiteEntry.path);
+        if (!inside(join(root, "suites"), suiteAbs)) throw Object.assign(new Error("suite is outside the allowed directory"), { statusCode: 400 });
+        const suiteData = parseData(await readFile(suiteAbs, "utf8"), extname(suiteAbs));
+        const taskIds = Array.isArray(input.taskIds) ? input.taskIds.map(String) : [];
+        const known = new Set((Array.isArray(suiteData.tasks) ? suiteData.tasks : []).map((task) => String(task.id)));
+        for (const taskId of taskIds) {
+          if (!known.has(taskId)) return send(response, 400, { error: `task not found in suite: ${taskId}` });
+        }
+        const connectionId = String(input.connectionId ?? "");
+        if (!connectionId) return send(response, 400, { error: "connectionId is required" });
+        let deployed;
+        try {
+          deployed = await core.deployStoredProfile(store, artifacts, id, {
+            connectionId,
+            credentials: input.credentials && typeof input.credentials === "object" ? input.credentials : {},
+            connectionsPath: connectionsPath(root),
+          });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+        const launched = launchRunProcess({
+          root,
+          resultsDir,
+          runs,
+          suitePath: suiteAbs,
+          connectionId: deployed.deployment.connectionId,
+          agentId: deployed.deployment.agentId,
+          trials: input.trials ?? 1,
+          concurrency: input.concurrency ?? 4,
+          tasks: taskIds,
+          tags: Array.isArray(input.tags) ? input.tags : [],
+          profileId: id,
+        });
+        return send(response, 202, { id: launched.id });
       }
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/deploy") && request.method === "POST") {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length, -"/deploy".length));
