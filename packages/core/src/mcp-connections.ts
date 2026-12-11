@@ -181,6 +181,7 @@ export interface McpTokenSet {
   expires_at?: number;
   client_id?: string;
   token_endpoint?: string;
+  resource?: string;
 }
 
 function parseMcpTokenSet(encrypted: string): McpTokenSet | undefined {
@@ -205,12 +206,14 @@ export async function saveMcpOAuthTokens(store: EvalStore, id: string, tokens: M
   return record;
 }
 
-async function refreshMcpTokenSet(tokens: McpTokenSet): Promise<McpTokenSet> {
+async function refreshMcpTokenSet(tokens: McpTokenSet, resourceFallback?: string): Promise<McpTokenSet> {
   if (!tokens.token_endpoint || !tokens.refresh_token) {
     throw new Error("OAuth access token expired and no refresh token is available — reconnect this MCP server");
   }
   const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token });
   if (tokens.client_id) form.set("client_id", tokens.client_id);
+  const resource = tokens.resource ?? resourceFallback;
+  if (resource) form.set("resource", resource);
   let response: Response;
   try {
     response = await fetch(tokens.token_endpoint, {
@@ -238,6 +241,7 @@ function normalizeTokenSet(payload: Record<string, unknown>, seed?: Partial<McpT
     ...(expiresIn ? { expires_at: Date.now() + expiresIn * 1000 } : {}),
     client_id: typeof payload.client_id === "string" ? payload.client_id : seed?.client_id,
     token_endpoint: seed?.token_endpoint,
+    resource: seed?.resource,
   };
 }
 
@@ -251,7 +255,7 @@ export async function resolveMcpConnectionCredentials(
     let tokens = parseMcpTokenSet(record.encryptedToken);
     if (!tokens) throw new Error(`OAuth sign-in not completed for MCP connection ${record.name} — connect it with OAuth first`);
     if (tokens.expires_at && tokens.expires_at < Date.now() + 60_000) {
-      tokens = await refreshMcpTokenSet(tokens);
+      tokens = await refreshMcpTokenSet(tokens, record.serverUrl);
       await store.saveMcpConnectionConfig({ ...record, encryptedToken: encryptSecret(JSON.stringify(tokens)), updatedAt: new Date().toISOString() });
     }
     return { ...record, token: tokens.access_token };
@@ -425,7 +429,7 @@ export async function exchangeMcpOAuthCode(input: {
     const detail = typeof payload.error_description === "string" ? payload.error_description : typeof payload.error === "string" ? payload.error : `HTTP ${response.status}`;
     throw new Error(`OAuth token exchange failed: ${detail}`);
   }
-  return normalizeTokenSet(payload, { client_id: input.clientId, token_endpoint: input.tokenEndpoint });
+  return normalizeTokenSet(payload, { client_id: input.clientId, token_endpoint: input.tokenEndpoint, resource: input.resource });
 }
 
 export interface McpProbeResult {
