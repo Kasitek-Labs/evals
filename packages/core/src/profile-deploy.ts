@@ -8,8 +8,8 @@ import type { ArtifactStore } from "./artifacts/types.js";
 import { getConnection, type AgentConnection } from "./connections.js";
 import type { RuntimeStartProgress } from "./managed-runtime.js";
 import { deployAgentProfile, uploadKnowledgeDocuments, type AgentProfile, type ProfileApplicationResult } from "./profiles.js";
-import { resolveProviderCredentials, resolveWebSearchCredential } from "./secrets.js";
-import { ensureMcpConnectionOnServer, resolveCatalogueMcpToolOnServer, resolveMcpConnectionCredentials } from "./mcp-connections.js";
+
+import { materializedToolIdForConnection, resolveCatalogueMcpToolOnServer } from "./mcp-connections.js";
 import { materializeToolForServer, resolveToolConfigCredentials } from "./tool-configs.js";
 import type { EvalStore } from "./store/types.js";
 
@@ -160,25 +160,15 @@ function webSearchViewOf(payload: Record<string, unknown>): WebSearchView {
 async function ensureWebSearchOnServer(
   client: AgentServerClient,
   providerId: string | undefined,
-  vault: { apiKey: string; baseUrl: string } | undefined,
 ): Promise<void> {
-  if (providerId && vault?.apiKey) {
-    await client.saveWebSearch({
-      provider: providerId,
-      apiKey: vault.apiKey,
-      ...(vault.baseUrl ? { baseUrl: vault.baseUrl } : {}),
-      enabled: true,
-    });
-    return;
-  }
   const view = webSearchViewOf(await client.webSearch());
   const target = providerId || textValue(view.settings.provider);
   const row = view.providers.find((item) => textValue(item.id) === target);
   if (!target || !row || row.hasApiKey !== true) {
     throw new Error(`web search provider ${target || "(none selected)"} has no API key on this server — add one in Settings -> Web search`);
   }
-  if (providerId || view.settings.enabled !== true) {
-    await client.saveWebSearch({ provider: target, enabled: true });
+  if (!providerId && view.settings.enabled !== true) {
+    throw new Error("web search is not enabled on this server — pick a provider in the profile or enable the server default in Settings -> Web search");
   }
 }
 
@@ -202,17 +192,7 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     push("identity", false, errorMessage(error));
   }
 
-  const vaultConfigId = stored.agent.model.providerConfigId;
-  if (vaultConfigId && options.store) {
-    const vault = await options.store.getProviderConfig(vaultConfigId).catch(() => undefined);
-    push(
-      "provider",
-      Boolean(vault),
-      vault
-        ? `provider config ${vault.name} (${vault.preset}) in vault — will be configured on this server at deploy`
-        : `provider config ${vaultConfigId} not found in vault — create it in Settings`,
-    );
-  } else try {
+  try {
     const { provider: configured, presets } = await client.providerConfig();
     const wanted = stored.agent.model.provider;
     if (!configured) {
@@ -236,15 +216,7 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
 
   if (webSearchActive(stored)) {
     const wantedProvider = stored.agent.webSearchProvider;
-    let pushed = false;
-    if (wantedProvider && options.store) {
-      const vault = await resolveWebSearchCredential(options.store, wantedProvider).catch(() => undefined);
-      if (vault?.apiKey) {
-        push("webSearch", true, `web search provider ${wantedProvider} key in vault — will be configured on this server at deploy`);
-        pushed = true;
-      }
-    }
-    if (!pushed) {
+    {
       try {
         const view = webSearchViewOf(await client.webSearch());
         const target = wantedProvider || textValue(view.settings.provider);
@@ -259,7 +231,7 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
               ? `web search provider ${target} key saved on this server — will be enabled at deploy`
               : `web search enabled on this server via ${target}`
             : wantedProvider
-              ? `web search provider ${wantedProvider} has no key in the vault or on this server — add one in Settings -> Web search`
+              ? `web search provider ${wantedProvider} has no key on this server — add one in Settings -> Web search`
               : "web search is not enabled with a key on this server — pick a provider in the profile or configure the server default",
         );
       } catch (error) {
@@ -285,19 +257,24 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     );
   }
 
-  for (const mcpConfigId of stored.agent.mcpConnectionConfigIds ?? []) {
-    if (!options.store) {
-      push(`mcpConnection:${mcpConfigId}`, false, `MCP connection ${mcpConfigId} needs the vault store to verify — create it in Settings`);
-      continue;
+  if ((stored.agent.mcpConnectionConfigIds ?? []).length > 0) {
+    try {
+      const connections = await client.mcpConnections();
+      for (const mcpId of stored.agent.mcpConnectionConfigIds ?? []) {
+        const row = connections.find((item) => textValue(item.id) === mcpId);
+        const status = row ? textValue(row.status) : "";
+        const ok = Boolean(row) && status !== "needs_auth" && status !== "error" && status !== "disabled";
+        push(
+          `mcpConnection:${row ? textValue(row.name) || mcpId : mcpId}`,
+          ok,
+          row
+            ? `MCP connection ${textValue(row.name) || mcpId} on this server (${status || "connected"})`
+            : `MCP connection ${mcpId} not found on this server — add it in Settings → MCP servers`,
+        );
+      }
+    } catch (error) {
+      push("mcpConnections", false, `MCP connections unavailable: ${errorMessage(error)}`);
     }
-    const mcp = await options.store.getMcpConnectionConfig(mcpConfigId).catch(() => undefined);
-    push(
-      `mcpConnection:${mcp?.name ?? mcpConfigId}`,
-      Boolean(mcp),
-      mcp
-        ? `MCP connection ${mcp.name} in vault — will be connected on this server at deploy`
-        : `MCP connection ${mcpConfigId} not found in vault — create it in Settings`,
-    );
   }
 
   for (const catalogueId of stored.agent.mcpCatalogueIds ?? []) {
@@ -449,18 +426,10 @@ export async function deployStoredProfile(
   }
 
   try {
-    if (stored.agent.model.providerConfigId) {
-      const vault = await resolveProviderCredentials(store, stored.agent.model.providerConfigId);
-      if (!vault) throw new Error(`provider config not found in vault: ${stored.agent.model.providerConfigId}`);
-      emit("Configuring provider", 20, `Configuring ${vault.preset} on server`);
-      const pushed = await ensureProviderOnServer(client, vault, stored.agent.model.model);
-      emit("Configuring provider", 24, pushed ? `Configured ${vault.preset} on server` : `Provider ${vault.preset} already configured on server`);
-    }
     if (webSearchActive(stored)) {
       const wantedProvider = stored.agent.webSearchProvider;
       emit("Configuring web search", 25, wantedProvider ? `Configuring ${wantedProvider} web search on server` : "Checking server web search");
-      const vault = wantedProvider ? await resolveWebSearchCredential(store, wantedProvider).catch(() => undefined) : undefined;
-      await ensureWebSearchOnServer(client, wantedProvider, vault);
+      await ensureWebSearchOnServer(client, wantedProvider);
       emit("Configuring web search", 26, "Web search configured on server");
     }
     const serverToolIds: string[] = [];
@@ -490,9 +459,15 @@ export async function deployStoredProfile(
     if (mcpConnectionIds.length > 0 || mcpCatalogueIds.length > 0) {
       emit("Configuring MCP", 29, `Connecting ${mcpConnectionIds.length + mcpCatalogueIds.length} MCP connection(s) on server`);
       for (const mcpConfigId of mcpConnectionIds) {
-        const resolved = await resolveMcpConnectionCredentials(store, mcpConfigId);
-        if (!resolved) throw new Error(`MCP connection config not found in vault: ${mcpConfigId}`);
-        serverToolIds.push(await ensureMcpConnectionOnServer(client, resolved));
+        const connections = await client.mcpConnections();
+        const row = connections.find((item) => textValue(item.id) === mcpConfigId);
+        if (!row) throw new Error(`MCP connection ${mcpConfigId} not found on this server — add it in Settings → MCP servers`);
+        const status = textValue(row.status);
+        if (status === "needs_auth") throw new Error(`MCP connection ${textValue(row.name) || mcpConfigId} needs authorization on this server — connect it in Settings`);
+        if (status === "disabled" || status === "error") throw new Error(`MCP connection ${textValue(row.name) || mcpConfigId} is ${status || "unavailable"} on this server`);
+        const toolId = await materializedToolIdForConnection(client, mcpConfigId, textValue(row.name) || mcpConfigId);
+        if (!toolId) throw new Error(`agent server did not materialize a tool for MCP connection ${textValue(row.name) || mcpConfigId}`);
+        serverToolIds.push(toolId);
       }
       for (const catalogueId of mcpCatalogueIds) {
         serverToolIds.push(await resolveCatalogueMcpToolOnServer(client, catalogueId));
