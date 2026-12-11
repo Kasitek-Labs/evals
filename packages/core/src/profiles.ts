@@ -269,7 +269,9 @@ export async function deployAgentProfile(options: {
   const detail = await client.agent(existing.id);
   const latest = latestConfig(detail);
   const latestHash = text((latest.config?.metadata as Record<string, unknown> | undefined)?.evalProfileHash);
-  if (latestHash === hash) {
+  const sortedIds = (value: unknown): string => (Array.isArray(value) ? value.map(String).sort().join(",") : "");
+  const toolsMatch = sortedIds(latest.config?.toolIds) === sortedIds(config.toolIds);
+  if (latestHash === hash && toolsMatch) {
     const deploymentId = existing.deploymentId ?? text((await client.deploy(existing.id, latest.versionId)).id);
     return {
       connectionId: options.connectionId,

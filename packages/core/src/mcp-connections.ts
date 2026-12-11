@@ -573,6 +573,28 @@ export async function materializedToolIdForConnection(
   return byName ? textValue(byName.id) : "";
 }
 
+function isNameTaken(error: unknown): boolean {
+  return /already exists|NAME_TAKEN/i.test(error instanceof Error ? error.message : String(error));
+}
+
+/** Create a connection, suffixing the name when a disabled/referenced one still reserves it. */
+async function createMcpConnectionWithUniqueName(
+  client: AgentServerClient,
+  name: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  let candidate = name;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return await client.createMcpConnection({ ...payload, name: candidate });
+    } catch (error) {
+      if (!isNameTaken(error) || attempt === 4) throw error;
+      candidate = `${name} (${attempt + 2})`;
+    }
+  }
+  throw new Error(`could not create MCP connection ${name}`);
+}
+
 /**
  * Ensure a vault MCP connection exists (and is discovered) on the target
  * server, returning the materialized tool id to attach to the agent.
@@ -583,8 +605,15 @@ export async function ensureMcpConnectionOnServer(
 ): Promise<string> {
   const connections = await client.mcpConnections();
   let connection = connections.find((row) => textValue(row.name).toLowerCase() === resolved.name.toLowerCase());
+  // Credentials rotate (OAuth refresh, new API key). A server connection created with an older
+  // credential keeps failing, so recreate it whenever the vault holds a credential for it.
+  if (connection && resolved.token) {
+    const existingId = connectionIdOf(connection);
+    if (existingId) await client.deleteMcpConnection(existingId).catch(() => undefined);
+    connection = undefined;
+  }
   if (!connection) {
-    connection = await client.createMcpConnection({
+    connection = await createMcpConnectionWithUniqueName(client, resolved.name, {
       name: resolved.name,
       serverUrl: resolved.serverUrl,
       transport: resolved.transport,

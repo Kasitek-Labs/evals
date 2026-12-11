@@ -38,6 +38,7 @@ class FakeClient {
     };
     return {};
   }
+  latestToolIds: string[] = [];
   createdAgents = 0;
   createdVersions = 0;
 
@@ -79,6 +80,8 @@ class FakeClient {
   mcpConnectionRows: Array<Record<string, unknown>> = [];
   createdMcpConnections: Array<Record<string, unknown>> = [];
   discoveredMcpIds: string[] = [];
+  deletedMcpIds: string[] = [];
+  async deleteMcpConnection(id: string) { this.deletedMcpIds.push(id); this.mcpConnectionRows = this.mcpConnectionRows.filter((row) => row.id !== id); }
   async mcpConnections() { return this.mcpConnectionRows; }
   async createMcpConnection(input: Record<string, unknown>) {
     this.createdMcpConnections.push(input);
@@ -102,7 +105,7 @@ class FakeClient {
       versions: [{
         id: "ver-1",
         version: 1,
-        config: { metadata: { evalProfileHash: "hash-1" } },
+        config: { metadata: { evalProfileHash: "hash-1" }, toolIds: this.latestToolIds },
       }],
       ...(agent ?? {}),
     };
@@ -620,6 +623,55 @@ describe("stored profile deploy", () => {
     }
   });
 
+  it("creates a new agent version when attached tool ids change under the same profile hash", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const mcp = await createMcpConnectionConfig(store, {
+        name: "The Architect",
+        serverUrl: "https://api.thearchitect.fun/mcp",
+        authType: "bearer",
+        token: "rotated-token-1",
+      });
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      await store.saveAgentProfile({ ...stored, agent: { ...stored.agent, mcpConnectionConfigIds: [mcp.id] } });
+
+      const fake = new FakeClient();
+      fake.agentsList = [{ id: "agent-9", name: "Eval · FAQ Agent", latestVersion: 1, latestVersionId: "ver-1", deploymentId: "dep-existing" }];
+      // The deployed version still points at the old (now disabled) connection tool.
+      fake.latestToolIds = ["stale-tool-id"];
+
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      const deployed = await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(deployed.result.createdVersion).toBe(true);
+      expect(deployed.result.agentId).toBe("agent-9");
+      const sentConfig = fake.configs[0] as { toolIds?: string[] };
+      expect(sentConfig.toolIds).toContain("mcp-tool-1");
+      expect(sentConfig.toolIds).not.toContain("stale-tool-id");
+    } finally {
+      store.close();
+    }
+  });
+
   it("connects vault MCP servers on the target server at deploy and attaches their tools", async () => {
     const profile = storedProfile({
       agent: {
@@ -692,6 +744,54 @@ describe("stored profile deploy", () => {
       });
       expect(missing.ok).toBe(false);
       expect(missing.checks.find((c) => c.name === "mcpConnection:missing-mcp-id")?.detail).toContain("not found in vault");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("recreates a server MCP connection when the vault holds a rotated credential", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const mcp = await createMcpConnectionConfig(store, {
+        name: "The Architect",
+        serverUrl: "https://api.thearchitect.fun/mcp",
+        authType: "bearer",
+        token: "fresh-token-7777",
+      });
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      await store.saveAgentProfile({ ...stored, agent: { ...stored.agent, mcpConnectionConfigIds: [mcp.id] } });
+
+      const fake = new FakeClient();
+      // A server-side connection exists with an older credential.
+      fake.mcpConnectionRows = [{ id: "stale-conn", name: "The Architect", status: "connected" }];
+
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      await deployStoredProfile(store, artifacts, "faq-agent", {
+        connectionId: "conn-1",
+        connectionsPath,
+        client: fake as unknown as AgentServerClient,
+      });
+      expect(fake.deletedMcpIds).toContain("stale-conn");
+      expect(fake.createdMcpConnections).toHaveLength(1);
+      expect(fake.createdMcpConnections[0]?.token).toBe("fresh-token-7777");
+      const sentConfig = fake.configs[0] as { toolIds?: string[] };
+      expect(sentConfig.toolIds).toContain("mcp-tool-1");
     } finally {
       store.close();
     }
