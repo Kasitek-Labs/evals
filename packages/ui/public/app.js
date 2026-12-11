@@ -475,9 +475,7 @@ function renderProfiles() {
     const actions = el("div", "row-actions profile-actions");
     const run = el("button", "button primary", "Run");
     run.type = "button";
-    const hasSuite = Boolean(stored.agent?.metadata?.evalSuite);
-    run.disabled = !hasSuite;
-    run.title = hasSuite ? "Deploy (if needed) and run the eval suite" : "Choose an eval suite in Options first";
+    run.title = "Deploy (if needed) and run an eval suite";
     run.addEventListener("click", () => void openStoredRunDialog(stored));
     actions.appendChild(run);
     const deploy = el("button", "button secondary", deployment?.status === "deployed" ? "Redeploy" : "Deploy");
@@ -1501,30 +1499,42 @@ function renderSettings() {
 }
 
 async function openStoredRunDialog(stored) {
-  const suiteId = stored?.agent?.metadata?.evalSuite;
-  if (!suiteId) {
-    toast("Choose an eval suite in Options first.");
-    return;
-  }
+  const suiteId = stored?.agent?.metadata?.evalSuite || "";
   await loadBase();
-  let suite;
-  try {
-    suite = (await api(`/api/suites/${encodeURIComponent(suiteId)}`)).suite;
-  } catch (error) {
-    toast(error.message);
-    return;
+  let suiteDetail = null;
+  if (suiteId) {
+    try {
+      suiteDetail = (await api(`/api/suites/${encodeURIComponent(suiteId)}`)).suite;
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
   }
   const deployment = (state.profileDeployments || {})[stored.id];
+  state.runStoredProfileId = stored.id;
   state.profile = {
     profile: { id: stored.id, title: stored.title || stored.id, agent: { name: stored.agent?.name || stored.id, model: stored.agent?.model || {} } },
-    suite: { id: suite.id, title: suite.title },
-    scenarios: suite.tasks || [],
+    suite: suiteDetail ? { id: suiteDetail.id, title: suiteDetail.title } : { id: "", title: "No suite chosen" },
+    scenarios: suiteDetail?.tasks || [],
     settings: { connectionId: deployment?.status === "deployed" ? deployment.connectionId : "", trials: 1, concurrency: 4 },
   };
+  const suiteSelect = $("run-suite-select");
+  if (suiteSelect) {
+    suiteSelect.replaceChildren(option(suiteSelect, "", "Choose a suite"));
+    for (const entry of state.suites || []) {
+      if (entry?.id) option(suiteSelect, String(entry.id), entry.title ? `${entry.title} (${entry.id})` : String(entry.id));
+    }
+    suiteSelect.value = suiteId;
+    suiteSelect.onchange = () => {
+      const next = suiteSelect.value;
+      if (next) void openStoredRunDialog({ ...stored, agent: { ...stored.agent, metadata: { ...(stored.agent?.metadata || {}), evalSuite: next } } });
+    };
+  }
   openRunDialog();
 }
 
 async function openRunForProfile(id) {
+  state.runStoredProfileId = "";
   if (!state.profile || state.profile.profile.id !== id) {
     state.profile = await api(`/api/profiles/${encodeURIComponent(id)}`);
   }
@@ -1544,6 +1554,8 @@ function openRunDialog() {
     return;
   }
   $("run-profile-name").textContent = detail.profile.title;
+  const suiteField = $("run-suite-field");
+  if (suiteField) suiteField.hidden = !state.runStoredProfileId;
   $("run-suite-label").textContent = `${detail.suite.title || detail.suite.id} · ${detail.scenarios.length} scenario${detail.scenarios.length === 1 ? "" : "s"}`;
 
   const picker = $("run-scenarios");
@@ -1672,12 +1684,13 @@ async function startProfileRun(event) {
   button.disabled = true;
   button.textContent = "Deploying and starting…";
   try {
-    const isStored = !state.profiles.some((item) => item.id === detail.profile.id);
+    const isStored = Boolean(state.runStoredProfileId) || !state.profiles.some((item) => item.id === detail.profile.id);
     const run = await api(isStored
       ? `/api/agent-profiles/${encodeURIComponent(detail.profile.id)}/run`
       : `/api/profiles/${encodeURIComponent(detail.profile.id)}/run`, {
       method: "POST",
       body: {
+        ...(isStored ? { suiteId: detail.suite?.id || $("run-suite-select")?.value || "" } : {}),
         connectionId,
         taskIds: all ? [] : selected,
         trials: Number($("run-trials").value) || 1,
@@ -3599,7 +3612,7 @@ function renderBuilder() {
   $("builder-save").hidden = choosing;
   $("builder-export").hidden = !savedId;
   $("builder-export").disabled = !savedId;
-  $("builder-run").hidden = !(savedId && draft.agent?.metadata?.evalSuite);
+  $("builder-run").hidden = !savedId;
   $("builder-deploy").hidden = !savedId;
   $("builder-deploy").disabled = !savedId;
   renderBuilderWebAccess();

@@ -1382,8 +1382,8 @@ export function createUiServer(options = {}) {
         const artifacts = await getArtifactStore();
         const stored = await store.getAgentProfile(id);
         if (!stored) return send(response, 404, { error: "agent profile not found" });
-        const suiteId = String(stored.agent?.metadata?.evalSuite ?? "");
-        if (!suiteId) return send(response, 400, { error: "profile has no eval suite; choose one in Options first" });
+        const suiteId = String(input.suiteId ?? stored.agent?.metadata?.evalSuite ?? "");
+        if (!suiteId) return send(response, 400, { error: "profile has no eval suite; choose one first" });
         const suiteEntry = (await listSuitesFor(root)).find((suite) => suite.id === suiteId && suite.path);
         if (!suiteEntry) return send(response, 400, { error: `eval suite not found: ${suiteId}` });
         const suiteAbs = resolve(root, suiteEntry.path);
