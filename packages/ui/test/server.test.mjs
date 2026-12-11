@@ -159,8 +159,13 @@ describe("Evals UI server", () => {
       expect(run.summary.suiteId).toBe("faq");
       expect(run.summary.totalTasks).toBe(1);
 
-      const results = await json("/api/results");
-      expect(results.body.results.find((result) => result.bundle === bundle)?.profileId).toBe("faq-agent");
+      let linkedProfileId;
+      for (let attempt = 0; attempt < 40 && linkedProfileId !== "faq-agent"; attempt += 1) {
+        const results = await json("/api/results");
+        linkedProfileId = results.body.results.find((result) => result.bundle === bundle)?.profileId;
+        if (linkedProfileId !== "faq-agent") await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      expect(linkedProfileId).toBe("faq-agent");
       const detail = await json("/api/profiles/faq-agent");
       expect(detail.body.runs.some((item) => item.bundle === bundle)).toBe(true);
       const scenario = detail.body.scenarios.find((item) => item.id === "refund-window");
