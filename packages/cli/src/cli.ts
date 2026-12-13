@@ -109,7 +109,7 @@ function usage(): string {
   evals health --target <file> [--json]
   evals ui [--port 4320] [--host 127.0.0.1] [--data-dir DIR]
   evals init [dir] [--json]
-  evals prune [--days 30] [--dry-run]
+  evals prune [--days 30] [--dry-run] [--json]
 
 Environment: EVALS_* and target-specific variables.`;
 }
@@ -922,7 +922,11 @@ async function pruneCommand(parsed: Parsed): Promise<number> {
       // Ignore non-bundles.
     }
   }
-  console.log(dryRun ? `would remove ${removed.length} bundles` : `removed ${removed.length} bundles`);
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: true, data: { dryRun, days, removed } }));
+  } else {
+    console.log(dryRun ? `would remove ${removed.length} bundles` : `removed ${removed.length} bundles`);
+  }
   return 0;
 }
 

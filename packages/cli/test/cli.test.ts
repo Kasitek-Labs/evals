@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,69 @@ async function writeFixtures(): Promise<{ suite: string; target: string; dir: st
   await writeFile(targetPath, target, "utf8");
   return { suite: suitePath, target: targetPath, dir };
 }
+
+describe("evals CLI prune", () => {
+  async function withPruneFixture(
+    check: (run: (flags: string[]) => SpawnSyncReturns<string>, entries: () => Promise<string[]>) => Promise<void>,
+  ): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "evals-prune-"));
+    const results = join(dir, "results");
+    try {
+      for (const [name, startedAt] of [
+        ["expired", "2000-01-01T00:00:00.000Z"],
+        ["recent", new Date().toISOString()],
+      ]) {
+        await mkdir(join(results, name), { recursive: true });
+        await writeFile(join(results, name, "manifest.json"), JSON.stringify({ startedAt }), "utf8");
+      }
+      await mkdir(join(results, "not-a-bundle"));
+      const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+      await check(
+        (flags) => spawnSync(process.execPath, [cli, "prune", ...flags], { cwd: dir, encoding: "utf8" }),
+        async () => (await readdir(results)).sort(),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("reports expired bundles as JSON without deleting them during a dry run", async () => {
+    await withPruneFixture(async (run, entries) => {
+      const result = run(["--days", "7", "--dry-run", "--json"]);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: true,
+        data: { dryRun: true, days: 7, removed: ["expired"] },
+      });
+      expect(await entries()).toEqual(["expired", "not-a-bundle", "recent"]);
+    });
+  });
+
+  it("reports only removed bundle names as JSON after pruning", async () => {
+    await withPruneFixture(async (run, entries) => {
+      const result = run(["--json"]);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: true,
+        data: { dryRun: false, days: 30, removed: ["expired"] },
+      });
+      expect(await entries()).toEqual(["not-a-bundle", "recent"]);
+    });
+  });
+
+  it("keeps the existing human-readable output when JSON is not requested", async () => {
+    await withPruneFixture(async (run, entries) => {
+      const dryRun = run(["--dry-run"]);
+      expect(dryRun.status).toBe(0);
+      expect(dryRun.stdout).toBe("would remove 1 bundles\n");
+      expect(await entries()).toEqual(["expired", "not-a-bundle", "recent"]);
+      const apply = run([]);
+      expect(apply.status).toBe(0);
+      expect(apply.stdout).toBe("removed 1 bundles\n");
+      expect(await entries()).toEqual(["not-a-bundle", "recent"]);
+    });
+  });
+});
 
 describe("evals CLI", () => {
   it("validates a suite", async () => {
