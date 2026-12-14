@@ -1,0 +1,43 @@
+{
+  "schemaVersion": "1.0",
+  "runId": "14db7cfb-02a0-4325-a786-b03b504779f1",
+  "startedAt": "2026-12-07T10:10:53.387Z",
+  "harnessVersion": "0.1.0",
+  "target": {
+    "id": "fixture",
+    "title": "Fixture",
+    "adapter": "fixture"
+  },
+  "suite": {
+    "id": "selected-tasks",
+    "title": "Selected tasks (2)",
+    "schemaVersion": "1.0"
+  },
+  "source": {
+    "suitePath": ".runtime/suites/61f11d2f-2f38-4324-87cf-cf08724ae6c6.json",
+    "targetPath": "targets/fixture.yaml"
+  },
+  "cliArgs": [
+    "run",
+    ".runtime/suites/61f11d2f-2f38-4324-87cf-cf08724ae6c6.json",
+    "--target",
+    "targets/fixture.yaml",
+    "--trials",
+    "1",
+    "--concurrency",
+    "4",
+    "--out",
+    "/home/enoch/aworkspace/kasitek-labs/kasitek-evals-harness/results/2026-12-07T10-10-52-904Z-3edfe5ac",
+    "--json"
+  ],
+  "gitSha": "fb679b7c3f52652ad81ac2fc302ca6838fc5dc00",
+  "environment": {
+    "node": "v26.8.1",
+    "platform": "linux"
+  },
+  "redaction": {
+    "applied": true,
+    "envKeys": []
+  },
+  "completedAt": "2026-12-07T10:10:53.403Z"
+}
