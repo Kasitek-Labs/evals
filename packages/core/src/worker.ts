@@ -239,6 +239,10 @@ export class LocalWorkerAdapter {
   cancel(): void {
     this.closed = true;
     this.controller.abort();
+    // EVL-23: cancellation releases unused reserved capacity; settled
+    // (incurred) cost remains on the ledger.
+    const budget = this.host.budget as { releaseAll?: () => number } | undefined;
+    budget?.releaseAll?.();
   }
 
   async executeAssignment(input: {
