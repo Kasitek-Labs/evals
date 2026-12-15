@@ -560,6 +560,34 @@ export interface EligibilityAssessment {
   criticalViolations: number;
 }
 
+/** Sanitized, scoped projection of a run for release evidence (EVL-19). */
+export interface QualificationSummary {
+  schemaVersion: "1.0";
+  runId: string;
+  suiteId: string;
+  suiteHash?: string;
+  testedAt: string;
+  evaluatorVersion?: string;
+  fixtureVersions: string[];
+  exercisedPermissions: string[];
+  coverage?: ResultCoverage;
+  eligibility?: EligibilityAssessment;
+  status: RunSummary["status"];
+  passAt1: number;
+  meanScore: number;
+  hardGateViolations: number;
+  totalTrials: number;
+}
+
+/** Final commit marker published only after every artifact is checksummed. */
+export interface BundleCommitMarker {
+  schemaVersion: "1.0";
+  runId: string;
+  /** sha256 over the checksums.sha256 file bytes. */
+  digest: string;
+  files: string[];
+}
+
 export interface RunRuntimeAgent {
   id: string;
   name: string;

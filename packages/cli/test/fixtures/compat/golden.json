@@ -18,7 +18,7 @@
   "smoke": {
     "verify": {
       "ok": true,
-      "files": 13
+      "files": 14
     },
     "manifest": {
       "schemaVersion": "1.0",
@@ -1456,7 +1456,7 @@
   "httpAdapter": {
     "verify": {
       "ok": true,
-      "files": 6
+      "files": 7
     },
     "manifest": {
       "schemaVersion": "1.0",

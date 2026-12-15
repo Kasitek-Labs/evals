@@ -188,6 +188,7 @@ export class EvalRunner {
       dir: bundleDir,
       manifest,
       suite: JSON.parse(JSON.stringify(options.suite)) as SuiteSpec,
+      expectedTrialIds: plan.manifest?.map((entry) => entry.trialId),
     });
     const trials: TrialResult[] = [];
     const jobs = plan.tasks.flatMap((task) => Array.from({ length: plan.k }, (_, index) => ({ task, trial: index + 1 })));
