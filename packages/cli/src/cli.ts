@@ -19,6 +19,13 @@ import {
   analyzeTaskHygiene,
   applyAgentProfile,
   captureFromSession,
+  compileTwoArmExperiment,
+  loadDatasetAssets,
+  planSuiteFile,
+  readSuiteFile,
+  schedulingStarterSuite,
+  StaleEditError,
+  writeSuiteFile,
   compareSummaries,
   connectAgentServer,
   createArtifactStore,
@@ -75,6 +82,12 @@ class CliError extends Error {
 function usage(): string {
   return `Usage:
   evals validate <suite> [--json]
+  evals suite create <path> [--id ID] [--title TITLE] [--json]
+  evals suite hash <path> [--json]
+  evals suite revise <path> --from <file> --expected-hash <hash> [--json]
+  evals suite export <path> --out <file> [--json]
+  evals suite plan <path> [--trials N] [--task ID] [--tag TAG] [--row ID] [--dataset name=path@version] [--seed S] [--json]
+  evals experiment plan <suite> --arm <id>=<value> --arm <id>=<value> [--variable target|model|prompt] [--seed S] [--trials N] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1380,6 +1393,158 @@ async function baselineCommand(parsed: Parsed): Promise<number> {
   }
 }
 
+function parseDatasetSpec(spec: string): { path: string; name?: string; version?: string } {
+  const equals = spec.indexOf("=");
+  const named = equals > 0 ? { name: spec.slice(0, equals), rest: spec.slice(equals + 1) } : { name: undefined, rest: spec };
+  const at = named.rest.lastIndexOf("@");
+  if (at > 0 && !named.rest.slice(at + 1).includes("/")) {
+    return { path: named.rest.slice(0, at), name: named.name, version: named.rest.slice(at + 1) };
+  }
+  return { path: named.rest, name: named.name };
+}
+
+async function loadCliDatasets(parsed: Parsed) {
+  return loadDatasetAssets(flagAll(parsed.flags, "dataset").map(parseDatasetSpec));
+}
+
+function suitePlanOptions(parsed: Parsed) {
+  const taskIds = flagAll(parsed.flags, "task");
+  const tags = flagAll(parsed.flags, "tag");
+  const rowIds = flagAll(parsed.flags, "row");
+  return {
+    ...(flag(parsed.flags, "trials") ? { k: Math.max(1, Number(flag(parsed.flags, "trials"))) } : {}),
+    ...(taskIds.length || tags.length || rowIds.length
+      ? {
+          selection: {
+            ...(taskIds.length ? { taskIds } : {}),
+            ...(tags.length ? { tags } : {}),
+            ...(rowIds.length ? { rowIds } : {}),
+          },
+        }
+      : {}),
+    ...(flag(parsed.flags, "seed") ? { seed: flag(parsed.flags, "seed")! } : {}),
+  };
+}
+
+async function suiteCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  try {
+    if (action === "create") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("suite create requires <path>", 2);
+      const suite = schedulingStarterSuite({
+        ...(flag(parsed.flags, "id") ? { id: flag(parsed.flags, "id")! } : {}),
+        ...(flag(parsed.flags, "title") ? { title: flag(parsed.flags, "title")! } : {}),
+      });
+      const written = await writeSuiteFile(target, suite);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { path: written.path, hash: written.hash } }));
+      else console.log(`created ${target} (${written.hash.slice(0, 12)}…)`);
+      return 0;
+    }
+    if (action === "hash") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("suite hash requires <path>", 2);
+      const { hash } = await readSuiteFile(target);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { path: target, hash } }));
+      else console.log(hash);
+      return 0;
+    }
+    if (action === "revise") {
+      const target = parsed.positionals[1];
+      const from = flag(parsed.flags, "from");
+      const expectedHash = flag(parsed.flags, "expected-hash");
+      if (!target || !from || !expectedHash) {
+        throw new CliError("suite revise requires <path> --from <file> --expected-hash <hash>", 2);
+      }
+      const suite = await loadSuite(from);
+      const written = await writeSuiteFile(target, suite, { expectedHash });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { path: written.path, hash: written.hash } }));
+      else console.log(`revised ${target} (${written.hash.slice(0, 12)}…)`);
+      return 0;
+    }
+    if (action === "export") {
+      const target = parsed.positionals[1];
+      const out = flag(parsed.flags, "out");
+      if (!target || !out) throw new CliError("suite export requires <path> --out <file>", 2);
+      const suite = await loadSuite(target);
+      const written = await writeSuiteFile(out, suite);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { path: written.path, hash: written.hash } }));
+      else console.log(`exported ${target} -> ${out}`);
+      return 0;
+    }
+    if (action === "plan") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("suite plan requires <path>", 2);
+      const datasets = await loadCliDatasets(parsed);
+      const result = await planSuiteFile(target, {
+        ...suitePlanOptions(parsed),
+        ...(datasets.length ? { datasets } : {}),
+      });
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: result.ok, data: result }));
+      } else if (result.ok) {
+        console.log(`plan ${result.suiteId} digest ${result.digest?.slice(0, 16)}… trials ${result.trialIds.length}`);
+        for (const trialId of result.trialIds) console.log(`  ${trialId}`);
+        for (const warning of result.warnings) console.log(`  warning ${warning.code}: ${warning.message}`);
+      } else {
+        for (const blocker of result.blockers) console.log(`  blocker ${blocker.code}: ${blocker.message}${blocker.remedy ? ` (${blocker.remedy})` : ""}`);
+      }
+      return result.ok ? 0 : 1;
+    }
+    throw new CliError(`unknown suite action: ${action ?? ""} (expected create|hash|revise|export|plan)`, 2);
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (error instanceof StaleEditError) throw new CliError(error.message, 1);
+    throw error;
+  }
+}
+
+async function experimentCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  if (action !== "plan") throw new CliError(`unknown experiment action: ${action ?? ""} (expected plan)`, 2);
+  const suitePath = parsed.positionals[1];
+  if (!suitePath) throw new CliError("experiment plan requires <suitePath>", 2);
+  const variable = (flag(parsed.flags, "variable") ?? "target") as "target" | "model" | "prompt";
+  if (!["target", "model", "prompt"].includes(variable)) {
+    throw new CliError("experiment plan --variable must be target, model, or prompt", 2);
+  }
+  const arms = flagAll(parsed.flags, "arm").map((entry) => {
+    const separator = entry.indexOf("=");
+    if (separator <= 0) throw new CliError(`invalid --arm (expected armId=value): ${entry}`, 2);
+    const id = entry.slice(0, separator);
+    const value = entry.slice(separator + 1);
+    return {
+      id,
+      ...(variable === "target" ? { targetId: value } : {}),
+      ...(variable === "model" ? { model: value } : {}),
+      ...(variable === "prompt" ? { promptHash: value } : {}),
+    };
+  });
+  if (arms.length !== 2) throw new CliError("experiment plan requires exactly two --arm <id>=<value> flags", 2);
+  const suite = await loadSuite(suitePath);
+  const datasets = await loadCliDatasets(parsed);
+  const result = compileTwoArmExperiment({
+    suite,
+    config: {
+      id: flag(parsed.flags, "id") ?? "experiment",
+      variable,
+      ...(flag(parsed.flags, "seed") ? { seed: flag(parsed.flags, "seed")! } : {}),
+      arms,
+    },
+    ...(datasets.length ? { datasets } : {}),
+    ...suitePlanOptions(parsed),
+  });
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: result.blockers.length === 0, data: result }));
+  } else if (result.blockers.length === 0) {
+    console.log(`experiment ${result.experimentId} digest ${result.digest.slice(0, 16)}… order ${result.order.join(", ")}`);
+    for (const arm of result.arms) console.log(`  ${arm.id}: digest ${arm.digest?.slice(0, 16)}… trials ${arm.trialIds.length}`);
+  } else {
+    for (const blocker of result.blockers) console.log(`  blocker ${blocker.code}: ${blocker.message}`);
+  }
+  return result.blockers.length === 0 ? 0 : 1;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1397,6 +1562,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return profileCommand(parsed);
     case "runtime":
       return runtimeCommand(parsed);
+    case "suite":
+      return suiteCommand(parsed);
+    case "experiment":
+      return experimentCommand(parsed);
     case "validate":
       return validateCommand(parsed);
     case "run":

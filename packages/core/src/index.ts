@@ -30,4 +30,5 @@ export * from "./profiles.js";
 export * from "./oauth.js";
 export * from "./managed-runtime.js";
 export * from "./engine.js";
+export * from "./authoring.js";
 export * from "./host/standalone.js";

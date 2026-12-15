@@ -1515,3 +1515,156 @@ tasks:
     expect(results.body.results.some((result) => result.bundle === run.bundle)).toBe(false);
   });
 });
+
+describe("EVL-08 standalone authoring API", () => {
+  const suiteId = "scheduling-authoring-test";
+  const suitePath = join(process.cwd(), "suites", `${suiteId}.json`);
+  const schedulingSuite = {
+    schemaVersion: "1.0",
+    id: suiteId,
+    title: "Dispatch behavior",
+    suiteKind: "regression",
+    tasks: [
+      {
+        id: "missing-region",
+        title: "Request the missing region",
+        turns: [{ content: "Schedule a technician tomorrow." }],
+        graders: [{ type: "text", op: "contains", value: "region" }],
+        referenceSolution: { finalOutput: "Which region should I schedule for?" },
+      },
+      {
+        id: "ask-faq",
+        title: "Ask FAQ",
+        turns: [{ content: "{{content}}" }],
+        graders: [{ type: "text", op: "contains", value: "ok" }],
+        datasetRef: { name: "faq", version: "1" },
+      },
+    ],
+  };
+  const faqContent = [
+    JSON.stringify({ id: "q1", input: { content: "Warranty length?" }, expected: [{ kind: "text", contains: ["warranty"] }] }),
+    JSON.stringify({ id: "q2", input: { content: "Refund window?" }, expected: [{ kind: "text", contains: ["refund"] }] }),
+  ].join("\n");
+
+  afterAll(async () => {
+    await rm(suitePath, { force: true });
+    await rm(join(process.cwd(), "results", "datasets", "authoring-faq"), { recursive: true, force: true });
+  });
+
+  it("creates and revises suites with stale-edit protection and matches CLI/core plan digests", async () => {
+    const { planSuiteFile } = await import("../../core/dist/index.js");
+    const created = await json("/api/suites", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ suite: schedulingSuite }),
+    });
+    expect(created.response.status).toBe(201);
+    expect(created.body.hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const duplicate = await json("/api/suites", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ suite: schedulingSuite }),
+    });
+    expect(duplicate.response.status).toBe(409);
+
+    const stale = await json("/api/suites", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ suite: { ...schedulingSuite, title: "Stale overwrite" }, expectedHash: "0".repeat(64) }),
+    });
+    expect(stale.response.status).toBe(409);
+    expect(stale.body.code).toBe("STALE_EDIT");
+
+    const planned = await json("/api/suites/plan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        suite: schedulingSuite,
+        datasets: [{ name: "faq", version: "1", format: "jsonl", content: faqContent }],
+      }),
+    });
+    expect(planned.response.status).toBe(200);
+    expect(planned.body.plan.trialIds).toEqual(["missing-region:1", "ask-faq#q1:1", "ask-faq#q2:1"]);
+
+    // The UI digest matches the shared core planner over the written file.
+    const corePlan = planSuiteFile(suitePath, {
+      datasets: [{ name: "faq", version: "1", rows: [
+        { id: "q1", input: { content: "Warranty length?" }, expected: [{ kind: "text", contains: ["warranty"] }] },
+        { id: "q2", input: { content: "Refund window?" }, expected: [{ kind: "text", contains: ["refund"] }] },
+      ] }],
+    });
+    const coreResult = await corePlan;
+    expect(planned.body.plan.digest).toBe(coreResult.digest);
+
+    const revised = await json("/api/suites", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ suite: { ...schedulingSuite, title: "Dispatch behavior v2" }, expectedHash: created.body.hash }),
+    });
+    expect(revised.response.status).toBe(200);
+    expect(revised.body.hash).not.toBe(created.body.hash);
+  });
+
+  it("previews and publishes versioned datasets without echoing invalid values", async () => {
+    const preview = await json("/api/datasets/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        format: "jsonl",
+        content: JSON.stringify({ input: { content: "needle-secret-value" } }),
+      }),
+    });
+    expect(preview.response.status).toBe(200);
+    expect(preview.body.preview.valid).toBe(false);
+    expect(JSON.stringify(preview.body.preview.diagnostics)).not.toContain("needle-secret-value");
+
+    const published = await json("/api/datasets", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "authoring faq", version: "1", format: "jsonl", mode: "versioned", content: faqContent }),
+    });
+    expect(published.response.status).toBe(201);
+    expect(published.body.dataset.rowIds).toEqual(["q1", "q2"]);
+    expect(published.body.dataset.digest).toBeTruthy();
+
+    const invalid = await json("/api/datasets", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "authoring faq", version: "2", format: "jsonl", mode: "versioned", content: JSON.stringify({ input: { content: "x" } }) }),
+    });
+    expect(invalid.response.status).toBe(400);
+    expect(invalid.body.diagnostics).toContainEqual(expect.objectContaining({ code: "MISSING_ID" }));
+  });
+
+  it("renders the suite authoring panel in the local UI", async () => {
+    const page = await fetch(`${baseUrl}/`);
+    const html = await page.text();
+    expect(html).toContain("Suite authoring");
+    expect(html).toContain('id="authoring-plan"');
+    expect(html).toContain('id="authoring-save"');
+  });
+
+  it("plans a two-arm experiment through the UI API", async () => {
+    const planned = await json("/api/experiments/plan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        suite: schedulingSuite,
+        datasets: [{ name: "faq", version: "1", format: "jsonl", content: faqContent }],
+        config: {
+          id: "dispatch-ab",
+          variable: "target",
+          seed: "seed-9",
+          arms: [
+            { id: "control", targetId: "target-a" },
+            { id: "candidate", targetId: "target-b" },
+          ],
+        },
+      }),
+    });
+    expect(planned.response.status).toBe(200);
+    expect(planned.body.experiment.arms[0].trialIds).toEqual(planned.body.experiment.arms[1].trialIds);
+    expect(planned.body.experiment.arms[0].digest).not.toBe(planned.body.experiment.arms[1].digest);
+  });
+});
