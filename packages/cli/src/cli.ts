@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   normalizeToAtifTrajectory,
@@ -19,6 +19,13 @@ import {
   analyzeRegression,
   analyzeTaskHygiene,
   applyAgentProfile,
+  AUTHORING_PREVIEW_CAPABILITIES,
+  ReplayMismatchError,
+  assertRecordingUsable,
+  ReplayTargetAdapter,
+  createRecording,
+  regradeRecording,
+  revokeRecording,
   captureFromSession,
   compileTwoArmExperiment,
   loadDatasetAssets,
@@ -89,6 +96,10 @@ function usage(): string {
   evals suite export <path> --out <file> [--json]
   evals suite plan <path> [--trials N] [--task ID] [--tag TAG] [--row ID] [--dataset name=path@version] [--seed S] [--json]
   evals experiment plan <suite> --arm <id>=<value> --arm <id>=<value> [--variable target|model|prompt] [--seed S] [--trials N] [--json]
+  evals replay create <bundle> --suite <path> --task <id> --out <recording.json> [--trial N] [--fixture-revision REV] [--json]
+  evals replay revoke <recording.json> [--at ISO] [--json]
+  evals replay regrade <recording.json> --suite <path> [--task <id>] [--out <evidence.json>] [--json]
+  evals replay run <recording.json> --suite <path> [--out <bundleDir>] [--fixture-revision REV] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1546,6 +1557,111 @@ async function experimentCommand(parsed: Parsed): Promise<number> {
   return result.blockers.length === 0 ? 0 : 1;
 }
 
+async function readRecordingFile(path: string) {
+  const parsed = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+  if (parsed.schemaVersion !== "1.0" || typeof parsed.taskId !== "string" || typeof parsed.digest !== "string") {
+    throw new CliError(`invalid recording file: ${path}`, 2);
+  }
+  return parsed as unknown as import("@kasitek/evals-contracts").TrialRecording;
+}
+
+async function replayCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  try {
+    if (action === "create") {
+      const bundle = parsed.positionals[1];
+      const suitePath = flag(parsed.flags, "suite");
+      const taskId = flag(parsed.flags, "task");
+      const out = flag(parsed.flags, "out");
+      if (!bundle || !suitePath || !taskId || !out) {
+        throw new CliError("replay create requires <bundle> --suite <path> --task <id> --out <recording.json> [--trial N] [--fixture-revision REV]", 2);
+      }
+      const trialNumber = Math.max(1, Number(flag(parsed.flags, "trial") ?? "1") || 1);
+      const reader = await RunBundleReader.open(bundle);
+      const trial = (await reader.trials()).find((entry) => entry.taskId === taskId && entry.trial === trialNumber);
+      if (!trial) throw new CliError(`no trial ${trialNumber} for task ${taskId} in bundle ${bundle}`, 1);
+      const suite = await loadSuite(suitePath);
+      const task = suite.tasks.find((entry) => entry.id === taskId);
+      if (!task) throw new CliError(`task ${taskId} not found in suite ${suitePath}`, 1);
+      const recording = createRecording({
+        task: { id: task.id, turns: task.turns },
+        execution: trial.execution,
+        fixtureRevision: flag(parsed.flags, "fixture-revision") ?? "unspecified",
+      });
+      await mkdir(dirname(out), { recursive: true });
+      await writeFile(out, `${JSON.stringify(recording, null, 2)}\n`, "utf8");
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: recording }));
+      else console.log(`recorded ${recording.recordingId} (${recording.calls.length} call(s)) -> ${out}`);
+      return 0;
+    }
+    if (action === "revoke") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("replay revoke requires <recording.json>", 2);
+      const recording = await readRecordingFile(target);
+      if (recording.revokedAt) throw new CliError(`recording ${recording.recordingId} is already revoked`, 1);
+      const revoked = revokeRecording(recording, flag(parsed.flags, "at"));
+      await writeFile(target, `${JSON.stringify(revoked, null, 2)}\n`, "utf8");
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: revoked }));
+      else console.log(`revoked ${revoked.recordingId} at ${revoked.revokedAt}`);
+      return 0;
+    }
+    if (action === "regrade") {
+      const target = parsed.positionals[1];
+      const suitePath = flag(parsed.flags, "suite");
+      if (!target || !suitePath) throw new CliError("replay regrade requires <recording.json> --suite <path> [--task <id>] [--out <evidence.json>]", 2);
+      const recording = await readRecordingFile(target);
+      const suite = await loadSuite(suitePath);
+      const task = suite.tasks.find((entry) => entry.id === (flag(parsed.flags, "task") ?? recording.taskId));
+      if (!task) throw new CliError(`task not found in suite ${suitePath}`, 1);
+      // Pure offline path: no target flag exists here and none is invoked.
+      const evidence = regradeRecording({ recording, task, capabilities: AUTHORING_PREVIEW_CAPABILITIES });
+      const out = flag(parsed.flags, "out");
+      if (out) await writeFile(out, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: evidence }));
+      else console.log(`regraded ${recording.recordingId}: ${evidence.passed ? "passed" : "failed"} score=${evidence.score} evidence=${evidence.evidenceId}${out ? ` -> ${out}` : ""}`);
+      return 0;
+    }
+    if (action === "run") {
+      const target = parsed.positionals[1];
+      const suitePath = flag(parsed.flags, "suite");
+      if (!target || !suitePath) throw new CliError("replay run requires <recording.json> --suite <path> [--out <bundleDir>] [--fixture-revision REV]", 2);
+      const recording = await readRecordingFile(target);
+      const suite = await loadSuite(suitePath);
+      const recordedTask = suite.tasks.find((entry) => entry.id === recording.taskId);
+      if (!recordedTask) throw new CliError(`task ${recording.taskId} not found in suite ${suitePath}`, 1);
+      // Fail fast before any bundle/trial exists: revoked, fixture-drifted or
+      // turn-mismatched recordings never reach dispatch (EVL-11).
+      assertRecordingUsable(recording, {
+        fixtureRevision: flag(parsed.flags, "fixture-revision"),
+        taskTurns: recordedTask.turns,
+      });
+      const before = await readFile(target, "utf8");
+      const adapter = new ReplayTargetAdapter([recording], {
+        ...(flag(parsed.flags, "fixture-revision") ? { fixtureRevision: flag(parsed.flags, "fixture-revision")! } : {}),
+      });
+      const result = await new EvalRunner().run({
+        suite,
+        suitePath,
+        target: { id: "replay", title: "Replay", adapter: "fixture", mode: "replay" },
+        targetAdapter: adapter,
+        environmentResolver: createEnvironmentRegistry(),
+        taskIds: [recording.taskId],
+        ...(flag(parsed.flags, "out") ? { outDir: flag(parsed.flags, "out")! } : {}),
+      });
+      const after = await readFile(target, "utf8");
+      if (after !== before) throw new CliError("replay modified the source recording file", 1);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { bundleDir: result.bundleDir, summary: result.summary } }));
+      else console.log(`replayed ${recording.recordingId} -> ${result.bundleDir} (passAt1=${result.summary.passAt1})`);
+      return 0;
+    }
+    throw new CliError(`unknown replay action: ${action ?? ""} (expected create|revoke|regrade|run)`, 2);
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (error instanceof ReplayMismatchError) throw new CliError(error.message, 1);
+    throw error;
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1565,6 +1681,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return runtimeCommand(parsed);
     case "suite":
       return suiteCommand(parsed);
+    case "replay":
+      return replayCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":
