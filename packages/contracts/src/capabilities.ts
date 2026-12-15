@@ -83,6 +83,8 @@ function capabilitiesForGrader(task: TaskSpec, grader: GraderSpec): CapabilityKe
       return ["approvals"];
     case "outcome_state":
       return ["outcomeState"];
+    case "effect_receipts":
+      return ["outcomeState"];
     case "llm_rubric":
       return ["judge"];
     case "transcript_limits": {

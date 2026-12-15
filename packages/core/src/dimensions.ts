@@ -13,6 +13,7 @@ export function resolveGraderDimension(grader: GraderSpec): EvalDimension {
     if (grader.maxCostUsd !== undefined || grader.maxTotalTokens !== undefined || grader.maxToolCalls !== undefined) return "cost";
     return "reasoning";
   }
+  if (grader.type === "effect_receipts") return "security";
   if (grader.type === "llm_rubric") return "reasoning";
   return "completion";
 }

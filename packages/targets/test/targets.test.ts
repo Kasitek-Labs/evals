@@ -401,3 +401,39 @@ describe("EVL-09 imported target descriptors against host policy", () => {
     ).toContain("DESTINATION_NOT_APPROVED");
   });
 });
+
+describe("EVL-16 model judge provider", () => {
+  it("scores via a tool-free chat request and reports cost", async () => {
+    let capturedBody: any;
+    const { baseUrl } = await listen((_request, response, body) => {
+      capturedBody = JSON.parse(body);
+      json(response, 200, {
+        choices: [{ message: { content: JSON.stringify({ score: 0.88, label: "pass" }) } }],
+        usage: { prompt_tokens: 100, completion_tokens: 20 },
+      });
+    });
+    const { createModelJudgeProvider } = await import("../src/judge.js");
+    const provider = createModelJudgeProvider(
+      base("model-direct", {
+        baseUrl: `${baseUrl}/v1`,
+        model: "judge-model",
+        provider: "openai",
+        apiKey: "test",
+        pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+      }),
+    );
+    const response = await provider.judge({
+      rubric: "Be helpful.",
+      rubricId: "helpfulness",
+      output: "good answer",
+      transcriptDigest: "abc",
+      signal: new AbortController().signal,
+    });
+    expect(response.score).toBe(0.88);
+    expect(response.costUsd).toBeCloseTo(100 / 1_000_000 + (20 / 1_000_000) * 2);
+    expect(capturedBody.tools).toBeUndefined();
+    expect(capturedBody.messages[0].content).toContain("Be helpful.");
+    expect(capturedBody.messages[1].content).toContain("good answer");
+    expect(capturedBody.model).toBe("judge-model");
+  });
+});

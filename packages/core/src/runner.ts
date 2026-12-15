@@ -52,6 +52,10 @@ export interface RunOptions {
   /** External grader registry for `graderRefs` tasks (EVL-06). */
   graderRegistry?: import("@kasitek/evals-contracts").CompileOptions["graderRegistry"];
   seed?: string;
+  coveragePolicy?: import("@kasitek/evals-contracts").CoveragePolicy;
+  rubricJudge?: import("@kasitek/evals-contracts").RubricJudgeProvider;
+  judgeOptions?: import("@kasitek/evals-contracts").JudgeOptions;
+  qualification?: import("@kasitek/evals-contracts").RubricQualificationRecord;
   /** Host policy validated at compile time; standalone default is local (EVL-09). */
   hostPolicy?: import("@kasitek/evals-contracts").HostPolicy;
   outDir?: string;
@@ -90,7 +94,10 @@ export class EvalRunner {
     const k = Math.max(1, Math.floor(options.k ?? 1));
     const concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
     const snapshot = { suite: options.suite, suiteHash: hashSuite(options.suite), capturedAt: startedAt };
-    const compiled = compilePlan(snapshot, options.targetAdapter.capabilities, {
+    const compileCapabilities = options.rubricJudge
+      ? { ...options.targetAdapter.capabilities, judge: true }
+      : options.targetAdapter.capabilities;
+    const compiled = compilePlan(snapshot, compileCapabilities, {
       planId: `run_${runId}`,
       targetId: options.target.id,
       k,
@@ -181,6 +188,7 @@ export class EvalRunner {
       dir: bundleDir,
       manifest,
       suite: JSON.parse(JSON.stringify(options.suite)) as SuiteSpec,
+      expectedTrialIds: plan.manifest?.map((entry) => entry.trialId),
     });
     const trials: TrialResult[] = [];
     const jobs = plan.tasks.flatMap((task) => Array.from({ length: plan.k }, (_, index) => ({ task, trial: index + 1 })));
@@ -213,6 +221,7 @@ export class EvalRunner {
             ...(options.signal ? { signal: options.signal } : {}),
             ...(budget ? { budget } : {}),
             ...(options.infraRetries !== undefined ? { infraRetries: options.infraRetries } : {}),
+            ...(options.rubricJudge ? { rubricJudge: options.rubricJudge, judgeOptions: options.judgeOptions, qualification: options.qualification } : {}),
             evidenceSink: {
               async recordTrial(trial) {
                 await writer.appendTrial(trial);
@@ -262,6 +271,7 @@ export class EvalRunner {
     } finally {
       const completedAt = clock.now();
       summary = summarizePlan(plan, trials, {
+        coveragePolicy: options.coveragePolicy,
         runId,
         targetId: options.target.id,
         startedAt,

@@ -29,6 +29,17 @@ import {
   regradeRecording,
   revokeRecording,
   captureFromSession,
+  calibrateRubric,
+  buildPortableReport,
+  evidenceSubmissionFromReport,
+  renderPortableReport,
+  FileLineageRegistry,
+  WithdrawnArtifactError,
+  assertEligible,
+  checkEligibility,
+  derivationForRecording,
+  derivationForRegrade,
+  purgeArtifactsForSubject,
   compileTwoArmExperiment,
   loadDatasetAssets,
   planSuiteFile,
@@ -71,6 +82,7 @@ import {
 } from "@kasitek/evals-core";
 import { createEnvironmentRegistry } from "@kasitek/evals-environments";
 import {
+  createModelJudgeProvider,
   createTargetRegistry,
   loadTargetConfig,
 } from "@kasitek/evals-targets";
@@ -103,11 +115,16 @@ function usage(): string {
   evals replay regrade <recording.json> --suite <path> [--task <id>] [--out <evidence.json>] [--json]
   evals replay run <recording.json> --suite <path> [--out <bundleDir>] [--fixture-revision REV] [--json]
   evals isolation run [--trial ID] [--json]
+  evals judge calibrate <corpus.json> --judge-target <target.yaml> [--repeats N] [--min-cases N] [--min-agreement X] [--max-false-pass-rate X] [--max-score-spread X] [--out report.json] [--json]
+  evals lineage withdraw <subjectId> --registry <path> [--reason TEXT] [--json]
+  evals lineage status <subjectId> --registry <path> [--json]
+  evals lineage purge <subjectId> --registry <path> --dir <artifactDir> [--reason TEXT] [--json]
+  evals report <bundleDir> [--compare <candidateBundle>] [--variable model|target|prompt|agent] [--out <report.json>] [--evidence-out <submission.json> --agent-id <id> --definition-digest <sha256>] [--format table|markdown|json] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
   evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--atif] [--json]
-  evals compare <baseline> <candidate...> [--baseline ID] [--experiment ID] [--format table|markdown|json] [--db PATH] [--no-db]
+  evals compare <baseline> <candidate...> [--baseline ID] [--experiment ID] [--variable model|target|prompt|agent] [--incident-ref REF] [--source-capture ID] [--format table|markdown|json] [--db PATH] [--no-db]
   evals diff <baseline> <candidate> --task ID [--trial N] [--db PATH] [--no-db] [--json]
   evals regressions list [--status open|confirmed|waived|resolved] [--db PATH] [--json]
   evals regressions update <id> --status <confirmed|waived|resolved> [--note NOTE] [--db PATH] [--json]
@@ -839,8 +856,22 @@ function regressionTable(report: RegressionReport): string {
   return lines.join("\n");
 }
 
+function controlledLine(report: RegressionReport): string {
+  const controlled = report.controlled;
+  if (!controlled) return "";
+  const label = controlled.label ? ` (${controlled.label})` : "";
+  const blockers = controlled.blockers.length ? ` blockers: ${controlled.blockers.join("; ")}` : "";
+  return `controlled: ${controlled.controlled ? "yes" : "no"}${label}${blockers}`;
+}
+
 function printRegressionReport(report: RegressionReport): void {
   console.log(`${report.baselineRunId} -> ${report.candidateRunId}`);
+  const controlled = controlledLine(report);
+  if (controlled) console.log(`  ${controlled}`);
+  if (report.missingPairs?.length) console.log(`  missing pairs: ${report.missingPairs.join(", ")}`);
+  if (report.costLatency) {
+    console.log(`  cost: baseline $${report.costLatency.baseline.costUsd.toFixed(4)} candidate $${report.costLatency.candidate.costUsd.toFixed(4)} (delta $${report.costLatency.costDeltaUsd >= 0 ? "+" : ""}${report.costLatency.costDeltaUsd.toFixed(4)})  latency p50: ${report.costLatency.baseline.latencyP50Ms}ms -> ${report.costLatency.candidate.latencyP50Ms}ms`);
+  }
   console.log(`  regressed ${report.counts.regressed}  borderline ${report.counts.borderline}  security ${report.counts.security_regression}  improved ${report.counts.improved}  unchanged ${report.counts.unchanged_pass + report.counts.unchanged_fail}  added ${report.counts.added}  removed ${report.counts.removed}  infra ${report.infraErrorCount}`);
   for (const warning of report.comparabilityWarnings) console.log(`  warning: ${warning}`);
   const dimensions = Object.entries(report.dimensionDeltas);
@@ -876,11 +907,20 @@ async function compareCommand(parsed: Parsed): Promise<number> {
     if (candidateRefs.length === 0) {
       throw new CliError("compare requires at least one candidate run or bundle (or --experiment with matching runs)", 2);
     }
+    const variable = flag(parsed.flags, "variable") as "model" | "target" | "prompt" | "agent" | undefined;
+    if (variable !== undefined && !["model", "target", "prompt", "agent"].includes(variable)) {
+      throw new CliError("compare --variable must be model, target, prompt, or agent", 2);
+    }
+    const compareOptions = {
+      ...(variable ? { variable } : {}),
+      ...(flag(parsed.flags, "incident-ref") ? { incidentRef: flag(parsed.flags, "incident-ref")! } : {}),
+      ...(flag(parsed.flags, "source-capture") ? { sourceCaptureId: flag(parsed.flags, "source-capture")! } : {}),
+    };
     const reports: RegressionReport[] = [];
     const candidates: RegressionRun[] = [];
     for (const ref of candidateRefs) {
       const candidate = await loadRegressionRun(store, ref);
-      const report = analyzeRegression(baseline, candidate);
+      const report = analyzeRegression(baseline, candidate, compareOptions);
       await persistRegressions(store, report);
       reports.push(report);
       candidates.push(candidate);
@@ -888,7 +928,7 @@ async function compareCommand(parsed: Parsed): Promise<number> {
     const summaries = [baseline.record.summary, ...candidates.map((candidate) => candidate.record.summary)]
       .filter((summary): summary is RunSummary => Boolean(summary));
     const legacy = summaries.length >= 2
-      ? compareSummaries(summaries)
+      ? compareSummaries(summaries, compareOptions)
       : { runs: [], tasks: [] };
     const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
     const ok = reports.every((report) => !hasAgentRegression(report));
@@ -898,7 +938,7 @@ async function compareCommand(parsed: Parsed): Promise<number> {
         : { ...legacy, reports };
       console.log(JSON.stringify({ ok, data }));
     } else if (format === "markdown") {
-      console.log(reports.map(regressionTable).join("\n\n"));
+      console.log(reports.map((report) => [controlledLine(report), regressionTable(report)].filter(Boolean).join("\n")).join("\n\n"));
     } else {
       for (const report of reports) printRegressionReport(report);
     }
@@ -1358,6 +1398,11 @@ async function baselineCommand(parsed: Parsed): Promise<number> {
         if (!info?.isDirectory()) throw new CliError(`unknown run or bundle: ${target}`, 2);
         run = await importBundle(store, target);
       }
+      if (flag(parsed.flags, "lineage")) {
+        await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), run.runId).catch((error) => {
+          throw new CliError(error instanceof Error ? error.message : String(error), 1);
+        });
+      }
       const profileId = flag(parsed.flags, "profile") ?? run.profileId;
       const scopeKey = profileId
         ? `profile:${profileId}::suite:${run.suiteId}`
@@ -1597,6 +1642,11 @@ async function replayCommand(parsed: Parsed): Promise<number> {
       });
       await mkdir(dirname(out), { recursive: true });
       await writeFile(out, `${JSON.stringify(recording, null, 2)}\n`, "utf8");
+      if (flag(parsed.flags, "lineage")) {
+        await new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)).record(
+          derivationForRecording(recording, [out]),
+        );
+      }
       if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: recording }));
       else console.log(`recorded ${recording.recordingId} (${recording.calls.length} call(s)) -> ${out}`);
       return 0;
@@ -1620,8 +1670,16 @@ async function replayCommand(parsed: Parsed): Promise<number> {
       const suite = await loadSuite(suitePath);
       const task = suite.tasks.find((entry) => entry.id === (flag(parsed.flags, "task") ?? recording.taskId));
       if (!task) throw new CliError(`task not found in suite ${suitePath}`, 1);
+      if (flag(parsed.flags, "lineage")) {
+        await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), recording.recordingId);
+      }
       // Pure offline path: no target flag exists here and none is invoked.
       const evidence = regradeRecording({ recording, task, capabilities: AUTHORING_PREVIEW_CAPABILITIES });
+      if (flag(parsed.flags, "lineage")) {
+        await new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)).record(
+          derivationForRegrade(evidence, recording, flag(parsed.flags, "out") ? [flag(parsed.flags, "out")!] : undefined),
+        );
+      }
       const out = flag(parsed.flags, "out");
       if (out) await writeFile(out, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
       if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: evidence }));
@@ -1642,6 +1700,9 @@ async function replayCommand(parsed: Parsed): Promise<number> {
         fixtureRevision: flag(parsed.flags, "fixture-revision"),
         taskTurns: recordedTask.turns,
       });
+      if (flag(parsed.flags, "lineage")) {
+        await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), recording.recordingId);
+      }
       const before = await readFile(target, "utf8");
       const adapter = new ReplayTargetAdapter([recording], {
         ...(flag(parsed.flags, "fixture-revision") ? { fixtureRevision: flag(parsed.flags, "fixture-revision")! } : {}),
@@ -1664,7 +1725,7 @@ async function replayCommand(parsed: Parsed): Promise<number> {
     throw new CliError(`unknown replay action: ${action ?? ""} (expected create|revoke|regrade|run)`, 2);
   } catch (error) {
     if (error instanceof CliError) throw error;
-    if (error instanceof ReplayMismatchError) throw new CliError(error.message, 1);
+    if (error instanceof ReplayMismatchError || error instanceof WithdrawnArtifactError) throw new CliError(error.message, 1);
     throw error;
   }
 }
@@ -1687,6 +1748,179 @@ async function isolationCommand(parsed: Parsed): Promise<number> {
     }
   }
   return result.verdict === "violated" ? 1 : 0;
+}
+
+async function judgeCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  if (action !== "calibrate") throw new CliError(`unknown judge action: ${action ?? ""} (expected calibrate)`, 2);
+  const corpusPath = parsed.positionals[1];
+  const judgeTargetPath = flag(parsed.flags, "judge-target");
+  if (!corpusPath || !judgeTargetPath) {
+    throw new CliError("judge calibrate requires <corpus.json> --judge-target <target.yaml>", 2);
+  }
+  const corpus = JSON.parse(await readFile(corpusPath, "utf8")) as {
+    rubric?: Record<string, unknown>;
+    cases?: Array<Record<string, unknown>>;
+  };
+  if (!corpus.rubric || typeof corpus.rubric.rubric !== "string" || !Array.isArray(corpus.cases)) {
+    throw new CliError("corpus must be { rubric: { rubric, rubricId?, rubricRevision?, min? }, cases: [{ id, output, expectedLabel }] }", 2);
+  }
+  const cases = corpus.cases.map((entry) => {
+    if (typeof entry.id !== "string" || typeof entry.output !== "string" || (entry.expectedLabel !== "pass" && entry.expectedLabel !== "fail")) {
+      throw new CliError("each calibration case requires id, output, and expectedLabel pass|fail", 2);
+    }
+    return { id: entry.id as string, output: entry.output as string, expectedLabel: entry.expectedLabel as "pass" | "fail" };
+  });
+  const provider = createModelJudgeProvider(await loadTargetConfig(judgeTargetPath, undefined, LOCAL_HOST_POLICY));
+  const report = await calibrateRubric({
+    grader: corpus.rubric as never,
+    cases,
+    provider,
+    repeats: flag(parsed.flags, "repeats") ? Number(flag(parsed.flags, "repeats")) : undefined,
+    policy: {
+      ...(flag(parsed.flags, "min-cases") ? { minCases: Number(flag(parsed.flags, "min-cases")) } : {}),
+      ...(flag(parsed.flags, "min-agreement") ? { minAgreementRate: Number(flag(parsed.flags, "min-agreement")) } : {}),
+      ...(flag(parsed.flags, "max-false-pass-rate") ? { maxFalsePassRate: Number(flag(parsed.flags, "max-false-pass-rate")) } : {}),
+      ...(flag(parsed.flags, "max-score-spread") ? { maxScoreSpread: Number(flag(parsed.flags, "max-score-spread")) } : {}),
+    },
+  });
+  const out = flag(parsed.flags, "out");
+  if (out) await writeFile(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: report.qualified, data: report }));
+  } else {
+    console.log(`calibration ${report.rubricId ?? "rubric"}@${report.rubricRevision ?? "?"}: ${report.qualified ? "qualified" : "NOT qualified"} agreement=${report.summary.agreementRate.toFixed(3)} falsePassRate=${report.summary.falsePassRate.toFixed(3)} spread=${report.summary.meanScoreSpread.toFixed(3)} cost=$${report.summary.totalCostUsd.toFixed(4)}${out ? ` -> ${out}` : ""}`);
+    for (const reason of report.reasons) console.log(`  reason: ${reason}`);
+  }
+  return report.qualified ? 0 : 1;
+}
+
+async function lineageCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "status";
+  const subjectId = parsed.positionals[1];
+  const registryPath = flag(parsed.flags, "registry");
+  if (!subjectId || !registryPath) {
+    throw new CliError(`lineage ${action} requires <subjectId> --registry <path>`, 2);
+  }
+  const registry = new FileLineageRegistry(resolve(registryPath));
+  try {
+    if (action === "withdraw") {
+      const record = await registry.withdraw(subjectId, {
+        ...(flag(parsed.flags, "reason") ? { reason: flag(parsed.flags, "reason")! } : {}),
+        ...(flag(parsed.flags, "at") ? { at: flag(parsed.flags, "at")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: record }));
+      else console.log(`withdrawn ${subjectId} at ${record.withdrawnAt}`);
+      return 0;
+    }
+    if (action === "status") {
+      const withdrawal = await registry.withdrawalOf(subjectId);
+      const eligibility = await checkEligibility(registry, subjectId);
+      const dependents = await registry.dependentsOf(subjectId);
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: { subjectId, withdrawn: withdrawal ?? null, eligibility, dependents } }));
+      } else {
+        console.log(`${subjectId}: ${withdrawal ? `withdrawn at ${withdrawal.withdrawnAt}` : "active"} eligible=${eligibility.eligible} dependents=${dependents.join(", ") || "none"}`);
+      }
+      return 0;
+    }
+    if (action === "purge") {
+      const dir = flag(parsed.flags, "dir");
+      if (!dir) throw new CliError("lineage purge requires --dir <artifactDir>", 2);
+      const base = resolve(dir);
+      const purger = {
+        async purge(path: string) {
+          const target = resolve(base, path);
+          if (target !== base && !target.startsWith(`${base}/`)) throw new Error(`artifact path escapes purge dir: ${path}`);
+          await rm(target, { force: true });
+        },
+      };
+      const result = await purgeArtifactsForSubject(registry, purger, subjectId, {
+        ...(flag(parsed.flags, "reason") ? { reason: flag(parsed.flags, "reason")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: result.failures.length === 0, data: result }));
+      else console.log(`purge ${subjectId}: purged ${result.purged.length} failure(s) ${result.failures.length} invalidated ${result.invalidatedResults.join(", ") || "none"}`);
+      return result.failures.length === 0 ? 0 : 1;
+    }
+    throw new CliError(`unknown lineage action: ${action} (expected withdraw|status|purge)`, 2);
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (error instanceof WithdrawnArtifactError) throw new CliError(error.message, 1);
+    throw error;
+  }
+}
+
+async function reportCommand(parsed: Parsed): Promise<number> {
+  const bundlePath = parsed.positionals[0];
+  if (!bundlePath) throw new CliError("report requires <bundleDir>", 2);
+  const reader = await RunBundleReader.open(bundlePath).catch((error) => {
+    throw new CliError(error instanceof Error ? error.message : String(error), 2);
+  });
+  const summary = await reader.summary();
+  const invalidReasons: string[] = [];
+  let commitDigest: string | undefined;
+  let evidenceFiles: string[] = [];
+  try {
+    const committed = await reader.verifyCommitted();
+    commitDigest = committed.digest;
+    evidenceFiles = (await reader.commitMarker())?.files ?? [];
+  } catch (error) {
+    invalidReasons.push(`bundle is not committed release evidence: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const qualification = await reader.qualificationSummary();
+  const trials = invalidReasons.length ? [] : await reader.trials();
+  let comparison: { controlled?: import("@kasitek/evals-contracts").ControlledComparison; warnings: string[] } | undefined;
+  const comparePath = flag(parsed.flags, "compare");
+  if (comparePath) {
+    const candidateReader = await RunBundleReader.open(comparePath);
+    const candidateSummary = await candidateReader.summary();
+    const variable = flag(parsed.flags, "variable") as "model" | "target" | "prompt" | "agent" | undefined;
+    const legacy = compareSummaries([summary, candidateSummary], {
+      ...(variable ? { variable } : {}),
+      ...(flag(parsed.flags, "incident-ref") ? { incidentRef: flag(parsed.flags, "incident-ref")! } : {}),
+      ...(flag(parsed.flags, "source-capture") ? { sourceCaptureId: flag(parsed.flags, "source-capture")! } : {}),
+    });
+    comparison = {
+      ...(legacy.controlled ? { controlled: legacy.controlled } : {}),
+      warnings: legacy.controlled?.blockers ?? [],
+    };
+  }
+  const report = buildPortableReport({
+    summary,
+    qualification,
+    trials,
+    comparison,
+    evidenceFiles,
+    commitDigest,
+    invalidReasons,
+  });
+  const out = flag(parsed.flags, "out");
+  if (out) {
+    await mkdir(dirname(resolve(out)), { recursive: true });
+    await writeFile(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  }
+  const evidenceOut = flag(parsed.flags, "evidence-out");
+  if (evidenceOut) {
+    const agentId = flag(parsed.flags, "agent-id");
+    const definitionDigest = flag(parsed.flags, "definition-digest");
+    if (!agentId || !definitionDigest) {
+      throw new CliError("report --evidence-out requires --agent-id <id> and --definition-digest <sha256>", 2);
+    }
+    try {
+      const submission = evidenceSubmissionFromReport(report, { agentId, definitionDigest });
+      await mkdir(dirname(resolve(evidenceOut)), { recursive: true });
+      await writeFile(evidenceOut, `${JSON.stringify(submission, null, 2)}\n`, "utf8");
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error), 1);
+    }
+  }
+  const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
+  if (format === "json") {
+    console.log(JSON.stringify({ ok: report.verdict === "passed", data: report }));
+  } else {
+    console.log(renderPortableReport(report));
+  }
+  return report.exitCode;
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -1712,6 +1946,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return replayCommand(parsed);
     case "isolation":
       return isolationCommand(parsed);
+    case "judge":
+      return judgeCommand(parsed);
+    case "lineage":
+      return lineageCommand(parsed);
+    case "report":
+      return reportCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":

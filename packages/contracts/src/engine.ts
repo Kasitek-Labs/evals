@@ -1,5 +1,9 @@
 import type {
+  CoveragePolicy,
+  ControlledComparison,
   DatasetRow,
+  EvalDimension,
+  ResultCoverage,
   ExecutionMode,
   HostPolicy,
   EnvironmentHandle,
@@ -16,6 +20,108 @@ import type {
   TrialExecution,
   TrialResult,
 } from "./index.js";
+
+/** Scoped, tool-free request handed to an injected rubric judge (EVL-16). */
+export interface RubricJudgeRequest {
+  rubric: string;
+  rubricId?: string;
+  rubricRevision?: string;
+  /** Redacted target output, quoted as untrusted data. */
+  output: string;
+  transcriptDigest: string;
+  signal?: AbortSignal;
+}
+
+export interface RubricJudgeResponse {
+  score: number;
+  label?: string;
+  reason?: string;
+  costUsd?: number;
+  model?: string;
+}
+
+/** Injected async judge provider. Never given tools or host credentials. */
+export interface RubricJudgeProvider {
+  id: string;
+  model: string;
+  judge(request: RubricJudgeRequest): Promise<RubricJudgeResponse>;
+}
+
+export interface JudgeOptions {
+  /** Bounded retries on provider failure. Default 0, max 2. */
+  retries?: number;
+  /** Per-attempt timeout. Default 30s. */
+  timeoutMs?: number;
+}
+
+export interface RubricCalibrationCase {
+  id: string;
+  output: string;
+  expectedLabel: "pass" | "fail";
+}
+
+export interface RubricQualificationPolicy {
+  minCases?: number;
+  minAgreementRate?: number;
+  maxFalsePassRate?: number;
+  maxScoreSpread?: number;
+}
+
+export interface RubricCaseJudgment {
+  status: "passed" | "failed" | "error";
+  score: number;
+  costUsd: number;
+}
+
+export interface RubricCaseResult {
+  id: string;
+  expectedLabel: "pass" | "fail";
+  judgments: RubricCaseJudgment[];
+  agreed: boolean;
+  falsePass: boolean;
+  scoreSpread: number;
+}
+
+export interface RubricCalibrationReport {
+  schemaVersion: "1.0";
+  rubricId?: string;
+  rubricRevision?: string;
+  rubricDigest: string;
+  judgeProviderId: string;
+  judgeModel: string;
+  generatedAt: string;
+  repeats: number;
+  cases: RubricCaseResult[];
+  summary: {
+    total: number;
+    agreed: number;
+    agreementRate: number;
+    falsePassCases: number;
+    falsePassJudgments: number;
+    falsePassRate: number;
+    meanScoreSpread: number;
+    errorJudgments: number;
+    totalCostUsd: number;
+  };
+  policy: Required<RubricQualificationPolicy>;
+  qualified: boolean;
+  reasons: string[];
+  digest: string;
+  qualification: RubricQualificationRecord;
+}
+
+export interface RubricQualificationRecord {
+  schemaVersion: "1.0";
+  rubricId?: string;
+  rubricRevision?: string;
+  rubricDigest: string;
+  judgeProviderId: string;
+  judgeModel: string;
+  qualified: boolean;
+  calibratedAt: string;
+  reportDigest: string;
+  policy: Required<RubricQualificationPolicy>;
+}
 
 /**
  * Host-supplied snapshot of a validated suite. The engine compiles a frozen
@@ -184,11 +290,17 @@ export interface TrialHost {
   budget?: TrialBudgetCheck;
   /** Host-supplied redactor; defaults to the engine's built-in redaction. */
   redact?: (value: unknown) => unknown;
+  /** Opt-in async rubric judge; absent means required rubrics cannot pass. */
+  rubricJudge?: RubricJudgeProvider;
+  judgeOptions?: JudgeOptions;
+  /** Qualification record gating rubric judges (EVL-17). */
+  qualification?: RubricQualificationRecord;
   onProgress?: (event: TrialProgressEvent) => void;
   infraRetries?: number;
 }
 
 export interface SummaryOptions {
+  coveragePolicy?: CoveragePolicy;
   runId?: string;
   targetId?: string;
   startedAt?: string;
@@ -203,12 +315,17 @@ export interface ComparisonRunSummary {
   passAtK: number;
   passPowerK: number;
   meanScore: number;
+  coverage?: ResultCoverage;
+  costUsd?: number;
+  latencyP50Ms?: number;
+  totalTrials?: number;
 }
 
 export interface ComparisonTaskResult {
   runId: string;
   passed: number;
   attempts: number;
+  missing?: boolean;
   passAtK: number;
   passPowerK: number;
   hardGateViolations: number;
@@ -223,6 +340,9 @@ export interface ComparisonTask {
 export interface Comparison {
   runs: ComparisonRunSummary[];
   tasks: ComparisonTask[];
+  missingPairs?: string[];
+  changedDimensions?: EvalDimension[];
+  controlled?: ControlledComparison;
 }
 
 /** Narrow, host-injected evaluation engine contract. */

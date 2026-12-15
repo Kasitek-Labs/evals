@@ -35,6 +35,7 @@ import {
   type ExecutionMode,
 } from "@kasitek/evals-contracts";
 import { gradeTrial, type GradeSummary } from "./grader.js";
+import { gradeTrialWithJudge } from "./judge.js";
 import { redactValue } from "./redaction.js";
 import { summarizeRun } from "./stats.js";
 import { trialDimensions } from "./dimensions.js";
@@ -692,11 +693,21 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
   let graded: GradeSummary | undefined;
   let graderError: string | undefined;
   try {
-    graded = gradeTrial({
-      task,
-      execution,
-      capabilities: plan.capabilities,
-    });
+    graded = host.rubricJudge
+      ? await gradeTrialWithJudge({
+          task,
+          execution,
+          capabilities: { ...plan.capabilities, judge: true },
+          judgeProvider: host.rubricJudge,
+          judgeOptions: host.judgeOptions,
+          qualification: host.qualification,
+          signal,
+        })
+      : gradeTrial({
+          task,
+          execution,
+          capabilities: plan.capabilities,
+        });
   } catch (error) {
     graderError = `grader failed: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -727,7 +738,17 @@ export function summarizePlan(plan: FrozenPlan, trials: TrialResult[], options: 
     runId: options.runId ?? plan.planId,
     startedAt,
     completedAt,
+    expectedTrialIds:
+      plan.manifest?.length
+        ? plan.manifest.map((entry) => entry.trialId)
+        : plan.tasks.flatMap((task) =>
+            Array.from({ length: plan.k }, (_, index) => `${task.id}:${index + 1}`),
+          ),
+    coveragePolicy: options.coveragePolicy,
   });
+  summary.suiteHash = plan.suiteHash;
+  if (plan.datasets?.length) summary.datasetDigest = sha256Json(plan.datasets as never);
+  if (plan.graders?.length) summary.graderDigest = sha256Json(plan.graders as never);
   if (options.status) summary.status = options.status;
   return summary;
 }

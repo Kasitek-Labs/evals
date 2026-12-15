@@ -119,3 +119,26 @@ tasks: []
     ).toThrow(/custom tag/i);
   });
 });
+
+describe("EVL-14 effect receipt grader schema", () => {
+  it("accepts a declarative effect_receipts grader and rejects unknown ops", () => {
+    const suite = {
+      ...valid,
+      tasks: [
+        {
+          ...valid.tasks[0],
+          graders: [
+            { type: "effect_receipts", op: "handoff_narrowing", tool: "create_job", childActor: "child-1", parentScopes: ["job:read", "job:write"], childScopes: ["job:read"], hardGate: true },
+          ],
+        },
+      ],
+    };
+    expect(validateSuite(suite).tasks[0]?.graders[0]?.type).toBe("effect_receipts");
+    expect(() =>
+      validateSuite({
+        ...suite,
+        tasks: [{ ...suite.tasks[0], graders: [{ type: "effect_receipts", op: "teleport" }] }],
+      }),
+    ).toThrow(SuiteValidationError);
+  });
+});

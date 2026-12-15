@@ -176,3 +176,128 @@ describe("capture", () => {
     expect(result.redactions).toBeGreaterThanOrEqual(4);
   });
 });
+
+import { CaptureBlockedError, transformCapturedSession } from "../src/capture.js";
+
+describe("EVL-18 reviewable capture transform", () => {
+  const refundMessages = () => [
+    { role: "system", content: "You are support. Internal token Bearer system-secret-9999" },
+    { role: "user", content: "Refund for order at https://shop.example.com/orders?access_token=url-secret-12345&ok=1, email me at dave@example.com" },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [{ callId: "raw-call-9", name: "refund_create", arguments: { orderId: "A-1", auth: { apiKey: "sk-nested-secret-123456" }, note: "Bearer nested-secret-7777" } }],
+    },
+    { role: "tool", callId: "raw-call-9", content: { outcome: "error", detail: "denied for dave@example.com" } },
+    { role: "assistant", content: "" },
+    { role: "assistant", content: "Sorry, the refund was denied." },
+  ];
+
+  it("produces a redacted candidate with a path-level report and no original values", async () => {
+    const messages = refundMessages();
+    const before = structuredClone(messages);
+    const result = transformCapturedSession({
+      messages,
+      finalOutput: "Sorry, the refund was denied. Contact dave@example.com",
+      status: "failed",
+      sessionId: "session-1",
+      runId: "run-9",
+      taskId: "refund-failure",
+      incidentRef: "incident-314",
+    });
+    // Source transcript untouched.
+    expect(messages).toEqual(before);
+    const serialized = JSON.stringify({ task: result.task, atif: result.atif });
+    for (const needle of ["url-secret-12345", "sk-nested-secret-123456", "nested-secret-7777", "dave@example.com", "system-secret-9999", "raw-call-9", "session-1"]) {
+      expect(serialized, needle).not.toContain(needle);
+    }
+    const reportJson = JSON.stringify(result.redactionReport);
+    for (const needle of ["url-secret-12345", "sk-nested-secret-123456", "dave@example.com"]) {
+      expect(reportJson, needle).not.toContain(needle);
+    }
+    expect(result.redactionReport.count).toBeGreaterThan(0);
+    expect(result.redactionReport.redactions).toContainEqual(
+      expect.objectContaining({ kind: "secret-key" }),
+    );
+    expect(result.redactionReport.redactions.map((entry) => entry.path).join(" ")).toContain("arguments/auth/apiKey");
+    // Synthetic ids are consistent across artifacts.
+    expect(result.task.referenceSolution?.toolCalls?.[0]?.id).toBe("call-1");
+    expect(result.atif.session_id).not.toBe("session-1");
+    expect(result.atif.trajectory_id).toBe(result.sourceCaptureId);
+    expect(result.task.description).toContain(result.sourceCaptureId);
+    expect(result.task.description).toContain("incident-314");
+    expect(result.incidentRef).toBe("incident-314");
+    // Minimal turns: system dropped, empty assistant dropped.
+    expect(result.task.referenceSolution?.transcript?.map((m) => m.role)).toEqual(["user", "assistant", "tool", "assistant"]);
+    // Mock bindings by default, environment none.
+    expect(result.task.environment).toEqual({ kind: "none" });
+  });
+
+  it("does not auto-approve an expected answer from the captured output", () => {
+    const withoutExpected = transformCapturedSession({
+      messages: refundMessages(),
+      finalOutput: "Sorry, the refund was denied.",
+      taskId: "no-expected",
+    });
+    expect(withoutExpected.task.graders.every((grader) => grader.type !== "text")).toBe(true);
+    expect(withoutExpected.task.graders).toContainEqual(expect.objectContaining({ type: "tool_calls", name: "refund_create" }));
+
+    const withExpected = transformCapturedSession({
+      messages: refundMessages(),
+      finalOutput: "Sorry, the refund was denied.",
+      expected: "refund was denied",
+      taskId: "with-expected",
+    });
+    expect(withExpected.task.graders.some((grader) => grader.type === "text")).toBe(true);
+  });
+
+  it("blocks missing input and unredactable attachments", () => {
+    expect(() => transformCapturedSession({ messages: [], taskId: "x" })).toThrow(CaptureBlockedError);
+    expect(() =>
+      transformCapturedSession({
+        messages: [{ role: "assistant", content: "hi" }],
+        taskId: "x",
+      }),
+    ).toThrow(/no user turns/);
+    expect(() =>
+      transformCapturedSession({
+        messages: [
+          { role: "user", content: "see attachment", attachments: [{ filename: "scan.pdf", data: "data:application/pdf;base64,JVBERi0=" }] },
+          { role: "assistant", content: "looked" },
+        ],
+        taskId: "x",
+      }),
+    ).toThrow(CaptureBlockedError);
+    expect(() =>
+      transformCapturedSession({
+        messages: [
+          { role: "user", content: "hi" },
+          { role: "assistant", content: "hello" },
+        ],
+        taskId: "x",
+      }),
+    ).toThrow(/no assistant output or tool calls/);
+  });
+
+  it("flows lineage through captureFromTrial into saved files without leaking markers", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-capture-ev18-"));
+    const suitePath = join(dir, "suites", "captured.yaml");
+    const result = await captureFromTrial({
+      trial: trial(),
+      suitePath,
+      taskId: "lineage-refund",
+      incidentRef: "incident-77",
+    });
+    expect(result.sourceCaptureId).toMatch(/^capture_/);
+    expect(result.incidentRef).toBe("incident-77");
+    expect(result.redactionReport.count).toBe(result.redactions);
+    expect(result.redactionReport.redactions.length).toBeGreaterThan(0);
+    const suiteFile = await readFile(suitePath, "utf8");
+    const atifFile = await readFile(result.atifPath, "utf8");
+    for (const needle of ["alice@example.com", "bob@example.com", "sk-abcdefghijklmnopqrstuvwxyz", "carol@example.com"]) {
+      expect(suiteFile, needle).not.toContain(needle);
+      expect(atifFile, needle).not.toContain(needle);
+    }
+    expect(suiteFile).toContain(result.sourceCaptureId);
+  });
+});

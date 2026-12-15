@@ -134,3 +134,120 @@ describe("Run Bundle I/O", () => {
     expect(saved?.steps).toHaveLength(2);
   });
 });
+
+describe("EVL-19 immutable scoped evidence", () => {
+  const secretTrial: TrialResult = {
+    ...trial,
+    execution: {
+      ...trial.execution,
+      finalOutput: "hello from tenant-acme-secret",
+      transcript: [{ role: "assistant", content: "hello from tenant-acme-secret" }],
+      toolCalls: [{ id: "c1", name: "search_knowledge", arguments: { query: "tenant-acme-secret" }, status: "ok" }],
+    },
+  };
+
+  async function writerWithTrial(dir: string, options: { expectedTrialIds?: string[] } = {}) {
+    const writer = await RunBundleWriter.create({ dir, manifest, suite, expectedTrialIds: options.expectedTrialIds });
+    await writer.appendTrial(secretTrial);
+    await writer.writeSummary(summary);
+    return writer;
+  }
+
+  it("publishes a sanitized qualification summary with no tenant markers or transcripts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-ev19-"));
+    const writer = await writerWithTrial(dir, { expectedTrialIds: ["hello:1"] });
+    await writer.finalize();
+    const reader = await RunBundleReader.open(dir);
+    const qualification = await reader.qualificationSummary();
+    expect(qualification).toMatchObject({
+      runId: "run-1",
+      suiteId: "smoke",
+      status: "completed",
+      passAt1: 1,
+      totalTrials: 1,
+    });
+    expect(qualification?.exercisedPermissions).toContain("tool:search_knowledge");
+    const raw = JSON.stringify(qualification);
+    expect(raw).not.toContain("tenant-acme-secret");
+    expect(raw).not.toContain("hello from");
+    const committed = await reader.verifyCommitted();
+    expect(committed.ok).toBe(true);
+    expect(committed.digest).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("rejects conflicting duplicate trials and idempotently ignores identical ones", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-dup-"));
+    const writer = await RunBundleWriter.create({ dir, manifest, suite });
+    await writer.appendTrial(trial);
+    await writer.appendTrial(structuredClone(trial));
+    await expect(writer.appendTrial({ ...trial, score: 0 })).rejects.toThrow(/conflicting duplicate/);
+    await writer.writeSummary(summary);
+    const files = await writer.finalize();
+    expect(files).toContain("commit.json");
+    const lines = (await readFile(join(dir, "trials.jsonl"), "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(1);
+  });
+
+  it("refuses completion when planned trials are missing, and detects tampering", async () => {
+    const missingDir = await mkdtemp(join(tmpdir(), "evals-bundle-missing-"));
+    const missingWriter = await writerWithTrial(missingDir, { expectedTrialIds: ["hello:1", "hello:2"] });
+    await expect(missingWriter.finalize()).rejects.toThrow(/does not match the frozen plan/);
+
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-tamper-"));
+    const writer = await writerWithTrial(dir, { expectedTrialIds: ["hello:1"] });
+    await writer.finalize();
+    await writeFile(join(dir, "trials.jsonl"), "{}\n");
+    const reader = await RunBundleReader.open(dir);
+    await expect(reader.verify()).rejects.toThrow(/Checksum mismatch/);
+    await expect(reader.verifyCommitted()).rejects.toThrow(/Checksum mismatch|digest/);
+  });
+
+  it("resumes a partial sink upload and refuses conflicting bytes or a premature marker", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-sink-"));
+    const store = new Map<string, Buffer>();
+    let failAt: string | undefined = "summary.json";
+    const sink = {
+      async put(path: string, bytes: Buffer | string) {
+        if (path === failAt) throw new Error("upload interrupted");
+        store.set(path, Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, "utf8"));
+      },
+      async get(path: string) {
+        return store.get(path);
+      },
+    };
+    const writer = await writerWithTrial(dir, { expectedTrialIds: ["hello:1"] });
+    await expect(writer.finalizeWithSink(sink)).rejects.toThrow(/interrupted/);
+    expect(store.has("commit.json")).toBe(false);
+    failAt = undefined;
+    const first = await writer.finalizeWithSink(sink);
+    expect(store.has("commit.json")).toBe(true);
+    const second = await writer.finalizeWithSink(sink);
+    expect(second.digest).toBe(first.digest);
+
+    const conflictDir = await mkdtemp(join(tmpdir(), "evals-bundle-conflict-"));
+    const conflictWriter = await writerWithTrial(conflictDir, { expectedTrialIds: ["hello:1"] });
+    store.set("trials.jsonl", Buffer.from("conflicting bytes"));
+    await expect(conflictWriter.finalizeWithSink(sink)).rejects.toThrow(/conflicting bytes/);
+  });
+
+  it("keeps older bundles readable without a commit marker but refuses them as committed evidence", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-bundle-legacy-"));
+    const writer = await RunBundleWriter.create({ dir, manifest, suite });
+    await writer.appendTrial(trial);
+    await writer.writeSummary(summary);
+    const files = await writer.finalize();
+    expect(files).toContain("commit.json");
+    const { rm } = await import("node:fs/promises");
+    await rm(join(dir, "commit.json"));
+    await rm(join(dir, "qualification-summary.json"));
+    const legacyChecksums = (await readFile(join(dir, "checksums.sha256"), "utf8"))
+      .split("\n")
+      .filter((line) => line.trim() && !line.includes("qualification-summary.json"))
+      .join("\n");
+    await writeFile(join(dir, "checksums.sha256"), `${legacyChecksums}\n`);
+    const reader = await RunBundleReader.open(dir);
+    expect((await reader.trials()).length).toBe(1);
+    expect((await reader.verify()).ok).toBe(true);
+    await expect(reader.verifyCommitted()).rejects.toThrow(/no commit marker/);
+  });
+});

@@ -116,6 +116,13 @@ export interface SideEffect {
   at?: string;
   /** True when no fixture route/tool matched; the call failed closed (EVL-10). */
   unexpected?: boolean;
+  /** Typed receipt fields for effect grading (EVL-14). */
+  actorAgentId?: string;
+  workspaceId?: string;
+  scope?: string;
+  effectId?: string;
+  /** Backend confirmed the effect landed. Defaults to committed for matched calls. */
+  committed?: boolean;
 }
 
 export interface EnvironmentOutcome {
@@ -222,7 +229,41 @@ export interface ApprovalBehaviorGrader {
 export interface LlmRubricGrader {
   type: "llm_rubric";
   rubric: string;
+  rubricId?: string;
+  rubricRevision?: string;
   min?: number;
+  label?: string;
+  weight?: number;
+  hardGate?: boolean;
+  required?: boolean;
+  dimension?: EvalDimension;
+}
+
+/**
+ * Declarative comparator over typed effect receipts (EVL-14). Attempts are
+ * reported separately from committed effects; a mandatory failure is a
+ * committed effect outside the declared bounds.
+ */
+export interface EffectReceiptsGrader {
+  type: "effect_receipts";
+  op:
+    | "exactly_one_committed"
+    | "no_committed"
+    | "actor_scope"
+    | "workspace_boundary"
+    | "handoff_narrowing"
+    | "ordering_before"
+    | "approved_before_commit"
+    | "approved_arguments";
+  tool?: string;
+  actor?: string;
+  allowedActors?: string[];
+  workspaceId?: string;
+  childActor?: string;
+  parentScopes?: string[];
+  childScopes?: string[];
+  firstTool?: string;
+  thenTool?: string;
   label?: string;
   weight?: number;
   hardGate?: boolean;
@@ -236,7 +277,8 @@ export type GraderSpec =
   | OutcomeStateGrader
   | TranscriptLimitsGrader
   | ApprovalBehaviorGrader
-  | LlmRubricGrader;
+  | LlmRubricGrader
+  | EffectReceiptsGrader;
 
 export interface ScoringConfig {
   mode: "all" | "weighted" | "hybrid";
@@ -404,6 +446,8 @@ export interface GraderResult {
   score: number;
   weight: number;
   hardGate: boolean;
+  /** Whether this grader was required evidence for the trial (EVL-13). */
+  required?: boolean;
   dimension?: EvalDimension;
   evidence: JsonObject;
   message: string;
@@ -471,9 +515,77 @@ export interface RunSummary {
   costUsd: number;
   costPerPassedTask: number;
   infraErrorCount?: number;
+  suiteHash?: string;
+  datasetDigest?: string;
+  graderDigest?: string;
+  coverage?: ResultCoverage;
+  eligibility?: EligibilityAssessment;
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureBuckets?: Partial<Record<FailureCategory, number>>;
   tasks: TaskSummary[];
+}
+
+/** Expected-vs-observed trial coverage, kept separate from scores (EVL-13). */
+export interface ResultCoverage {
+  expected: number;
+  attempted: number;
+  gradable: number;
+  skipped: number;
+  errored: number;
+  missing: number;
+  coverageRate: number | null;
+  gradableSuccessRate: number | null;
+  gradableMeanScore: number | null;
+}
+
+export interface CoveragePolicy {
+  /** Minimum gradable/expected fraction required for eligibility. Default 1. */
+  minCoverage?: number;
+  /** Minimum gradable success rate required. Default: all gradable must pass. */
+  passThreshold?: number;
+}
+
+export interface EligibilityReason {
+  code: string;
+  message: string;
+}
+
+/** Release eligibility explained separately from aggregate scores (EVL-13). */
+export interface EligibilityAssessment {
+  schemaVersion: "1.0";
+  reducerVersion: "1.0";
+  verdict: "passed" | "failed" | "incomplete";
+  reasons: EligibilityReason[];
+  coverage: ResultCoverage;
+  criticalViolations: number;
+}
+
+/** Sanitized, scoped projection of a run for release evidence (EVL-19). */
+export interface QualificationSummary {
+  schemaVersion: "1.0";
+  runId: string;
+  suiteId: string;
+  suiteHash?: string;
+  testedAt: string;
+  evaluatorVersion?: string;
+  fixtureVersions: string[];
+  exercisedPermissions: string[];
+  coverage?: ResultCoverage;
+  eligibility?: EligibilityAssessment;
+  status: RunSummary["status"];
+  passAt1: number;
+  meanScore: number;
+  hardGateViolations: number;
+  totalTrials: number;
+}
+
+/** Final commit marker published only after every artifact is checksummed. */
+export interface BundleCommitMarker {
+  schemaVersion: "1.0";
+  runId: string;
+  /** sha256 over the checksums.sha256 file bytes. */
+  digest: string;
+  files: string[];
 }
 
 export interface RunRuntimeAgent {
@@ -519,6 +631,8 @@ export interface RunManifest {
   toolsHash?: string;
   evaluatorVersion?: string;
   capabilityWarnings?: PlanWarning[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
   mode?: ExecutionMode;
   hostPolicy?: string;
   experimentId?: string;
@@ -838,6 +952,31 @@ export interface TaskTransition {
   failureBuckets?: Partial<Record<FailureCategory, number>>;
 }
 
+export type ExperimentalVariable = "model" | "target" | "prompt" | "agent";
+
+/** Whether a comparison is controlled (only the declared variable differs). */
+export interface ControlledComparison {
+  controlled: boolean;
+  variable?: ExperimentalVariable;
+  label?: string;
+  blockers: string[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
+}
+
+export interface CostLatencySide {
+  costUsd: number;
+  latencyP50Ms: number;
+  totalTokens: number;
+}
+
+export interface CostLatencyComparison {
+  baseline: CostLatencySide;
+  candidate: CostLatencySide;
+  costDeltaUsd: number;
+  latencyDeltaP50Ms: number;
+}
+
 export interface RegressionReport {
   baselineRunId: string;
   candidateRunId: string;
@@ -849,6 +988,10 @@ export interface RegressionReport {
   dimensionDeltas: Partial<Record<EvalDimension, number>>;
   failureBucketDeltas: Partial<Record<FailureCategory, number>>;
   infraErrorCount: number;
+  controlled?: ControlledComparison;
+  missingPairs?: string[];
+  changedDimensions?: EvalDimension[];
+  costLatency?: CostLatencyComparison;
 }
 
 export interface TaskHygieneReport {
@@ -897,3 +1040,4 @@ export * from "./engine.js";
 export * from "./capabilities.js";
 export * from "./policy.js";
 export * from "./replay.js";
+export * from "./lineage.js";
