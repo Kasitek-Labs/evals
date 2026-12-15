@@ -11,6 +11,7 @@ export * from "./http-json.js";
 export * from "./agent-server.js";
 export * from "./cli-process.js";
 export * from "./model-direct.js";
+export * from "./judge.js";
 export * from "./template.js";
 export * from "./trajectory.js";
 

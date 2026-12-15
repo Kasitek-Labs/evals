@@ -29,6 +29,7 @@ import {
   regradeRecording,
   revokeRecording,
   captureFromSession,
+  calibrateRubric,
   compileTwoArmExperiment,
   loadDatasetAssets,
   planSuiteFile,
@@ -71,6 +72,7 @@ import {
 } from "@kasitek/evals-core";
 import { createEnvironmentRegistry } from "@kasitek/evals-environments";
 import {
+  createModelJudgeProvider,
   createTargetRegistry,
   loadTargetConfig,
 } from "@kasitek/evals-targets";
@@ -103,6 +105,7 @@ function usage(): string {
   evals replay regrade <recording.json> --suite <path> [--task <id>] [--out <evidence.json>] [--json]
   evals replay run <recording.json> --suite <path> [--out <bundleDir>] [--fixture-revision REV] [--json]
   evals isolation run [--trial ID] [--json]
+  evals judge calibrate <corpus.json> --judge-target <target.yaml> [--repeats N] [--min-cases N] [--min-agreement X] [--max-false-pass-rate X] [--max-score-spread X] [--out report.json] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1708,6 +1711,51 @@ async function isolationCommand(parsed: Parsed): Promise<number> {
   return result.verdict === "violated" ? 1 : 0;
 }
 
+async function judgeCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  if (action !== "calibrate") throw new CliError(`unknown judge action: ${action ?? ""} (expected calibrate)`, 2);
+  const corpusPath = parsed.positionals[1];
+  const judgeTargetPath = flag(parsed.flags, "judge-target");
+  if (!corpusPath || !judgeTargetPath) {
+    throw new CliError("judge calibrate requires <corpus.json> --judge-target <target.yaml>", 2);
+  }
+  const corpus = JSON.parse(await readFile(corpusPath, "utf8")) as {
+    rubric?: Record<string, unknown>;
+    cases?: Array<Record<string, unknown>>;
+  };
+  if (!corpus.rubric || typeof corpus.rubric.rubric !== "string" || !Array.isArray(corpus.cases)) {
+    throw new CliError("corpus must be { rubric: { rubric, rubricId?, rubricRevision?, min? }, cases: [{ id, output, expectedLabel }] }", 2);
+  }
+  const cases = corpus.cases.map((entry) => {
+    if (typeof entry.id !== "string" || typeof entry.output !== "string" || (entry.expectedLabel !== "pass" && entry.expectedLabel !== "fail")) {
+      throw new CliError("each calibration case requires id, output, and expectedLabel pass|fail", 2);
+    }
+    return { id: entry.id as string, output: entry.output as string, expectedLabel: entry.expectedLabel as "pass" | "fail" };
+  });
+  const provider = createModelJudgeProvider(await loadTargetConfig(judgeTargetPath, undefined, LOCAL_HOST_POLICY));
+  const report = await calibrateRubric({
+    grader: corpus.rubric as never,
+    cases,
+    provider,
+    repeats: flag(parsed.flags, "repeats") ? Number(flag(parsed.flags, "repeats")) : undefined,
+    policy: {
+      ...(flag(parsed.flags, "min-cases") ? { minCases: Number(flag(parsed.flags, "min-cases")) } : {}),
+      ...(flag(parsed.flags, "min-agreement") ? { minAgreementRate: Number(flag(parsed.flags, "min-agreement")) } : {}),
+      ...(flag(parsed.flags, "max-false-pass-rate") ? { maxFalsePassRate: Number(flag(parsed.flags, "max-false-pass-rate")) } : {}),
+      ...(flag(parsed.flags, "max-score-spread") ? { maxScoreSpread: Number(flag(parsed.flags, "max-score-spread")) } : {}),
+    },
+  });
+  const out = flag(parsed.flags, "out");
+  if (out) await writeFile(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: report.qualified, data: report }));
+  } else {
+    console.log(`calibration ${report.rubricId ?? "rubric"}@${report.rubricRevision ?? "?"}: ${report.qualified ? "qualified" : "NOT qualified"} agreement=${report.summary.agreementRate.toFixed(3)} falsePassRate=${report.summary.falsePassRate.toFixed(3)} spread=${report.summary.meanScoreSpread.toFixed(3)} cost=$${report.summary.totalCostUsd.toFixed(4)}${out ? ` -> ${out}` : ""}`);
+    for (const reason of report.reasons) console.log(`  reason: ${reason}`);
+  }
+  return report.qualified ? 0 : 1;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1731,6 +1779,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return replayCommand(parsed);
     case "isolation":
       return isolationCommand(parsed);
+    case "judge":
+      return judgeCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":

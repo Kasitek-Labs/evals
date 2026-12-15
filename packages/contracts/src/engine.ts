@@ -54,6 +54,75 @@ export interface JudgeOptions {
   timeoutMs?: number;
 }
 
+export interface RubricCalibrationCase {
+  id: string;
+  output: string;
+  expectedLabel: "pass" | "fail";
+}
+
+export interface RubricQualificationPolicy {
+  minCases?: number;
+  minAgreementRate?: number;
+  maxFalsePassRate?: number;
+  maxScoreSpread?: number;
+}
+
+export interface RubricCaseJudgment {
+  status: "passed" | "failed" | "error";
+  score: number;
+  costUsd: number;
+}
+
+export interface RubricCaseResult {
+  id: string;
+  expectedLabel: "pass" | "fail";
+  judgments: RubricCaseJudgment[];
+  agreed: boolean;
+  falsePass: boolean;
+  scoreSpread: number;
+}
+
+export interface RubricCalibrationReport {
+  schemaVersion: "1.0";
+  rubricId?: string;
+  rubricRevision?: string;
+  rubricDigest: string;
+  judgeProviderId: string;
+  judgeModel: string;
+  generatedAt: string;
+  repeats: number;
+  cases: RubricCaseResult[];
+  summary: {
+    total: number;
+    agreed: number;
+    agreementRate: number;
+    falsePassCases: number;
+    falsePassJudgments: number;
+    falsePassRate: number;
+    meanScoreSpread: number;
+    errorJudgments: number;
+    totalCostUsd: number;
+  };
+  policy: Required<RubricQualificationPolicy>;
+  qualified: boolean;
+  reasons: string[];
+  digest: string;
+  qualification: RubricQualificationRecord;
+}
+
+export interface RubricQualificationRecord {
+  schemaVersion: "1.0";
+  rubricId?: string;
+  rubricRevision?: string;
+  rubricDigest: string;
+  judgeProviderId: string;
+  judgeModel: string;
+  qualified: boolean;
+  calibratedAt: string;
+  reportDigest: string;
+  policy: Required<RubricQualificationPolicy>;
+}
+
 /**
  * Host-supplied snapshot of a validated suite. The engine compiles a frozen
  * plan from this snapshot without touching a workspace, filesystem or database.
@@ -224,6 +293,8 @@ export interface TrialHost {
   /** Opt-in async rubric judge; absent means required rubrics cannot pass. */
   rubricJudge?: RubricJudgeProvider;
   judgeOptions?: JudgeOptions;
+  /** Qualification record gating rubric judges (EVL-17). */
+  qualification?: RubricQualificationRecord;
   onProgress?: (event: TrialProgressEvent) => void;
   infraRetries?: number;
 }

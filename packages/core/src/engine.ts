@@ -700,6 +700,7 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
           capabilities: { ...plan.capabilities, judge: true },
           judgeProvider: host.rubricJudge,
           judgeOptions: host.judgeOptions,
+          qualification: host.qualification,
           signal,
         })
       : gradeTrial({

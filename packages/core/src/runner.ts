@@ -55,6 +55,7 @@ export interface RunOptions {
   coveragePolicy?: import("@kasitek/evals-contracts").CoveragePolicy;
   rubricJudge?: import("@kasitek/evals-contracts").RubricJudgeProvider;
   judgeOptions?: import("@kasitek/evals-contracts").JudgeOptions;
+  qualification?: import("@kasitek/evals-contracts").RubricQualificationRecord;
   /** Host policy validated at compile time; standalone default is local (EVL-09). */
   hostPolicy?: import("@kasitek/evals-contracts").HostPolicy;
   outDir?: string;
@@ -219,7 +220,7 @@ export class EvalRunner {
             ...(options.signal ? { signal: options.signal } : {}),
             ...(budget ? { budget } : {}),
             ...(options.infraRetries !== undefined ? { infraRetries: options.infraRetries } : {}),
-            ...(options.rubricJudge ? { rubricJudge: options.rubricJudge, judgeOptions: options.judgeOptions } : {}),
+            ...(options.rubricJudge ? { rubricJudge: options.rubricJudge, judgeOptions: options.judgeOptions, qualification: options.qualification } : {}),
             evidenceSink: {
               async recordTrial(trial) {
                 await writer.appendTrial(trial);

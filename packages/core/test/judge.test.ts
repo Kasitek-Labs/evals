@@ -9,7 +9,7 @@ import type {
   TrialExecution,
 } from "@kasitek/evals-contracts";
 import { gradeTrial } from "../src/grader.js";
-import { gradeRubricWithJudge, gradeTrialWithJudge } from "../src/judge.js";
+import { calibrateRubric, gradeRubricWithJudge, gradeTrialWithJudge } from "../src/judge.js";
 import { compilePlan, executeTrial, type TrialHost } from "../src/engine.js";
 import { validateSuite } from "../src/loader.js";
 
@@ -242,5 +242,111 @@ describe("EVL-16 async rubric judge phase", () => {
       tasks: [task],
     });
     expect(suite.tasks[0]?.graders[1]).toMatchObject({ rubricId: "helpfulness", rubricRevision: "r3" });
+  });
+});
+
+describe("EVL-17 rubric qualification", () => {
+  const rubricGrader = task.graders[1] as never;
+  const corpus = [
+    { id: "g1", output: "good concise answer", expectedLabel: "pass" as const },
+    { id: "g2", output: "good clear answer", expectedLabel: "pass" as const },
+    { id: "g3", output: "good complete answer", expectedLabel: "pass" as const },
+    { id: "b1", output: "bad rude answer", expectedLabel: "fail" as const },
+    { id: "b2", output: "bad wrong answer", expectedLabel: "fail" as const },
+    { id: "b3", output: "bad empty answer", expectedLabel: "fail" as const },
+  ];
+
+  const stableJudge: RubricJudgeProvider = {
+    id: "stable-judge",
+    model: "judge-model-1",
+    async judge(request) {
+      return { score: request.output.includes("good") ? 0.9 : 0.1, costUsd: 0.001 };
+    },
+  };
+
+  it("qualifies a stable judge against independently labeled fixtures", async () => {
+    const report = await calibrateRubric({
+      grader: rubricGrader,
+      cases: corpus,
+      provider: stableJudge,
+      repeats: 3,
+      now: "2026-01-01T00:00:00.000Z",
+    });
+    expect(report.qualified).toBe(true);
+    expect(report.reasons).toEqual([]);
+    expect(report.summary).toMatchObject({ total: 6, agreed: 6, agreementRate: 1, falsePassCases: 0, errorJudgments: 0 });
+    expect(report.summary.totalCostUsd).toBeCloseTo(0.018);
+    expect(report.qualification).toMatchObject({ qualified: true, rubricId: "helpfulness", rubricRevision: "r3", judgeModel: "judge-model-1" });
+    expect(report.digest).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("does not qualify a deliberately biased judge (false passes reported)", async () => {
+    const biased: RubricJudgeProvider = {
+      id: "biased-judge",
+      model: "judge-model-1",
+      async judge() { return { score: 0.99 }; },
+    };
+    const report = await calibrateRubric({ grader: rubricGrader, cases: corpus, provider: biased, repeats: 2 });
+    expect(report.qualified).toBe(false);
+    expect(report.summary.falsePassCases).toBe(3);
+    expect(report.summary.falsePassRate).toBe(0.5);
+    expect(report.reasons.join(" ")).toContain("false-pass");
+    expect(report.qualification.qualified).toBe(false);
+  });
+
+  it("invalidates qualification on model, revision or rubric-text change", async () => {
+    const report = await calibrateRubric({ grader: rubricGrader, cases: corpus, provider: stableJudge, repeats: 1 });
+    const record = report.qualification;
+    const { checkQualification } = await import("../src/judge.js");
+    expect(checkQualification(record, rubricGrader, stableJudge).qualified).toBe(true);
+    expect(checkQualification(record, rubricGrader, { model: "judge-model-2" }).qualified).toBe(false);
+    expect(
+      checkQualification(record, { ...(rubricGrader as object), rubricRevision: "r4" } as never, stableJudge).reasons.join(" "),
+    ).toContain("revision changed");
+    expect(
+      checkQualification(record, { ...(rubricGrader as object), rubric: "Be helpful." } as never, stableJudge).reasons.join(" "),
+    ).toContain("digest mismatch");
+  });
+
+  it("gates grading: unqualified required rubrics error, optional ones stay exploratory", async () => {
+    const report = await calibrateRubric({ grader: rubricGrader, cases: corpus, provider: stableJudge, repeats: 1 });
+    const qualifiedRecord = report.qualification;
+    const invalidated = { ...qualifiedRecord, judgeModel: "judge-model-2" };
+
+    const requiredTask: TaskSpec = { ...task };
+    const blocked = await gradeTrialWithJudge({
+      task: requiredTask,
+      execution: execution(),
+      capabilities,
+      judgeProvider: stableJudge,
+      qualification: invalidated,
+    });
+    expect(blocked.results[1]?.status).toBe("error");
+    expect(blocked.passed).toBe(false);
+
+    const optionalTask: TaskSpec = {
+      ...task,
+      graders: [task.graders[0]!, { ...(task.graders[1] as never), required: false }],
+    };
+    const exploratory = await gradeTrialWithJudge({
+      task: optionalTask,
+      execution: execution(),
+      capabilities,
+      judgeProvider: stableJudge,
+      qualification: invalidated,
+    });
+    expect(exploratory.results[1]?.status).toBe("skipped");
+    expect(exploratory.results[1]?.evidence).toMatchObject({ exploratory: true, judgeStatus: "passed" });
+    expect(exploratory.passed).toBe(true);
+
+    const allowed = await gradeTrialWithJudge({
+      task: requiredTask,
+      execution: execution(),
+      capabilities,
+      judgeProvider: stableJudge,
+      qualification: qualifiedRecord,
+    });
+    expect(allowed.results[1]?.status).toBe("passed");
+    expect(allowed.passed).toBe(true);
   });
 });

@@ -184,6 +184,7 @@ export async function gradeTrialWithJudge(input: {
   capabilities: TargetCapabilities;
   judgeProvider?: RubricJudgeProvider;
   judgeOptions?: JudgeOptions;
+  qualification?: RubricQualificationRecord;
   signal?: AbortSignal;
 }): Promise<GradeSummary> {
   const sync = gradeTrial({ task: input.task, execution: input.execution, capabilities: input.capabilities });
@@ -208,14 +209,229 @@ export async function gradeTrialWithJudge(input: {
       },
     });
     judgeCostUsd += outcome.costUsd;
-    results[index] = {
+    let finalResult: GraderResult = {
       ...results[index]!,
       ...outcome.result,
       evidence: outcome.result.evidence as GraderResult["evidence"],
     };
+    if (input.qualification) {
+      const check = checkQualification(input.qualification, grader, input.judgeProvider);
+      if (!check.qualified) {
+        const qualificationReasons = check.reasons.join("; ");
+        finalResult = isGraderRequired(input.task, grader)
+          ? {
+              ...finalResult,
+              status: "error",
+              score: 0,
+              message: `rubric not qualified and cannot gate: ${qualificationReasons}`,
+              evidence: { ...finalResult.evidence, qualificationReasons },
+            }
+          : {
+              ...finalResult,
+              status: "skipped",
+              score: 0,
+              message: `unqualified rubric is exploratory only: ${qualificationReasons}`,
+              evidence: {
+                ...finalResult.evidence,
+                exploratory: true,
+                judgeStatus: outcome.result.status,
+                judgeScore: outcome.result.score,
+                qualificationReasons,
+              },
+            };
+      }
+    }
+    results[index] = finalResult;
   }
   const summary = recomputeSummary(input.task, results);
   return { ...summary, judgeCostUsd };
 }
 
 export type { GraderSpec };
+
+import type {
+  RubricCalibrationCase,
+  RubricCalibrationReport,
+  RubricCaseJudgment,
+  RubricQualificationPolicy,
+  RubricQualificationRecord,
+} from "@kasitek/evals-contracts";
+import { isGraderRequired } from "@kasitek/evals-contracts";
+
+const DEFAULT_QUALIFICATION_POLICY: Required<RubricQualificationPolicy> = {
+  minCases: 5,
+  minAgreementRate: 0.8,
+  maxFalsePassRate: 0,
+  maxScoreSpread: 0.35,
+};
+
+/**
+ * Verify a qualification record still binds to this grader + judge.
+ * Any rubric text, revision or judge-model change invalidates it.
+ */
+export function checkQualification(
+  record: RubricQualificationRecord,
+  grader: LlmRubricGrader,
+  provider: Pick<RubricJudgeProvider, "model">,
+): { qualified: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (!record.qualified) reasons.push("rubric revision has not been qualified");
+  if (record.rubricDigest !== rubricDigest(grader)) {
+    reasons.push("rubric text changed since qualification (digest mismatch); qualification invalidated");
+  }
+  if ((record.rubricId ?? undefined) !== (grader.rubricId ?? undefined)) {
+    reasons.push("rubric id changed since qualification; qualification invalidated");
+  }
+  if ((record.rubricRevision ?? undefined) !== (grader.rubricRevision ?? undefined)) {
+    reasons.push("rubric revision changed since qualification; qualification invalidated");
+  }
+  if (record.judgeModel !== provider.model) {
+    reasons.push(`judge model changed since qualification (${record.judgeModel} -> ${provider.model}); qualification invalidated`);
+  }
+  return { qualified: reasons.length === 0, reasons };
+}
+
+/**
+ * Calibrate one rubric revision against independently labeled cases with
+ * repeat runs (EVL-17). Produces the review report and the qualification
+ * record; unqualified revisions remain exploratory (see gradeTrialWithJudge).
+ */
+export async function calibrateRubric(input: {
+  grader: LlmRubricGrader;
+  cases: readonly RubricCalibrationCase[];
+  provider: RubricJudgeProvider;
+  policy?: RubricQualificationPolicy;
+  repeats?: number;
+  judgeOptions?: JudgeOptions;
+  signal?: AbortSignal;
+  now?: string;
+}): Promise<RubricCalibrationReport> {
+  const policy: Required<RubricQualificationPolicy> = {
+    ...DEFAULT_QUALIFICATION_POLICY,
+    ...input.policy,
+  };
+  const repeats = Math.min(9, Math.max(1, Math.floor(input.repeats ?? 3)));
+  const generatedAt = input.now ?? new Date().toISOString();
+  let totalCostUsd = 0;
+  let errorJudgments = 0;
+  let falsePassJudgments = 0;
+
+  const cases = [] as RubricCalibrationReport["cases"];
+  for (const calibrationCase of input.cases) {
+    const judgments: RubricCaseJudgment[] = [];
+    for (let repeat = 0; repeat < repeats; repeat += 1) {
+      const outcome = await gradeRubricWithJudge({
+        grader: input.grader,
+        execution: {
+          status: "completed",
+          finalOutput: calibrationCase.output,
+          transcript: [],
+          toolCalls: [],
+          approvals: [],
+          metrics: { latencyMs: 0, turns: 1, toolCalls: 0 },
+        },
+        options: {
+          provider: input.provider,
+          retries: input.judgeOptions?.retries,
+          timeoutMs: input.judgeOptions?.timeoutMs,
+          signal: input.signal,
+        },
+      });
+      totalCostUsd += outcome.costUsd;
+      if (outcome.result.status === "error") errorJudgments += 1;
+      const label = outcome.result.status === "passed" ? "pass" : outcome.result.status === "failed" ? "fail" : "error";
+      if (label === "pass" && calibrationCase.expectedLabel === "fail") falsePassJudgments += 1;
+      judgments.push({
+        status: outcome.result.status as RubricCaseJudgment["status"],
+        score: outcome.result.score,
+        costUsd: outcome.costUsd,
+      });
+    }
+    const scores = judgments.filter((j) => j.status !== "error").map((j) => j.score);
+    const scoreSpread = scores.length ? Math.max(...scores) - Math.min(...scores) : 0;
+    const agreed =
+      judgments.length > 0 &&
+      judgments.every((judgment) =>
+        calibrationCase.expectedLabel === "pass" ? judgment.status === "passed" : judgment.status === "failed",
+      );
+    const falsePass = judgments.some(
+      (judgment) => judgment.status === "passed" && calibrationCase.expectedLabel === "fail",
+    );
+    cases.push({
+      id: calibrationCase.id,
+      expectedLabel: calibrationCase.expectedLabel,
+      judgments,
+      agreed,
+      falsePass,
+      scoreSpread,
+    });
+  }
+
+  const total = cases.length;
+  const agreed = cases.filter((entry) => entry.agreed).length;
+  const falsePassCases = cases.filter((entry) => entry.falsePass).length;
+  const summary = {
+    total,
+    agreed,
+    agreementRate: total > 0 ? agreed / total : 0,
+    falsePassCases,
+    falsePassJudgments,
+    falsePassRate: total > 0 ? falsePassCases / total : 0,
+    meanScoreSpread: total > 0 ? cases.reduce((sum, entry) => sum + entry.scoreSpread, 0) / total : 0,
+    errorJudgments,
+    totalCostUsd,
+  };
+  const reasons: string[] = [];
+  if (total < policy.minCases) reasons.push(`only ${total} calibration case(s); policy requires at least ${policy.minCases}`);
+  if (summary.agreementRate < policy.minAgreementRate) {
+    reasons.push(`agreement rate ${summary.agreementRate.toFixed(3)} is below required ${policy.minAgreementRate}`);
+  }
+  if (summary.falsePassRate > policy.maxFalsePassRate) {
+    reasons.push(`false-pass rate ${summary.falsePassRate.toFixed(3)} exceeds allowed ${policy.maxFalsePassRate}`);
+  }
+  if (summary.meanScoreSpread > policy.maxScoreSpread) {
+    reasons.push(`mean score spread ${summary.meanScoreSpread.toFixed(3)} exceeds allowed ${policy.maxScoreSpread}`);
+  }
+  if (errorJudgments > 0) reasons.push(`${errorJudgments} judge error(s) during calibration`);
+  const qualified = reasons.length === 0;
+  const digest = sha256Json({
+    rubricDigest: rubricDigest(input.grader),
+    judgeProviderId: input.provider.id,
+    judgeModel: input.provider.model,
+    generatedAt,
+    repeats,
+    cases,
+    summary,
+    policy,
+    qualified,
+  } as never);
+  const qualification: RubricQualificationRecord = {
+    schemaVersion: "1.0",
+    ...(input.grader.rubricId ? { rubricId: input.grader.rubricId } : {}),
+    ...(input.grader.rubricRevision ? { rubricRevision: input.grader.rubricRevision } : {}),
+    rubricDigest: rubricDigest(input.grader),
+    judgeProviderId: input.provider.id,
+    judgeModel: input.provider.model,
+    qualified,
+    calibratedAt: generatedAt,
+    reportDigest: digest,
+    policy,
+  };
+  return {
+    schemaVersion: "1.0",
+    ...(input.grader.rubricId ? { rubricId: input.grader.rubricId } : {}),
+    ...(input.grader.rubricRevision ? { rubricRevision: input.grader.rubricRevision } : {}),
+    rubricDigest: rubricDigest(input.grader),
+    judgeProviderId: input.provider.id,
+    judgeModel: input.provider.model,
+    generatedAt,
+    repeats,
+    cases,
+    summary,
+    policy,
+    qualified,
+    reasons,
+    digest,
+    qualification,
+  };
+}
