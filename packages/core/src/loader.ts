@@ -11,6 +11,8 @@ import {
   type SuiteValidationIssue,
   type TaskSpec,
 } from "@kasitek/evals-contracts";
+import type { DatasetAssetInput, DatasetRow } from "@kasitek/evals-contracts";
+import { previewDatasetImport } from "./datasets.js";
 import { SuiteValidationError } from "./errors.js";
 
 const MAX_SUITE_BYTES = 2_000_000;
@@ -116,6 +118,24 @@ export function validateSuite(raw: unknown): SuiteSpec {
         else throw error;
       }
     });
+    if (task.datasetRef) {
+      if (!task.datasetRef.name.trim()) {
+        issues.push({ path: `/tasks/${index}/datasetRef/name`, message: "must be a non-empty string" });
+      }
+      const rowIds = task.datasetRef.rowIds ?? [];
+      if (new Set(rowIds).size !== rowIds.length) {
+        issues.push({ path: `/tasks/${index}/datasetRef/rowIds`, message: "must not contain duplicate row ids" });
+      }
+    }
+    if (task.graderRefs?.length) {
+      const seenRefs = new Set<string>();
+      task.graderRefs.forEach((ref, refIndex) => {
+        if (seenRefs.has(ref.id)) {
+          issues.push({ path: `/tasks/${index}/graderRefs/${refIndex}/id`, message: `duplicate grader reference "${ref.id}"` });
+        }
+        seenRefs.add(ref.id);
+      });
+    }
   });
   if (issues.length > 0) throw new SuiteValidationError("Suite failed semantic validation", issues);
   return suite;
@@ -237,6 +257,66 @@ export async function loadSuite(path: string): Promise<SuiteSpec> {
     ]);
   }
   return parseSuiteText(await readFile(path, "utf8"), format, path);
+}
+
+/**
+ * Resolve dataset content into a compilation asset (EVL-06). Uses the same
+ * preview validation as dataset publishing: invalid rows fail with row/field
+ * diagnostics and never echo row values. Hosts pass the result to
+ * `compilePlan`/`EvalRunner` as `datasets`.
+ */
+export function datasetAssetFromContent(
+  content: string | Uint8Array,
+  format: DatasetAssetInput["rows"] extends never ? never : "jsonl" | "json" | "csv" | "yaml",
+  identity: { name: string; version: string },
+): DatasetAssetInput {
+  const preview = previewDatasetImport({ content, format });
+  if (!preview.valid) {
+    throw new SuiteValidationError(
+      "Dataset failed import validation",
+      preview.diagnostics.map((diagnostic) => ({
+        path: `/rows/${diagnostic.row}/${diagnostic.field}`,
+        message: `${diagnostic.code}: ${diagnostic.message}`,
+      })),
+    );
+  }
+  const rows: DatasetRow[] = preview.rows;
+  return {
+    name: identity.name,
+    version: identity.version,
+    ...(preview.digest ? { digest: preview.digest } : {}),
+    rows,
+  };
+}
+
+/** Load a dataset file (.jsonl/.json/.csv/.yaml) as a compilation asset. */
+export async function loadDatasetAsset(
+  path: string,
+  identity: { name: string; version: string },
+): Promise<DatasetAssetInput> {
+  const info = await stat(path);
+  if (info.size > MAX_SUITE_BYTES) {
+    throw new SuiteValidationError("Dataset file is too large", [
+      { path, message: `must be at most ${MAX_SUITE_BYTES} bytes` },
+    ]);
+  }
+  const extension = extname(path).toLowerCase();
+  const format =
+    extension === ".jsonl"
+      ? "jsonl"
+      : extension === ".json"
+        ? "json"
+        : extension === ".csv"
+          ? "csv"
+          : extension === ".yaml" || extension === ".yml"
+            ? "yaml"
+            : undefined;
+  if (!format) {
+    throw new SuiteValidationError("Unsupported dataset file extension", [
+      { path, message: "expected .jsonl, .json, .csv, .yaml, or .yml" },
+    ]);
+  }
+  return datasetAssetFromContent(await readFile(path, "utf8"), format, identity);
 }
 
 export function canonicalSuiteJson(suite: SuiteSpec): string {

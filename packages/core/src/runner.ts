@@ -45,6 +45,12 @@ export interface RunOptions {
   concurrency?: number;
   tags?: string[];
   taskIds?: string[];
+  rowIds?: string[];
+  /** Versioned dataset assets for `datasetRef` tasks (EVL-06). */
+  datasets?: import("@kasitek/evals-contracts").DatasetAssetInput[];
+  /** External grader registry for `graderRefs` tasks (EVL-06). */
+  graderRegistry?: import("@kasitek/evals-contracts").CompileOptions["graderRegistry"];
+  seed?: string;
   outDir?: string;
   infraRetries?: number;
   signal?: AbortSignal;
@@ -90,14 +96,18 @@ export class EvalRunner {
         concurrency,
         ...(options.infraRetries !== undefined ? { infraRetries: options.infraRetries } : {}),
       },
-      ...(options.taskIds?.length || options.tags?.length
+      ...(options.taskIds?.length || options.tags?.length || options.rowIds?.length
         ? {
             selection: {
               ...(options.taskIds?.length ? { taskIds: options.taskIds } : {}),
               ...(options.tags?.length ? { tags: options.tags } : {}),
+              ...(options.rowIds?.length ? { rowIds: options.rowIds } : {}),
             },
           }
         : {}),
+      ...(options.datasets ? { datasets: options.datasets } : {}),
+      ...(options.graderRegistry ? { graderRegistry: options.graderRegistry } : {}),
+      ...(options.seed ? { seed: options.seed } : {}),
       now: startedAt,
     });
     if (!compiled.ok || !compiled.plan) {

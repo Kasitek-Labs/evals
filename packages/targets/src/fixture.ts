@@ -30,6 +30,9 @@ function transcriptOf(task: TaskSpec, finalOutput: string): CanonicalMessage[] {
 export class FixtureTargetAdapter implements TargetAdapter {
   readonly id: string;
   readonly capabilities = capabilities;
+  // In-process replay double: its sole job is returning the reference
+  // solution, so the engine passes it the full grading-side task (EVL-06).
+  readonly handlesReferenceSolutions = true;
 
   constructor(private readonly config: TargetConfig) {
     this.id = config.id;

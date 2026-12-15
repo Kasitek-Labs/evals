@@ -199,6 +199,31 @@ const task = {
       },
       additionalProperties: false,
     },
+    datasetRef: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 200 },
+        version: { type: "string", maxLength: 100 },
+        digest: { type: "string", maxLength: 200 },
+        rowIds: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 500 },
+      },
+      additionalProperties: false,
+    },
+    graderRefs: {
+      type: "array",
+      maxItems: 50,
+      items: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "string", minLength: 1, maxLength: 200 },
+          revision: { type: "string", maxLength: 100 },
+          digest: { type: "string", maxLength: 200 },
+        },
+        additionalProperties: false,
+      },
+    },
     referenceSolution,
   },
   additionalProperties: false,

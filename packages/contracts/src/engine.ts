@@ -1,4 +1,5 @@
 import type {
+  DatasetRow,
   EnvironmentHandle,
   EnvironmentPrepareContext,
   GraderResult,
@@ -31,6 +32,51 @@ export interface TrialKey {
 export interface PlanSelection {
   taskIds?: string[];
   tags?: string[];
+  /** Restrict dataset-row expansion to these stable row ids (EVL-06). */
+  rowIds?: string[];
+}
+
+/** A versioned dataset revision supplied to plan compilation (EVL-06). */
+export interface DatasetAssetInput {
+  name: string;
+  version: string;
+  digest?: string;
+  rows: DatasetRow[];
+}
+
+/** An externally versioned grader supplied to plan compilation (EVL-06). */
+export interface GraderRegistryEntry {
+  id: string;
+  revision?: string;
+  digest?: string;
+  spec: GraderSpec;
+}
+
+/** One expected logical trial in a frozen plan manifest (EVL-06). */
+export interface PlanTrialEntry {
+  trialId: string;
+  taskId: string;
+  baseTaskId: string;
+  trial: number;
+  datasetName?: string;
+  datasetVersion?: string;
+  datasetDigest?: string;
+  rowId?: string;
+  rowDigest?: string;
+  graderDigests: string[];
+}
+
+export interface ResolvedDatasetRef {
+  name: string;
+  version: string;
+  digest?: string;
+  rowIds: string[];
+}
+
+export interface ResolvedGraderRef {
+  id: string;
+  revision?: string;
+  digest: string;
 }
 
 export interface PlanBudget {
@@ -59,6 +105,13 @@ export interface FrozenPlan {
   createdAt: string;
   targetId?: string;
   selection?: PlanSelection;
+  /** Canonical digest over the resolved selection, rows and graders (EVL-06). */
+  digest?: string;
+  /** Every expected logical trial, identified before dispatch (EVL-06). */
+  manifest?: PlanTrialEntry[];
+  datasets?: ResolvedDatasetRef[];
+  graders?: ResolvedGraderRef[];
+  seed?: string;
 }
 
 export interface CompileOptions {
@@ -68,6 +121,11 @@ export interface CompileOptions {
   k?: number;
   budget?: PlanBudget;
   now?: string;
+  /** Versioned dataset revisions available for `datasetRef` resolution. */
+  datasets?: DatasetAssetInput[];
+  /** External grader registry available for `graderRefs` resolution. */
+  graderRegistry?: GraderRegistryEntry[] | Record<string, GraderRegistryEntry | GraderSpec>;
+  seed?: string;
 }
 
 export interface PlanResult {

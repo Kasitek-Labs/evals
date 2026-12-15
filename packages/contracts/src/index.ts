@@ -240,6 +240,21 @@ export interface ReferenceSolution {
   error?: string;
 }
 
+/** Reference to a versioned dataset revision whose rows expand this task (EVL-06). */
+export interface DatasetTaskRef {
+  name: string;
+  version?: string;
+  digest?: string;
+  rowIds?: string[];
+}
+
+/** Reference to an externally versioned grader resolved at plan compilation (EVL-06). */
+export interface GraderRef {
+  id: string;
+  revision?: string;
+  digest?: string;
+}
+
 export interface TaskSpec {
   id: string;
   title: string;
@@ -250,6 +265,10 @@ export interface TaskSpec {
   turns: TaskTurn[];
   environment?: EnvironmentSpec;
   graders: GraderSpec[];
+  /** Expand this template task per selected dataset row at compilation time. */
+  datasetRef?: DatasetTaskRef;
+  /** External grader references resolved and appended at compilation time. */
+  graderRefs?: GraderRef[];
   scoring?: ScoringConfig;
   referenceSolution?: ReferenceSolution;
 }
@@ -331,6 +350,12 @@ export interface TrialContext {
 export interface TargetAdapter {
   id: string;
   capabilities: TargetCapabilities;
+  /**
+   * True only for in-process replay/fixture adapters trusted to receive
+   * reference solutions. All other adapters receive a target-facing task
+   * view with graders and reference answers stripped (EVL-06).
+   */
+  handlesReferenceSolutions?: boolean;
   healthCheck(): Promise<HealthCheckResult>;
   runTrial(task: TaskSpec, context: TrialContext): Promise<TrialExecution>;
 }
