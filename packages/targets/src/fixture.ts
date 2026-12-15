@@ -17,6 +17,7 @@ const capabilities: TargetCapabilities = {
   mcpEndpoint: true,
   approvals: true,
   cost: true,
+  outcomeState: true,
 };
 
 function transcriptOf(task: TaskSpec, finalOutput: string): CanonicalMessage[] {

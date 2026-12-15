@@ -28,6 +28,7 @@ const graderBase = {
   label: { type: "string", maxLength: 200 },
   weight: { type: "number", minimum: 0, maximum: 100 },
   hardGate: { type: "boolean" },
+  required: { type: "boolean" },
   dimension: {
     enum: [
       "completion",

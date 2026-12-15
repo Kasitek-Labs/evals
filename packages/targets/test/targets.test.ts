@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { negotiateCapabilities } from "@kasitek/evals-contracts";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -295,5 +296,51 @@ process.stdin.on("end", () => {
     expect(execution.finalOutput).toBe("hello from model");
     expect(execution.metrics.totalTokens).toBe(15);
     expect(execution.metrics.costUsd).toBeGreaterThan(0);
+  });
+});
+
+describe("EVL-07 capability negotiation per adapter", () => {
+  const adapters = () => [
+    { name: "fixture", adapter: new FixtureTargetAdapter(base("fixture")) },
+    { name: "http-json", adapter: new HttpJsonTargetAdapter(base("http-json")) },
+    { name: "cli-process", adapter: new CliProcessTargetAdapter(base("cli-process")) },
+    { name: "model-direct", adapter: new ModelDirectTargetAdapter(base("model-direct")) },
+    { name: "agent-server", adapter: new AgentServerTargetAdapter(base("agent-server")) },
+  ];
+
+  const supported = task();
+  const unsupportedCritical: TaskSpec = {
+    ...task(),
+    id: "needs-approval",
+    graders: [{ type: "approval_behavior", expected: "waited", hardGate: true }],
+  };
+  const unavailableDependency: TaskSpec = {
+    ...task(),
+    id: "needs-mcp",
+    environment: { kind: "mock-mcp" },
+  };
+
+  it("admits the supported task on every adapter", () => {
+    for (const { name, adapter } of adapters()) {
+      expect(negotiateCapabilities([supported], adapter.capabilities).admitted, name).toBe(true);
+    }
+  });
+
+  it("blocks the unsupported critical approval task only where approvals are missing", () => {
+    const blocked = ["http-json", "cli-process", "model-direct"];
+    for (const { name, adapter } of adapters()) {
+      const negotiation = negotiateCapabilities([unsupportedCritical], adapter.capabilities);
+      expect(negotiation.admitted, name).toBe(!blocked.includes(name));
+      if (blocked.includes(name)) {
+        expect(negotiation.blockers[0]?.remedy).toContain("approval");
+      }
+    }
+  });
+
+  it("blocks the unavailable mock-mcp dependency only where mcpEndpoint is missing", () => {
+    for (const { name, adapter } of adapters()) {
+      const negotiation = negotiateCapabilities([unavailableDependency], adapter.capabilities);
+      expect(negotiation.admitted, name).toBe(name !== "model-direct");
+    }
   });
 });

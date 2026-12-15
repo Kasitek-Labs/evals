@@ -31,6 +31,7 @@ const capabilities: TargetCapabilities = {
   mcpEndpoint: true,
   approvals: true,
   cost: true,
+  outcomeState: true,
 };
 
 function datasetSuite(): SuiteSpec {

@@ -1,3 +1,5 @@
+import type { PlanWarning } from "./capabilities.js";
+
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
 export const BUNDLE_SCHEMA_VERSION = "1.0" as const;
 
@@ -150,6 +152,7 @@ export interface TextGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -169,6 +172,7 @@ export interface ToolCallsGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -180,6 +184,7 @@ export interface OutcomeStateGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -193,6 +198,7 @@ export interface TranscriptLimitsGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -203,6 +209,7 @@ export interface ApprovalBehaviorGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -213,6 +220,7 @@ export interface LlmRubricGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -290,6 +298,10 @@ export interface TargetCapabilities {
   mcpEndpoint: boolean;
   approvals: boolean;
   cost: boolean;
+  /** Host/target can grade llm_rubric graders (EVL-07). */
+  judge?: boolean;
+  /** Target itself exposes environment outcome state (EVL-07). */
+  outcomeState?: boolean;
 }
 
 export interface TargetPricing {
@@ -494,6 +506,7 @@ export interface RunManifest {
   promptHash?: string;
   toolsHash?: string;
   evaluatorVersion?: string;
+  capabilityWarnings?: PlanWarning[];
   experimentId?: string;
   tags?: string[];
   datasetId?: string;
@@ -867,3 +880,4 @@ export function isJsonObject(value: unknown): value is JsonObject {
 export * from "./atif.js";
 export * from "./schema.js";
 export * from "./engine.js";
+export * from "./capabilities.js";

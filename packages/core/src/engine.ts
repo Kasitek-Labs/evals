@@ -28,6 +28,7 @@ import type {
   TrialKey,
   TrialResult,
 } from "@kasitek/evals-contracts";
+import { negotiateCapabilities } from "@kasitek/evals-contracts";
 import { gradeTrial, type GradeSummary } from "./grader.js";
 import { redactValue } from "./redaction.js";
 import { summarizeRun } from "./stats.js";
@@ -346,7 +347,7 @@ export function compilePlan(
   const suite = input.suite;
   if (!suite || suite.schemaVersion !== "1.0" || !Array.isArray(suite.tasks)) {
     blockers.push({ path: "/suite", code: "INVALID_SUITE", message: "a valid suite snapshot is required" });
-    return { ok: false, blockers };
+    return { ok: false, blockers, warnings: [] };
   }
   if (input.suiteHash) {
     const actual = sha256Json(suite as unknown as import("@kasitek/evals-contracts").JsonValue);
@@ -379,7 +380,7 @@ export function compilePlan(
   if (tasks.length === 0) {
     blockers.push({ path: "/selection", code: "EMPTY_SELECTION", message: "No tasks matched the selected filters" });
   }
-  if (blockers.length > 0) return { ok: false, blockers };
+  if (blockers.length > 0) return { ok: false, blockers, warnings: [] };
 
   // Resolve versioned assets (EVL-06): dataset rows and grader references.
   // Dangling references or empty row selections fail compilation outright.
@@ -388,7 +389,25 @@ export function compilePlan(
     if (resolved.expanded.length === 0 && blockers.length === 0) {
       blockers.push({ path: "/selection", code: "EMPTY_SELECTION", message: "No tasks matched the selected filters" });
     }
-    return { ok: false, blockers };
+    return { ok: false, blockers, warnings: [] };
+  }
+
+  // Capability negotiation (EVL-07): required unsupported capabilities block
+  // admission before any trial is dispatched; optional ones warn visibly.
+  const negotiation = options.negotiate === false
+    ? undefined
+    : negotiateCapabilities(resolved.expanded.map((entry) => entry.task), capabilities);
+  if (negotiation && !negotiation.admitted) {
+    return {
+      ok: false,
+      blockers: negotiation.blockers.map((blocker) => ({
+        path: blocker.path,
+        code: blocker.code,
+        message: blocker.message,
+        ...(blocker.remedy ? { remedy: blocker.remedy } : {}),
+      })),
+      warnings: negotiation.warnings,
+    };
   }
 
   const suiteHash = input.suiteHash || sha256Json(suite as unknown as import("@kasitek/evals-contracts").JsonValue);
@@ -445,8 +464,9 @@ export function compilePlan(
     ...(resolved.datasets.length ? { datasets: resolved.datasets } : {}),
     ...(resolved.graders.length ? { graders: resolved.graders } : {}),
     ...(options.seed ? { seed: options.seed } : {}),
+    ...(negotiation?.warnings.length ? { warnings: negotiation.warnings } : {}),
   };
-  return { ok: true, plan: deepFreeze(plan), blockers: [] };
+  return { ok: true, plan: deepFreeze(plan), blockers: [], warnings: negotiation?.warnings ?? [] };
 }
 
 function redactedExecution(

@@ -137,6 +137,7 @@ export class EvalRunner {
       },
       suiteHash: provenance.suiteHash,
       evaluatorVersion: provenance.evaluatorVersion,
+      ...(compiled.warnings.length ? { capabilityWarnings: compiled.warnings } : {}),
       ...(provenance.promptHash ? { promptHash: provenance.promptHash } : {}),
       ...(provenance.toolsHash ? { toolsHash: provenance.toolsHash } : {}),
       ...(options.experimentId ? { experimentId: options.experimentId } : {}),

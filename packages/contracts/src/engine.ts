@@ -4,6 +4,7 @@ import type {
   EnvironmentPrepareContext,
   GraderResult,
   GraderSpec,
+  PlanWarning,
   RunSummary,
   SuiteSpec,
   TargetAdapter,
@@ -89,6 +90,7 @@ export interface PlanBlocker {
   path: string;
   code: string;
   message: string;
+  remedy?: string;
 }
 
 /** Immutable execution plan produced by `EvaluationEngine.compile`. */
@@ -112,6 +114,7 @@ export interface FrozenPlan {
   datasets?: ResolvedDatasetRef[];
   graders?: ResolvedGraderRef[];
   seed?: string;
+  warnings?: PlanWarning[];
 }
 
 export interface CompileOptions {
@@ -126,12 +129,15 @@ export interface CompileOptions {
   /** External grader registry available for `graderRefs` resolution. */
   graderRegistry?: GraderRegistryEntry[] | Record<string, GraderRegistryEntry | GraderSpec>;
   seed?: string;
+  /** Run capability negotiation at compile time (default true, EVL-07). */
+  negotiate?: boolean;
 }
 
 export interface PlanResult {
   ok: boolean;
   plan?: FrozenPlan;
   blockers: PlanBlocker[];
+  warnings: PlanWarning[];
 }
 
 export interface HostClock {
