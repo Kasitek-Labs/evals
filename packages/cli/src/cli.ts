@@ -31,6 +31,7 @@ import {
   importBundles,
   importFileProfile,
   importFileProfiles,
+  inventoryToolProfiles,
   importProfileBundle,
   listConnectedAgents,
   listManagedRuntimes,
@@ -98,6 +99,7 @@ function usage(): string {
   evals profile import <bundleDirOrZipOrJson> [--json]
   evals profile export <id> [--out DIR_OR_ZIP] [--json]
   evals profile apply <fileOrProfileId> --connection <id> [--set-credential name=value] [--preflight-only] [--json]
+  evals profile inventory [profileId] --connection <id> [--out <file>] [--json]
   evals runtime start [--keep] [--json]
   evals runtime list [--json]
   evals runtime stop <id> [--keep-volumes] [--json]
@@ -321,6 +323,32 @@ async function profileCommand(parsed: Parsed): Promise<number> {
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
     else console.log(`applied ${result.profileId} -> agent ${result.agentId} v${result.version} (${result.createdAgent ? "created" : result.createdVersion ? "new version" : "unchanged"})`);
     return 0;
+  }
+
+  if (action === "inventory") {
+    const connectionId = flag(parsed.flags, "connection");
+    if (!connectionId) throw new CliError("profile inventory requires --connection <id>", 2);
+    const profileId = parsed.positionals[1];
+    const { store } = await openProfileStore(parsed.flags);
+    try {
+      const connection = (await loadConnections()).find((item) => item.id === connectionId);
+      if (!connection) throw new CliError(`connection not found: ${connectionId}`, 2);
+      const client = new AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+      const report = await inventoryToolProfiles({ store, connection, client, profileId });
+      const out = flag(parsed.flags, "out");
+      if (out) await writeFile(resolve(out), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: report }));
+      } else {
+        console.log(`inventory ${report.summary.total} tool profile(s): ${report.summary.matched} matched, ${report.summary.missing} missing, ${report.summary.incompatible} incompatible, ${report.summary.ambiguous} ambiguous${report.destinationAvailable ? "" : " (destination unavailable)"}`);
+        for (const entry of report.entries) {
+          console.log(`${entry.state.padEnd(12)} ${entry.profileId} ${entry.toolName ?? entry.toolConfigId} — ${entry.reason}`);
+        }
+      }
+      return 0;
+    } finally {
+      store.close();
+    }
   }
 
   const { store, artifacts } = await openProfileStore(parsed.flags);

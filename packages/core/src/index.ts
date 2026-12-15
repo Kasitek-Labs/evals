@@ -20,6 +20,7 @@ export * from "./secrets.js";
 export * from "./tool-configs.js";
 export * from "./mcp-connections.js";
 export * from "./profile-deploy.js";
+export * from "./profile-inventory.js";
 export * from "./datasets.js";
 export * from "./compare.js";
 export * from "./agent-server.js";
