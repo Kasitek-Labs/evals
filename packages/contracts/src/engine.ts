@@ -1,4 +1,5 @@
 import type {
+  CoveragePolicy,
   DatasetRow,
   ExecutionMode,
   HostPolicy,
@@ -189,6 +190,7 @@ export interface TrialHost {
 }
 
 export interface SummaryOptions {
+  coveragePolicy?: CoveragePolicy;
   runId?: string;
   targetId?: string;
   startedAt?: string;

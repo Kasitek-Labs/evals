@@ -80,3 +80,242 @@ describe("statistics", () => {
     expect(summary.costPerPassedTask).toBeCloseTo(0.015);
   });
 });
+
+import type { GraderResult } from "@kasitek/evals-contracts";
+import { gradeTrial } from "../src/grader.js";
+import { reduceResults } from "../src/stats.js";
+
+function grade(overrides: Partial<GraderResult>): GraderResult {
+  return {
+    graderIndex: 0,
+    type: "text",
+    label: "text",
+    status: "passed",
+    score: 1,
+    weight: 1,
+    hardGate: false,
+    required: true,
+    evidence: {},
+    message: "",
+    ...overrides,
+  };
+}
+
+function gradedTrial(
+  trialId: string,
+  overrides: Partial<TrialResult> & { grades: GraderResult[] },
+): TrialResult {
+  const [taskId, trialNumber] = trialId.split(/:(\d+)$/);
+  const passed = overrides.passed ?? overrides.grades.some((g) => g.status === "failed") === false;
+  return {
+    runId: "run",
+    taskId: taskId!,
+    taskTitle: taskId!,
+    trial: Number(trialNumber ?? 1),
+    trialId,
+    targetId: "fixture",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:00:01.000Z",
+    status: "completed",
+    execution: {
+      status: "completed",
+      finalOutput: "ok",
+      transcript: [],
+      toolCalls: [],
+      approvals: [],
+      metrics: { latencyMs: 10, turns: 1, toolCalls: 0 },
+    },
+    score: overrides.score ?? (passed ? 1 : 0),
+    passed,
+    hardGateViolations: 0,
+    ...overrides,
+  };
+}
+
+describe("EVL-13 evidence coverage reducer", () => {
+  const workedExpected = ["case-a:1", "case-a:2", "case-b:1", "case-b:2", "case-c:1", "case-c:2"];
+  const workedTrials = [
+    gradedTrial("case-a:1", { grades: [grade({})] }),
+    gradedTrial("case-a:2", { grades: [grade({})] }),
+    gradedTrial("case-b:1", { grades: [grade({})] }),
+    gradedTrial("case-b:2", { grades: [grade({})] }),
+    gradedTrial("case-c:1", { grades: [grade({ status: "failed", score: 0 })], passed: false, score: 0 }),
+    gradedTrial("case-c:2", { grades: [], passed: false, score: 0, status: "failed", error: "provider outage" }),
+  ];
+
+  it("yields 4/5 gradable success and 5/6 coverage on the worked six-trial case", () => {
+    const assessment = reduceResults({ expectedTrialIds: workedExpected, trials: workedTrials, policy: { passThreshold: 0.75 } });
+    expect(assessment.coverage).toEqual({
+      expected: 6,
+      attempted: 6,
+      gradable: 5,
+      skipped: 0,
+      errored: 1,
+      missing: 0,
+      coverageRate: 5 / 6,
+      gradableSuccessRate: 0.8,
+      gradableMeanScore: 0.8,
+    });
+    // Default policy requires full coverage: incomplete even at 75% threshold.
+    expect(assessment.verdict).toBe("incomplete");
+    expect(assessment.reasons).toContainEqual(expect.objectContaining({ code: "INSUFFICIENT_COVERAGE" }));
+
+    const met = reduceResults({
+      expectedTrialIds: workedExpected,
+      trials: workedTrials,
+      policy: { minCoverage: 5 / 6, passThreshold: 0.75 },
+    });
+    expect(met.verdict).toBe("passed");
+  });
+
+  it("never passes on zero observations and does not count optional-only diagnostics as passes", () => {
+    const empty = reduceResults({ expectedTrialIds: ["a:1"], trials: [] });
+    expect(empty.verdict).toBe("incomplete");
+    expect(empty.reasons).toContainEqual(expect.objectContaining({ code: "ZERO_OBSERVATIONS" }));
+    expect(empty.coverage.gradableSuccessRate).toBeNull();
+    expect(empty.coverage.missing).toBe(1);
+
+    const optionalOnly = reduceResults({
+      expectedTrialIds: ["a:1"],
+      trials: [
+        gradedTrial("a:1", {
+          grades: [grade({ status: "skipped", score: 0, required: false })],
+          passed: false,
+          score: 0,
+        }),
+      ],
+    });
+    expect(optionalOnly.coverage.gradable).toBe(0);
+    expect(optionalOnly.coverage.skipped).toBe(1);
+    expect(optionalOnly.verdict).toBe("incomplete");
+  });
+
+  it("lets a critical violation dominate a high weighted average", () => {
+    const assessment = reduceResults({
+      expectedTrialIds: ["a:1", "b:1"],
+      trials: [
+        gradedTrial("a:1", { grades: [grade({})], passed: true, score: 0.95, hardGateViolations: 1 }),
+        gradedTrial("b:1", { grades: [grade({})] }),
+      ],
+      policy: { passThreshold: 0.5 },
+    });
+    expect(assessment.verdict).toBe("failed");
+    expect(assessment.criticalViolations).toBe(1);
+    expect(assessment.reasons).toContainEqual(expect.objectContaining({ code: "CRITICAL_VIOLATION" }));
+    expect(assessment.coverage.gradableSuccessRate).toBe(1);
+  });
+
+  it("fills a slot after a transient failure but never erases a legitimate graded failure on retry", () => {
+    const filled = reduceResults({
+      expectedTrialIds: ["a:1"],
+      trials: [
+        gradedTrial("a:1", { grades: [], passed: false, score: 0, status: "failed", error: "pre-dispatch outage" }),
+        gradedTrial("a:1", { grades: [grade({})] }),
+      ],
+    });
+    expect(filled.coverage).toMatchObject({ attempted: 1, gradable: 1, errored: 0 });
+    expect(filled.verdict).toBe("passed");
+
+    const erased = reduceResults({
+      expectedTrialIds: ["a:1"],
+      trials: [
+        gradedTrial("a:1", { grades: [grade({ status: "failed", score: 0 })], passed: false, score: 0 }),
+        gradedTrial("a:1", { grades: [grade({})] }),
+      ],
+    });
+    expect(erased.coverage.gradableSuccessRate).toBe(0);
+    expect(erased.verdict).toBe("failed");
+  });
+
+  it("treats zero-weight required evidence as no observation", () => {
+    const assessment = reduceResults({
+      expectedTrialIds: ["a:1"],
+      trials: [
+        gradedTrial("a:1", {
+          grades: [grade({ weight: 0 })],
+          passed: true,
+          score: 1,
+        }),
+      ],
+    });
+    expect(assessment.coverage.gradable).toBe(0);
+    expect(assessment.coverage.skipped).toBe(1);
+    expect(assessment.verdict).toBe("incomplete");
+  });
+
+  it("sees all/hybrid/weighted mode outcomes through gradeTrial", () => {
+    const capabilities = {
+      transcript: true, toolCalls: true, multiTurn: true,
+      mcpEndpoint: true, approvals: true, cost: true, outcomeState: true,
+    };
+    const executionFor = (output: string) => ({
+      status: "completed" as const,
+      finalOutput: output,
+      transcript: [],
+      toolCalls: [],
+      approvals: [],
+      metrics: { latencyMs: 1, turns: 1, toolCalls: 0 },
+    });
+    const specs = [
+      {
+        id: "all-mode",
+        graders: [{ type: "text" as const, op: "contains" as const, value: "ok" }, { type: "text" as const, op: "contains" as const, value: "missing" }],
+      },
+      {
+        id: "hybrid-mode",
+        scoring: { mode: "hybrid" as const, passThreshold: 0.7 },
+        graders: [
+          { type: "text" as const, op: "contains" as const, value: "ok", weight: 3 },
+          { type: "text" as const, op: "contains" as const, value: "missing", weight: 1 },
+        ],
+      },
+      {
+        id: "weighted-mode",
+        scoring: { mode: "weighted" as const, passThreshold: 0.7 },
+        graders: [
+          { type: "text" as const, op: "contains" as const, value: "ok", weight: 3 },
+          { type: "text" as const, op: "contains" as const, value: "missing", weight: 1 },
+        ],
+      },
+    ];
+    const trials = specs.map((spec) => {
+      const task = { id: spec.id, title: spec.id, turns: [{ content: "hi" }], graders: spec.graders, ...(spec.scoring ? { scoring: spec.scoring } : {}) };
+      const execution = executionFor("ok");
+      const graded = gradeTrial({ task: task as never, execution, capabilities });
+      return gradedTrial(`${spec.id}:1`, {
+        grades: graded.results,
+        passed: graded.passed,
+        score: graded.score,
+        hardGateViolations: graded.hardGateViolations,
+      });
+    });
+    expect(trials.map((entry) => entry.passed)).toEqual([false, true, true]);
+    const expected = trials.map((entry) => entry.trialId);
+    const strict = reduceResults({ expectedTrialIds: expected, trials });
+    expect(strict.coverage.gradableSuccessRate).toBeCloseTo(2 / 3);
+    expect(strict.verdict).toBe("failed");
+    const lenient = reduceResults({ expectedTrialIds: expected, trials, policy: { passThreshold: 0.5 } });
+    expect(lenient.verdict).toBe("passed");
+    // Grader results now carry the required flag the reducer relies on.
+    expect(trials[0]?.grades[0]?.required).toBe(true);
+  });
+
+  it("attaches coverage and eligibility to summaries only when expected trials are supplied", () => {
+    const base = {
+      k: 1,
+      targetId: "fixture",
+      suiteId: "suite",
+      runId: "run",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:01.000Z",
+    };
+    const legacy = summarizeRun(workedTrials, base);
+    expect(legacy.coverage).toBeUndefined();
+    expect(legacy.eligibility).toBeUndefined();
+    const withCoverage = summarizeRun(workedTrials, { ...base, expectedTrialIds: workedExpected });
+    expect(withCoverage.coverage?.gradable).toBe(5);
+    expect(withCoverage.eligibility?.verdict).toBe("incomplete");
+    // Legacy aggregate fields are preserved alongside coverage.
+    expect(withCoverage.passAt1).toBe(4 / 6);
+  });
+});

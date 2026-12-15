@@ -404,6 +404,8 @@ export interface GraderResult {
   score: number;
   weight: number;
   hardGate: boolean;
+  /** Whether this grader was required evidence for the trial (EVL-13). */
+  required?: boolean;
   dimension?: EvalDimension;
   evidence: JsonObject;
   message: string;
@@ -471,9 +473,46 @@ export interface RunSummary {
   costUsd: number;
   costPerPassedTask: number;
   infraErrorCount?: number;
+  coverage?: ResultCoverage;
+  eligibility?: EligibilityAssessment;
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureBuckets?: Partial<Record<FailureCategory, number>>;
   tasks: TaskSummary[];
+}
+
+/** Expected-vs-observed trial coverage, kept separate from scores (EVL-13). */
+export interface ResultCoverage {
+  expected: number;
+  attempted: number;
+  gradable: number;
+  skipped: number;
+  errored: number;
+  missing: number;
+  coverageRate: number | null;
+  gradableSuccessRate: number | null;
+  gradableMeanScore: number | null;
+}
+
+export interface CoveragePolicy {
+  /** Minimum gradable/expected fraction required for eligibility. Default 1. */
+  minCoverage?: number;
+  /** Minimum gradable success rate required. Default: all gradable must pass. */
+  passThreshold?: number;
+}
+
+export interface EligibilityReason {
+  code: string;
+  message: string;
+}
+
+/** Release eligibility explained separately from aggregate scores (EVL-13). */
+export interface EligibilityAssessment {
+  schemaVersion: "1.0";
+  reducerVersion: "1.0";
+  verdict: "passed" | "failed" | "incomplete";
+  reasons: EligibilityReason[];
+  coverage: ResultCoverage;
+  criticalViolations: number;
 }
 
 export interface RunRuntimeAgent {

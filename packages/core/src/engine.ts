@@ -727,6 +727,13 @@ export function summarizePlan(plan: FrozenPlan, trials: TrialResult[], options: 
     runId: options.runId ?? plan.planId,
     startedAt,
     completedAt,
+    expectedTrialIds:
+      plan.manifest?.length
+        ? plan.manifest.map((entry) => entry.trialId)
+        : plan.tasks.flatMap((task) =>
+            Array.from({ length: plan.k }, (_, index) => `${task.id}:${index + 1}`),
+          ),
+    coveragePolicy: options.coveragePolicy,
   });
   if (options.status) summary.status = options.status;
   return summary;

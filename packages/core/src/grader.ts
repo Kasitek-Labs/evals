@@ -242,6 +242,7 @@ export function gradeTrial(options: GradeOptions): GradeSummary {
       label: grader.label ?? `${grader.type}${"op" in grader ? `:${String(grader.op)}` : ""}`,
       weight: grader.weight ?? 1,
       hardGate: grader.hardGate ?? false,
+      required: isGraderRequired(task, grader),
       dimension: resolveGraderDimension(grader),
     };
     if (!handler) {

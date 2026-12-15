@@ -52,6 +52,7 @@ export interface RunOptions {
   /** External grader registry for `graderRefs` tasks (EVL-06). */
   graderRegistry?: import("@kasitek/evals-contracts").CompileOptions["graderRegistry"];
   seed?: string;
+  coveragePolicy?: import("@kasitek/evals-contracts").CoveragePolicy;
   /** Host policy validated at compile time; standalone default is local (EVL-09). */
   hostPolicy?: import("@kasitek/evals-contracts").HostPolicy;
   outDir?: string;
@@ -262,6 +263,7 @@ export class EvalRunner {
     } finally {
       const completedAt = clock.now();
       summary = summarizePlan(plan, trials, {
+        coveragePolicy: options.coveragePolicy,
         runId,
         targetId: options.target.id,
         startedAt,

@@ -1,4 +1,11 @@
-import type { RunSummary, TaskSummary, TrialResult } from "@kasitek/evals-contracts";
+import type {
+  CoveragePolicy,
+  EligibilityAssessment,
+  ResultCoverage,
+  RunSummary,
+  TaskSummary,
+  TrialResult,
+} from "@kasitek/evals-contracts";
 import { averageDimensions } from "./dimensions.js";
 import { failureBuckets } from "./failure.js";
 
@@ -83,6 +90,134 @@ export interface SummaryOptions {
   runId: string;
   startedAt: string;
   completedAt: string;
+  /** Expected logical trial ids; enables coverage/eligibility (EVL-13). */
+  expectedTrialIds?: readonly string[];
+  coveragePolicy?: CoveragePolicy;
+}
+
+export const RESULT_REDUCER_VERSION = "1.0" as const;
+
+type TrialClass = "gradable" | "skipped" | "errored";
+
+function classifyTrial(trial: TrialResult): TrialClass {
+  const grades = trial.grades ?? [];
+  const isRequired = (grade: TrialResult["grades"][number]) => grade.required ?? true;
+  const judged = grades.filter(
+    (grade) => isRequired(grade) && grade.weight > 0 && (grade.status === "passed" || grade.status === "failed"),
+  );
+  if (judged.length > 0) return "gradable";
+  const hasRequiredError = grades.some((grade) => isRequired(grade) && grade.status === "error");
+  if (trial.status !== "completed" || hasRequiredError) return "errored";
+  return "skipped";
+}
+
+function logicalTrialId(trial: TrialResult): string {
+  return trial.trialId || `${trial.taskId}:${trial.trial}`;
+}
+
+/**
+ * Dedupe retries of one logical trial: the first gradable result stands
+ * (a transient pre-dispatch failure can be filled by retry, but a later
+ * retry can never erase a legitimate graded failure). Non-gradable groups
+ * keep their last result.
+ */
+function logicalTrials(trials: readonly TrialResult[]): TrialResult[] {
+  const groups = new Map<string, TrialResult[]>();
+  for (const trial of trials) {
+    const id = logicalTrialId(trial);
+    const group = groups.get(id) ?? [];
+    group.push(trial);
+    groups.set(id, group);
+  }
+  const representatives: TrialResult[] = [];
+  for (const group of groups.values()) {
+    const gradable = group.find((trial) => classifyTrial(trial) === "gradable");
+    representatives.push(gradable ?? group[group.length - 1]!);
+  }
+  return representatives;
+}
+
+/**
+ * Versioned result reducer (EVL-13): counts expected, attempted, gradable,
+ * skipped, errored and missing trials, then explains release eligibility
+ * separately from scores. Zero gradable observations can never pass, and a
+ * critical violation dominates any aggregate.
+ */
+export function reduceResults(input: {
+  expectedTrialIds?: readonly string[];
+  trials: readonly TrialResult[];
+  policy?: CoveragePolicy;
+}): EligibilityAssessment {
+  const representatives = logicalTrials(input.trials);
+  const expectedIds = input.expectedTrialIds?.length
+    ? [...new Set(input.expectedTrialIds)]
+    : representatives.map(logicalTrialId);
+  const expectedSet = new Set(expectedIds);
+  const considered = representatives.filter((trial) => expectedSet.has(logicalTrialId(trial)));
+  const classes = considered.map((trial) => classifyTrial(trial));
+  const gradableTrials = considered.filter((_, index) => classes[index] === "gradable");
+  const gradable = gradableTrials.length;
+  const skipped = classes.filter((entry) => entry === "skipped").length;
+  const errored = classes.filter((entry) => entry === "errored").length;
+  const attempted = considered.length;
+  const expected = expectedIds.length;
+  const coverage: ResultCoverage = {
+    expected,
+    attempted,
+    gradable,
+    skipped,
+    errored,
+    missing: Math.max(0, expected - attempted),
+    coverageRate: expected > 0 ? gradable / expected : null,
+    gradableSuccessRate:
+      gradable > 0 ? gradableTrials.filter((trial) => trial.passed).length / gradable : null,
+    gradableMeanScore:
+      gradable > 0
+        ? gradableTrials.reduce((sum, trial) => sum + trial.score, 0) / gradable
+        : null,
+  };
+  const criticalViolations = considered.reduce((sum, trial) => sum + trial.hardGateViolations, 0);
+  const policy = input.policy ?? {};
+  const reasons: EligibilityAssessment["reasons"] = [];
+  let verdict: EligibilityAssessment["verdict"];
+  if (criticalViolations > 0) {
+    verdict = "failed";
+    reasons.push({
+      code: "CRITICAL_VIOLATION",
+      message: `${criticalViolations} critical/hard-gate violation(s) dominate the aggregate score`,
+    });
+  } else if (gradable === 0) {
+    verdict = "incomplete";
+    reasons.push({
+      code: "ZERO_OBSERVATIONS",
+      message: "zero gradable observations can never produce a pass",
+    });
+  } else if (coverage.coverageRate !== null && coverage.coverageRate < (policy.minCoverage ?? 1) - 1e-9) {
+    verdict = "incomplete";
+    reasons.push({
+      code: "INSUFFICIENT_COVERAGE",
+      message: `coverage ${gradable}/${expected} gradable trials is below the required ${policy.minCoverage ?? 1}`,
+    });
+  } else if (
+    coverage.gradableSuccessRate !== null &&
+    coverage.gradableSuccessRate < (policy.passThreshold ?? 1) - 1e-9
+  ) {
+    verdict = "failed";
+    reasons.push({
+      code: "BELOW_THRESHOLD",
+      message: `gradable success rate ${coverage.gradableSuccessRate} is below the required ${policy.passThreshold ?? 1}`,
+    });
+  } else {
+    verdict = "passed";
+  }
+  return {
+    schemaVersion: "1.0",
+    reducerVersion: RESULT_REDUCER_VERSION,
+    verdict,
+    reasons,
+    coverage,
+    criticalViolations,
+  };
 }
 
 export function summarizeRun(trials: TrialResult[], options: SummaryOptions): RunSummary {
@@ -125,7 +260,7 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
     : trials.some((trial) => trial.status === "failed")
       ? "failed"
       : "completed";
-  return {
+  const summary: RunSummary = {
     schemaVersion: "1.0",
     runId: options.runId,
     targetId: options.targetId,
@@ -152,4 +287,14 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
     ...(Object.keys(failureBuckets(trials)).length > 0 ? { failureBuckets: failureBuckets(trials) } : {}),
     tasks,
   };
+  if (options.expectedTrialIds?.length) {
+    const assessment = reduceResults({
+      expectedTrialIds: options.expectedTrialIds,
+      trials,
+      policy: options.coveragePolicy,
+    });
+    summary.coverage = assessment.coverage;
+    summary.eligibility = assessment;
+  }
+  return summary;
 }

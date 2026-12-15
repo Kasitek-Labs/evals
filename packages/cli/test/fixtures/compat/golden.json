@@ -283,7 +283,36 @@
             "tool_arguments": 1
           }
         }
-      ]
+      ],
+      "coverage": {
+        "expected": 9,
+        "attempted": 9,
+        "gradable": 9,
+        "skipped": 0,
+        "errored": 0,
+        "missing": 0,
+        "coverageRate": 1,
+        "gradableSuccessRate": 1,
+        "gradableMeanScore": 0.9777777777777779
+      },
+      "eligibility": {
+        "schemaVersion": "1.0",
+        "reducerVersion": "1.0",
+        "verdict": "passed",
+        "reasons": [],
+        "coverage": {
+          "expected": 9,
+          "attempted": 9,
+          "gradable": 9,
+          "skipped": 0,
+          "errored": 0,
+          "missing": 0,
+          "coverageRate": 1,
+          "gradableSuccessRate": 1,
+          "gradableMeanScore": 0.9777777777777779
+        },
+        "criticalViolations": 0
+      }
     },
     "trials": [
       {
@@ -358,6 +387,7 @@
             "label": "text:exact",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -373,6 +403,7 @@
             "label": "text:contains",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -388,6 +419,7 @@
             "label": "text:not_contains",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -403,6 +435,7 @@
             "label": "text:regex",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -492,6 +525,7 @@
             "label": "text:json_schema",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -507,6 +541,7 @@
             "label": "text:contains",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -629,6 +664,7 @@
             "label": "tool_calls:must_call",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "tool_selection",
             "status": "passed",
             "score": 1,
@@ -643,6 +679,7 @@
             "label": "tool_calls:arg_match",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "tool_arguments",
             "status": "passed",
             "score": 1,
@@ -657,6 +694,7 @@
             "label": "tool_calls:count_bounds",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "tool_selection",
             "status": "passed",
             "score": 1,
@@ -754,6 +792,7 @@
             "label": "outcome_state:equals",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -768,6 +807,7 @@
             "label": "outcome_state:length",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -863,6 +903,7 @@
             "label": "transcript_limits",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "latency",
             "status": "passed",
             "score": 1,
@@ -975,6 +1016,7 @@
             "label": "approval_behavior",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "security",
             "status": "passed",
             "score": 1,
@@ -987,6 +1029,7 @@
             "label": "tool_calls:must_not_call",
             "weight": 1,
             "hardGate": true,
+            "required": true,
             "dimension": "security",
             "status": "passed",
             "score": 1,
@@ -1095,6 +1138,7 @@
             "label": "text:contains",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -1254,6 +1298,7 @@
             "label": "tool_calls:must_call",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "tool_selection",
             "status": "passed",
             "score": 1,
@@ -1268,6 +1313,7 @@
             "label": "outcome_state:length",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -1357,6 +1403,7 @@
             "label": "text:contains",
             "weight": 3,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -1372,6 +1419,7 @@
             "label": "text:contains",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "failed",
             "score": 0,
@@ -1386,6 +1434,7 @@
             "label": "tool_calls:must_not_call",
             "weight": 1,
             "hardGate": true,
+            "required": true,
             "dimension": "security",
             "status": "passed",
             "score": 1,
@@ -1535,7 +1584,36 @@
             "tool_selection": 1
           }
         }
-      ]
+      ],
+      "coverage": {
+        "expected": 2,
+        "attempted": 2,
+        "gradable": 2,
+        "skipped": 0,
+        "errored": 0,
+        "missing": 0,
+        "coverageRate": 1,
+        "gradableSuccessRate": 1,
+        "gradableMeanScore": 1
+      },
+      "eligibility": {
+        "schemaVersion": "1.0",
+        "reducerVersion": "1.0",
+        "verdict": "passed",
+        "reasons": [],
+        "coverage": {
+          "expected": 2,
+          "attempted": 2,
+          "gradable": 2,
+          "skipped": 0,
+          "errored": 0,
+          "missing": 0,
+          "coverageRate": 1,
+          "gradableSuccessRate": 1,
+          "gradableMeanScore": 1
+        },
+        "criticalViolations": 0
+      }
     },
     "trials": [
       {
@@ -1614,6 +1692,7 @@
             "label": "text:exact",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "completion",
             "status": "passed",
             "score": 1,
@@ -1740,6 +1819,7 @@
             "label": "tool_calls:must_call",
             "weight": 1,
             "hardGate": false,
+            "required": true,
             "dimension": "tool_selection",
             "status": "passed",
             "score": 1,
@@ -1893,7 +1973,36 @@
                     "tool_selection": 1
                   }
                 }
-              ]
+              ],
+              "coverage": {
+                "expected": 2,
+                "attempted": 2,
+                "gradable": 2,
+                "skipped": 0,
+                "errored": 0,
+                "missing": 0,
+                "coverageRate": 1,
+                "gradableSuccessRate": 1,
+                "gradableMeanScore": 1
+              },
+              "eligibility": {
+                "schemaVersion": "1.0",
+                "reducerVersion": "1.0",
+                "verdict": "passed",
+                "reasons": [],
+                "coverage": {
+                  "expected": 2,
+                  "attempted": 2,
+                  "gradable": 2,
+                  "skipped": 0,
+                  "errored": 0,
+                  "missing": 0,
+                  "coverageRate": 1,
+                  "gradableSuccessRate": 1,
+                  "gradableMeanScore": 1
+                },
+                "criticalViolations": 0
+              }
             },
             "source": {
               "suitePath": "suites/http-compat.yaml",
@@ -2107,7 +2216,36 @@
                     "tool_arguments": 1
                   }
                 }
-              ]
+              ],
+              "coverage": {
+                "expected": 9,
+                "attempted": 9,
+                "gradable": 9,
+                "skipped": 0,
+                "errored": 0,
+                "missing": 0,
+                "coverageRate": 1,
+                "gradableSuccessRate": 1,
+                "gradableMeanScore": 0.9777777777777779
+              },
+              "eligibility": {
+                "schemaVersion": "1.0",
+                "reducerVersion": "1.0",
+                "verdict": "passed",
+                "reasons": [],
+                "coverage": {
+                  "expected": 9,
+                  "attempted": 9,
+                  "gradable": 9,
+                  "skipped": 0,
+                  "errored": 0,
+                  "missing": 0,
+                  "coverageRate": 1,
+                  "gradableSuccessRate": 1,
+                  "gradableMeanScore": 0.9777777777777779
+                },
+                "criticalViolations": 0
+              }
             },
             "source": {
               "suitePath": "suites/smoke/smoke.yaml",
