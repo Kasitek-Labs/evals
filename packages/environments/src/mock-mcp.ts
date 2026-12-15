@@ -256,6 +256,7 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
           result: structuredClone(outcome.result) as JsonValue,
           at: new Date().toISOString(),
           ...(knownTool ? {} : { unexpected: true }),
+          committed: knownTool && !outcome.isError,
         });
         reply(outcome.isError ? errorResult(String(outcome.result)) : okResult(outcome.result));
         return;
@@ -268,6 +269,7 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
         result: { error: "unexpected_call", method: message.method } as unknown as JsonValue,
         at: new Date().toISOString(),
         unexpected: true,
+        committed: false,
       });
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method: ${message.method}` } }));

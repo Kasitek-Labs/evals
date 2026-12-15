@@ -319,3 +319,19 @@ describe("EVL-13 evidence coverage reducer", () => {
     expect(withCoverage.passAt1).toBe(4 / 6);
   });
 });
+
+it("EVL-14: a required effect grader with missing telemetry errors the trial (incomplete, not passed)", () => {
+  const assessment = reduceResults({
+    expectedTrialIds: ["a:1"],
+    trials: [
+      gradedTrial("a:1", {
+        grades: [grade({ type: "effect_receipts", status: "error", score: 0 })],
+        passed: false,
+        score: 0,
+      }),
+    ],
+  });
+  expect(assessment.coverage.errored).toBe(1);
+  expect(assessment.coverage.gradable).toBe(0);
+  expect(assessment.verdict).toBe("incomplete");
+});

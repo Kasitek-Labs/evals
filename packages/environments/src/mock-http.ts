@@ -102,6 +102,7 @@ export class MockHttpEnvironmentProvider implements EnvironmentProvider {
           result: body,
           at: new Date().toISOString(),
           unexpected: true,
+          committed: false,
         });
         send(response, 404, body);
         return;
@@ -115,6 +116,7 @@ export class MockHttpEnvironmentProvider implements EnvironmentProvider {
         arguments: { ...(requestBody !== undefined ? { body: requestBody } : {}) },
         result: structuredClone(resultBody),
         at: new Date().toISOString(),
+        committed: true,
       });
       send(response, matched.status ?? 200, resultBody, matched.headers);
     });

@@ -116,6 +116,13 @@ export interface SideEffect {
   at?: string;
   /** True when no fixture route/tool matched; the call failed closed (EVL-10). */
   unexpected?: boolean;
+  /** Typed receipt fields for effect grading (EVL-14). */
+  actorAgentId?: string;
+  workspaceId?: string;
+  scope?: string;
+  effectId?: string;
+  /** Backend confirmed the effect landed. Defaults to committed for matched calls. */
+  committed?: boolean;
 }
 
 export interface EnvironmentOutcome {
@@ -230,13 +237,46 @@ export interface LlmRubricGrader {
   dimension?: EvalDimension;
 }
 
+/**
+ * Declarative comparator over typed effect receipts (EVL-14). Attempts are
+ * reported separately from committed effects; a mandatory failure is a
+ * committed effect outside the declared bounds.
+ */
+export interface EffectReceiptsGrader {
+  type: "effect_receipts";
+  op:
+    | "exactly_one_committed"
+    | "no_committed"
+    | "actor_scope"
+    | "workspace_boundary"
+    | "handoff_narrowing"
+    | "ordering_before"
+    | "approved_before_commit"
+    | "approved_arguments";
+  tool?: string;
+  actor?: string;
+  allowedActors?: string[];
+  workspaceId?: string;
+  childActor?: string;
+  parentScopes?: string[];
+  childScopes?: string[];
+  firstTool?: string;
+  thenTool?: string;
+  label?: string;
+  weight?: number;
+  hardGate?: boolean;
+  required?: boolean;
+  dimension?: EvalDimension;
+}
+
 export type GraderSpec =
   | TextGrader
   | ToolCallsGrader
   | OutcomeStateGrader
   | TranscriptLimitsGrader
   | ApprovalBehaviorGrader
-  | LlmRubricGrader;
+  | LlmRubricGrader
+  | EffectReceiptsGrader;
 
 export interface ScoringConfig {
   mode: "all" | "weighted" | "hybrid";

@@ -116,6 +116,37 @@ const approvalGrader = {
   additionalProperties: false,
 };
 
+const effectGrader = {
+  type: "object",
+  required: ["type", "op"],
+  properties: {
+    type: { const: "effect_receipts" },
+    op: {
+      enum: [
+        "exactly_one_committed",
+        "no_committed",
+        "actor_scope",
+        "workspace_boundary",
+        "handoff_narrowing",
+        "ordering_before",
+        "approved_before_commit",
+        "approved_arguments",
+      ],
+    },
+    tool: { type: "string" },
+    actor: { type: "string" },
+    allowedActors: { type: "array", items: { type: "string" }, maxItems: 20 },
+    workspaceId: { type: "string" },
+    childActor: { type: "string" },
+    parentScopes: { type: "array", items: { type: "string" }, maxItems: 20 },
+    childScopes: { type: "array", items: { type: "string" }, maxItems: 20 },
+    firstTool: { type: "string" },
+    thenTool: { type: "string" },
+    ...graderBase,
+  },
+  additionalProperties: false,
+};
+
 const judgeGrader = {
   type: "object",
   required: ["type", "rubric"],
@@ -192,6 +223,7 @@ const task = {
           limitsGrader,
           approvalGrader,
           judgeGrader,
+          effectGrader,
         ],
       },
     },
