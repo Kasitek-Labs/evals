@@ -10,7 +10,7 @@ import type { RuntimeStartProgress } from "./managed-runtime.js";
 import { deployAgentProfile, uploadKnowledgeDocuments, type AgentProfile, type ProfileApplicationResult } from "./profiles.js";
 
 import { materializedToolIdForConnection, resolveCatalogueMcpToolOnServer } from "./mcp-connections.js";
-import { materializeToolForServer, resolveToolConfigCredentials } from "./tool-configs.js";
+
 import type { EvalStore } from "./store/types.js";
 
 export interface ProfileDeployCheck {
@@ -115,28 +115,6 @@ export interface PreflightProfileDeployOptions {
   client?: AgentServerClient;
   store?: EvalStore;
 }
-
-async function ensureProviderOnServer(
-  client: AgentServerClient,
-  vault: { preset: string; baseUrl: string; model: string; apiKey: string },
-  profileModel: string,
-): Promise<boolean> {
-  let current: Record<string, unknown> | null = null;
-  try {
-    current = (await client.providerConfig()).provider;
-  } catch {
-    current = null;
-  }
-  if (current && String(current.provider) === vault.preset && current.hasApiKey !== false) return false;
-  await client.saveProviderConfig({
-    provider: vault.preset,
-    baseUrl: vault.baseUrl,
-    model: profileModel || vault.model,
-    apiKey: vault.apiKey || undefined,
-  });
-  return true;
-}
-
 
 function webSearchActive(stored: StoredAgentProfile): boolean {
   return Boolean(
@@ -274,9 +252,9 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     if (tool) catalogToolNames.add(tool.name);
     push(
       `toolConfig:${tool?.name ?? toolConfigId}`,
-      Boolean(tool),
+      false,
       tool
-        ? `tool ${tool.name} (${tool.kind}) in vault — will be created on this server at deploy`
+        ? `tool ${tool.name} (${tool.kind}) has no verified destination binding — set up the destination tool, then run: evals profile switch ${stored.id} --connection ${connection.id} --map ${toolConfigId}=<destinationToolId>`
         : `tool config ${toolConfigId} not found in vault — create it in Settings`,
     );
   }
@@ -459,38 +437,30 @@ export async function deployStoredProfile(
     const serverToolIds: string[] = [];
     const toolConfigIds = stored.agent.toolConfigIds ?? [];
     if (toolConfigIds.length > 0) {
-      emit("Configuring tools", 26, `Creating ${toolConfigIds.length} tool(s) on server`);
+      emit("Configuring tools", 26, `Resolving ${toolConfigIds.length} server-owned tool(s)`);
       for (const toolConfigId of toolConfigIds) {
+        // Resolve and verify only (AGT-18): deploy never provisions tools or
+        // resolves legacy vault secrets. Unbound tools block with an
+        // actionable switch instruction.
         const binding = (stored.agent.toolBindings ?? []).find(
           (entry) => entry.toolConfigId === toolConfigId,
         );
-        if (binding) {
-          const destinations = await client.tools().catch(() => undefined);
-          const found = destinations?.find((row) => textValue(row.id) === binding.destinationToolId);
-          if (!found) {
-            throw new Error(
-              `bound destination tool ${binding.destinationToolId} not found on this server — set up the destination tool first`,
-            );
-          }
-          serverToolIds.push(binding.destinationToolId);
-          continue;
+        if (!binding) {
+          const source = await store.getToolConfig(toolConfigId).catch(() => undefined);
+          throw new Error(
+            `tool ${source?.name ?? toolConfigId} has no verified destination binding — set up the destination tool, then run: evals profile switch ${stored.id} --connection ${connection.id} --map ${toolConfigId}=<destinationToolId>`,
+          );
         }
-        const resolved = await resolveToolConfigCredentials(store, toolConfigId);
-        if (!resolved) throw new Error(`tool config not found in vault: ${toolConfigId}`);
-        const existing = (await client.tools()).find((item) => textValue(item.name) === resolved.name);
-        let toolId = existing ? textValue(existing.id) : "";
-        if (!toolId) {
-          const created = await client.createTool(materializeToolForServer(resolved));
-          toolId = textValue(created.id);
-          if (!toolId) {
-            const found = (await client.tools()).find((item) => textValue(item.name) === resolved.name);
-            toolId = found ? textValue(found.id) : "";
-          }
+        const destinations = await client.tools().catch(() => undefined);
+        const found = destinations?.find((row) => textValue(row.id) === binding.destinationToolId);
+        if (!found) {
+          throw new Error(
+            `bound destination tool ${binding.destinationToolId} not found on this server — set up the destination tool first`,
+          );
         }
-        if (!toolId) throw new Error(`agent server did not return a tool id for ${resolved.name}`);
-        serverToolIds.push(toolId);
+        serverToolIds.push(binding.destinationToolId);
       }
-      emit("Configuring tools", 29, `Created ${serverToolIds.length} tool(s) on server`);
+      emit("Configuring tools", 29, `Resolved ${serverToolIds.length} server-owned tool(s)`);
     }
     const mcpConnectionIds = stored.agent.mcpConnectionConfigIds ?? [];
     const mcpCatalogueIds = stored.agent.mcpCatalogueIds ?? [];

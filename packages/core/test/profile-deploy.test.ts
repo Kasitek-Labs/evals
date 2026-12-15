@@ -11,6 +11,7 @@ import { SqliteEvalStore } from "../src/store/sqlite.js";
 import { createProviderConfig, saveWebSearchCredential } from "../src/secrets.js";
 import { createMcpConnectionConfig } from "../src/mcp-connections.js";
 import { createToolConfig } from "../src/tool-configs.js";
+import { switchVerifiedTools } from "../src/profile-migration.js";
 
 process.env.EVALS_SECRETS_KEY ??= "test-vault-key";
 
@@ -392,7 +393,7 @@ describe("stored profile deploy", () => {
     }
   });
 
-  it("preflight verifies catalog tools in the vault and defers server toolRefs to deploy", async () => {
+  it("preflight blocks unbound catalog tools and verifies server-owned bindings", async () => {
     const profile = storedProfile({
       agent: {
         name: "Eval · FAQ Agent",
@@ -422,8 +423,36 @@ describe("stored profile deploy", () => {
 
       const fake = new FakeClient();
       fake.toolRows = [];
-      const ok = await preflightProfileDeploy({
+      const unbound = await preflightProfileDeploy({
         stored: current,
+        connection,
+        artifacts,
+        client: fake as unknown as AgentServerClient,
+        store,
+      });
+      expect(unbound.ok).toBe(false);
+      const blocker = unbound.checks.find((c) => c.name === "toolConfig:web_search_api");
+      expect(blocker?.ok).toBe(false);
+      expect(blocker?.detail).toContain("no verified destination binding");
+      expect(blocker?.detail).toContain("profile switch");
+
+      fake.toolRows = [
+        {
+          id: "dest-1",
+          name: "web_search_api",
+          kind: "http",
+          schema: { type: "object", properties: { query: { type: "string" } } },
+          config: { secretRef: "dest-ref" },
+        },
+      ];
+      await switchVerifiedTools({
+        store,
+        client: fake as unknown as AgentServerClient,
+        profileId: "faq-agent",
+        mappings: [{ toolConfigId: tool.id, destinationToolId: "dest-1" }],
+      });
+      const ok = await preflightProfileDeploy({
+        stored: (await store.getAgentProfile("faq-agent"))!,
         connection,
         artifacts,
         client: fake as unknown as AgentServerClient,
@@ -432,13 +461,14 @@ describe("stored profile deploy", () => {
       expect(ok.ok).toBe(true);
       const check = ok.checks.find((c) => c.name === "toolConfig:web_search_api");
       expect(check?.ok).toBe(true);
-      expect(check?.detail).toContain("will be created on this server at deploy");
+      expect(check?.detail).toContain("server-owned tool bound");
       // The catalog-owned ref is not required to already exist on the server.
       expect(ok.checks.find((c) => c.name === "toolRefs")).toBeUndefined();
 
+      const fresh = (await store.getAgentProfile("faq-agent"))!;
       await store.saveAgentProfile({
-        ...current,
-        agent: { ...current.agent, toolConfigIds: ["missing-tool-id"] },
+        ...fresh,
+        agent: { ...fresh.agent, toolConfigIds: ["missing-tool-id"] },
       });
       const missing = await preflightProfileDeploy({
         stored: (await store.getAgentProfile("faq-agent"))!,
@@ -454,7 +484,7 @@ describe("stored profile deploy", () => {
     }
   });
 
-  it("pushes catalog tools to the server at deploy with substituted credentials", async () => {
+  it("deploys through verified bindings without provisioning tools or resolving vault credentials", async () => {
     const profile = storedProfile({
       agent: {
         name: "Eval · FAQ Agent",
@@ -482,7 +512,21 @@ describe("stored profile deploy", () => {
       });
 
       const fake = new FakeClient();
-      fake.toolRows = [];
+      fake.toolRows = [
+        {
+          id: "dest-1",
+          name: "web_search_api",
+          kind: "http",
+          schema: { type: "object", properties: { query: { type: "string" } } },
+          config: { secretRef: "dest-ref" },
+        },
+      ];
+      await switchVerifiedTools({
+        store,
+        client: fake as unknown as AgentServerClient,
+        profileId: "faq-agent",
+        mappings: [{ toolConfigId: tool.id, destinationToolId: "dest-1" }],
+      });
       const { saveConnections } = await import("../src/connections.js");
       const { join: pjoin } = await import("node:path");
       const { mkdtemp: mk } = await import("node:fs/promises");
@@ -496,11 +540,9 @@ describe("stored profile deploy", () => {
         client: fake as unknown as AgentServerClient,
       });
       expect(deployed.deployment.status).toBe("deployed");
-      expect(fake.createdTools).toHaveLength(1);
-      const createdConfig = fake.createdTools[0]?.config as { headers: Record<string, string> };
-      expect(createdConfig.headers.Authorization).toBe("Bearer tool-secret-5555");
+      expect(fake.createdTools).toHaveLength(0);
       const sentConfig = fake.configs[0] as { toolIds?: string[]; tools?: unknown; toolConfigIds?: string[] };
-      expect(sentConfig.toolIds).toEqual(["server-tool-1"]);
+      expect(sentConfig.toolIds).toEqual(["dest-1"]);
       expect(sentConfig.tools).toBeUndefined();
       expect(sentConfig.toolConfigIds).toBeUndefined();
       expect(JSON.stringify(await store.getAgentProfile("faq-agent"))).not.toContain("tool-secret-5555");
@@ -509,6 +551,63 @@ describe("stored profile deploy", () => {
       store.close();
     }
   });
+  it("blocks unbound deploy without provisioning tools or resolving vault credentials", async () => {
+    const profile = storedProfile({
+      agent: {
+        name: "Eval · FAQ Agent",
+        instructions: "Answer from the policy library.",
+        model: { model: "openrouter/free", provider: "openrouter" },
+        knowledgeBases: [],
+      },
+      credentials: [],
+      requires: { features: ["tools"], toolRefs: [] },
+    });
+    const { store, artifacts, connection } = await setup(profile);
+    try {
+      const tool = await createToolConfig(store, {
+        name: "web_search_api",
+        kind: "http",
+        url: "https://search.example.com/query",
+        inputSchema: { type: "object", properties: { query: { type: "string" } } },
+        credentials: { apiKey: "tool-secret-5555" },
+      });
+      const stored = (await store.getAgentProfile("faq-agent"))!;
+      await store.saveAgentProfile({
+        ...stored,
+        agent: { ...stored.agent, toolConfigIds: [tool.id] },
+      });
+      const ciphertextBefore = (await store.getToolConfig(tool.id))?.encryptedCredentials;
+
+      const fake = new FakeClient();
+      fake.toolRows = [];
+      fake.createTool = async () => {
+        throw new Error("credential provisioning is disabled");
+      };
+      const { saveConnections } = await import("../src/connections.js");
+      const { join: pjoin } = await import("node:path");
+      const { mkdtemp: mk } = await import("node:fs/promises");
+      const connDir = await mk(join(tmpdir(), "evals-deploy-conn-"));
+      const connectionsPath = pjoin(connDir, "connections.json");
+      await saveConnections([connection], connectionsPath);
+
+      await expect(
+        deployStoredProfile(store, artifacts, "faq-agent", {
+          connectionId: "conn-1",
+          connectionsPath,
+          client: fake as unknown as AgentServerClient,
+        }),
+      ).rejects.toThrow(/no verified destination binding/);
+      expect(fake.createdTools).toHaveLength(0);
+      expect(JSON.stringify(await store.listProfileDeployments({ profileId: "faq-agent" }))).not.toContain(
+        "tool-secret-5555",
+      );
+      const ciphertextAfter = (await store.getToolConfig(tool.id))?.encryptedCredentials;
+      expect(ciphertextAfter).toEqual(ciphertextBefore);
+    } finally {
+      store.close();
+    }
+  });
+
   it("fails web search preflight for server-default when the server has no enabled key", async () => {
     const profile = storedProfile({
       agent: {
