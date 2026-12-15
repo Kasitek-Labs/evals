@@ -17,6 +17,7 @@ import { redactValue } from "./redaction.js";
 import { provenanceFor, suiteHash as hashSuite } from "./provenance.js";
 import type { ArtifactStore } from "./artifacts/types.js";
 import type { EvalStore } from "./store/types.js";
+import { LOCAL_HOST_POLICY } from "@kasitek/evals-contracts";
 import {
   BudgetExceededError,
   compilePlan,
@@ -45,6 +46,14 @@ export interface RunOptions {
   concurrency?: number;
   tags?: string[];
   taskIds?: string[];
+  rowIds?: string[];
+  /** Versioned dataset assets for `datasetRef` tasks (EVL-06). */
+  datasets?: import("@kasitek/evals-contracts").DatasetAssetInput[];
+  /** External grader registry for `graderRefs` tasks (EVL-06). */
+  graderRegistry?: import("@kasitek/evals-contracts").CompileOptions["graderRegistry"];
+  seed?: string;
+  /** Host policy validated at compile time; standalone default is local (EVL-09). */
+  hostPolicy?: import("@kasitek/evals-contracts").HostPolicy;
   outDir?: string;
   infraRetries?: number;
   signal?: AbortSignal;
@@ -90,14 +99,20 @@ export class EvalRunner {
         concurrency,
         ...(options.infraRetries !== undefined ? { infraRetries: options.infraRetries } : {}),
       },
-      ...(options.taskIds?.length || options.tags?.length
+      ...(options.taskIds?.length || options.tags?.length || options.rowIds?.length
         ? {
             selection: {
               ...(options.taskIds?.length ? { taskIds: options.taskIds } : {}),
               ...(options.tags?.length ? { tags: options.tags } : {}),
+              ...(options.rowIds?.length ? { rowIds: options.rowIds } : {}),
             },
           }
         : {}),
+      ...(options.datasets ? { datasets: options.datasets } : {}),
+      ...(options.graderRegistry ? { graderRegistry: options.graderRegistry } : {}),
+      ...(options.seed ? { seed: options.seed } : {}),
+      target: options.target,
+      hostPolicy: options.hostPolicy ?? LOCAL_HOST_POLICY,
       now: startedAt,
     });
     if (!compiled.ok || !compiled.plan) {
@@ -127,6 +142,9 @@ export class EvalRunner {
       },
       suiteHash: provenance.suiteHash,
       evaluatorVersion: provenance.evaluatorVersion,
+      ...(compiled.warnings.length ? { capabilityWarnings: compiled.warnings } : {}),
+      ...(plan.mode ? { mode: plan.mode } : {}),
+      ...(plan.hostPolicyName ? { hostPolicy: plan.hostPolicyName } : {}),
       ...(provenance.promptHash ? { promptHash: provenance.promptHash } : {}),
       ...(provenance.toolsHash ? { toolsHash: provenance.toolsHash } : {}),
       ...(options.experimentId ? { experimentId: options.experimentId } : {}),

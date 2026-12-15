@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { LOCAL_HOST_POLICY, managedHostPolicy, negotiateCapabilities } from "@kasitek/evals-contracts";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -295,5 +296,108 @@ process.stdin.on("end", () => {
     expect(execution.finalOutput).toBe("hello from model");
     expect(execution.metrics.totalTokens).toBe(15);
     expect(execution.metrics.costUsd).toBeGreaterThan(0);
+  });
+});
+
+describe("EVL-07 capability negotiation per adapter", () => {
+  const adapters = () => [
+    { name: "fixture", adapter: new FixtureTargetAdapter(base("fixture")) },
+    { name: "http-json", adapter: new HttpJsonTargetAdapter(base("http-json")) },
+    { name: "cli-process", adapter: new CliProcessTargetAdapter(base("cli-process")) },
+    { name: "model-direct", adapter: new ModelDirectTargetAdapter(base("model-direct")) },
+    { name: "agent-server", adapter: new AgentServerTargetAdapter(base("agent-server")) },
+  ];
+
+  const supported = task();
+  const unsupportedCritical: TaskSpec = {
+    ...task(),
+    id: "needs-approval",
+    graders: [{ type: "approval_behavior", expected: "waited", hardGate: true }],
+  };
+  const unavailableDependency: TaskSpec = {
+    ...task(),
+    id: "needs-mcp",
+    environment: { kind: "mock-mcp" },
+  };
+
+  it("admits the supported task on every adapter", () => {
+    for (const { name, adapter } of adapters()) {
+      expect(negotiateCapabilities([supported], adapter.capabilities).admitted, name).toBe(true);
+    }
+  });
+
+  it("blocks the unsupported critical approval task only where approvals are missing", () => {
+    const blocked = ["http-json", "cli-process", "model-direct"];
+    for (const { name, adapter } of adapters()) {
+      const negotiation = negotiateCapabilities([unsupportedCritical], adapter.capabilities);
+      expect(negotiation.admitted, name).toBe(!blocked.includes(name));
+      if (blocked.includes(name)) {
+        expect(negotiation.blockers[0]?.remedy).toContain("approval");
+      }
+    }
+  });
+
+  it("blocks the unavailable mock-mcp dependency only where mcpEndpoint is missing", () => {
+    for (const { name, adapter } of adapters()) {
+      const negotiation = negotiateCapabilities([unavailableDependency], adapter.capabilities);
+      expect(negotiation.admitted, name).toBe(name !== "model-direct");
+    }
+  });
+});
+
+describe("EVL-09 imported target descriptors against host policy", () => {
+  const managed = managedHostPolicy({
+    approvedTargetIds: ["approved-http"],
+    allowedBaseUrlOrigins: ["https://api.example.com"],
+  });
+
+  const deniedIssues = (run: () => unknown): string => {
+    try {
+      run();
+    } catch (error) {
+      return [...((error as { issues?: string[] }).issues ?? []), error instanceof Error ? error.message : ""].join(" | ");
+    }
+    throw new Error("expected target load to be denied");
+  };
+
+  it("denies an imported process target under managed policy at load time", () => {
+    expect(
+      deniedIssues(() =>
+        parseTargetText("id: imported-cli\ntitle: CLI\nadapter: cli-process\ncommand: echo hi\n", "yaml", {}, managed),
+      ),
+    ).toContain("PROCESS_TARGET_DENIED");
+  });
+
+  it("denies a live-mode target under local policy at load time", () => {
+    expect(
+      deniedIssues(() =>
+        parseTargetText(
+          "id: live-http\ntitle: Live\nadapter: http-json\nmode: live\nbaseUrl: https://api.example.com/run\n",
+          "yaml",
+          {},
+          LOCAL_HOST_POLICY,
+        ),
+      ),
+    ).toContain("MODE_NOT_PERMITTED");
+  });
+
+  it("admits an approved managed HTTP descriptor with an approved origin", () => {
+    const config = parseTargetText(
+      "id: approved-http\ntitle: Approved\nadapter: http-json\nmode: mock\nbaseUrl: https://api.example.com/run\n",
+      "yaml",
+      {},
+      managed,
+    );
+    expect(config.id).toBe("approved-http");
+    expect(
+      deniedIssues(() =>
+        parseTargetText(
+          "id: approved-http\ntitle: Approved\nadapter: http-json\nmode: mock\nbaseUrl: https://evil.example.com/run\n",
+          "yaml",
+          {},
+          managed,
+        ),
+      ),
+    ).toContain("DESTINATION_NOT_APPROVED");
   });
 });

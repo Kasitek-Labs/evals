@@ -24,6 +24,16 @@ export interface AgentProfile {
     tools?: Record<string, unknown>[];
     toolIds?: string[];
     toolConfigIds?: string[];
+    toolBindings?: Array<{
+      toolConfigId: string;
+      destinationToolId: string;
+      destinationFingerprint: string;
+      state: "verified" | "switched";
+      previousDestinationToolId?: string;
+      previousDestinationFingerprint?: string;
+      switchedRevision?: number;
+      mappedAt?: string;
+    }>;
     webSearchProvider?: "tavily" | "brave" | "exa";
     mcpConnectionConfigIds?: string[];
     mcpCatalogueIds?: string[];
@@ -96,6 +106,14 @@ export function validateAgentProfile(raw: unknown): AgentProfile {
       ...(Array.isArray(agent.tools) ? { tools: agent.tools.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object") } : {}),
       ...(Array.isArray(agent.toolIds) ? { toolIds: agent.toolIds.map(String).filter(Boolean) } : {}),
       ...(Array.isArray(agent.toolConfigIds) ? { toolConfigIds: agent.toolConfigIds.map(String).filter(Boolean) } : {}),
+      ...(Array.isArray(agent.toolBindings)
+        ? {
+            toolBindings: (agent.toolBindings as unknown[]).filter(
+              (entry): entry is Record<string, unknown> =>
+                Boolean(entry) && typeof entry === "object" && !Array.isArray(entry),
+            ) as NonNullable<AgentProfile["agent"]["toolBindings"]>,
+          }
+        : {}),
       ...(agent.webSearchProvider === "tavily" || agent.webSearchProvider === "brave" || agent.webSearchProvider === "exa" ? { webSearchProvider: agent.webSearchProvider } : {}),
       ...(Array.isArray(agent.mcpConnectionConfigIds) ? { mcpConnectionConfigIds: agent.mcpConnectionConfigIds.map(String).filter(Boolean) } : {}),
       ...(Array.isArray(agent.mcpCatalogueIds) ? { mcpCatalogueIds: agent.mcpCatalogueIds.map(String).filter(Boolean) } : {}),

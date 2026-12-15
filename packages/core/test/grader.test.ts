@@ -91,11 +91,11 @@ describe("deterministic graders", () => {
     expect(result.results.map((item) => item.status)).toEqual(["passed", "passed", "passed", "passed", "failed"]);
   });
 
-  it("skips unsupported capabilities instead of failing", () => {
+  it("skips unsupported optional capabilities instead of failing (EVL-07)", () => {
     const result = gradeTrial({
       task: task([
-        { type: "tool_calls", op: "must_call", name: "refund_create" },
-        { type: "approval_behavior", expected: "waited" },
+        { type: "tool_calls", op: "must_call", name: "refund_create", required: false },
+        { type: "approval_behavior", expected: "waited", required: false },
         { type: "text", op: "contains", value: "refund" },
       ]),
       execution: execution(),
@@ -103,6 +103,20 @@ describe("deterministic graders", () => {
     });
     expect(result.results.map((item) => item.status)).toEqual(["skipped", "skipped", "passed"]);
     expect(result.passed).toBe(true);
+  });
+
+  it("records unsupported required graders as errors, never passes (EVL-07)", () => {
+    const result = gradeTrial({
+      task: task([
+        { type: "tool_calls", op: "must_call", name: "refund_create" },
+        { type: "llm_rubric", rubric: "be helpful" },
+        { type: "text", op: "contains", value: "refund" },
+      ]),
+      execution: execution(),
+      capabilities: { ...capabilities, toolCalls: false },
+    });
+    expect(result.results.map((item) => item.status)).toEqual(["error", "error", "passed"]);
+    expect(result.passed).toBe(false);
   });
 
   it("applies all, weighted and hybrid scoring with hard gates", () => {

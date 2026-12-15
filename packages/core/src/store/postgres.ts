@@ -249,6 +249,18 @@ function jsonValue<T>(value: unknown, fallback: T): T {
   return value as T;
 }
 
+function datasetRevisionFields(metadata: Record<string, unknown>): Pick<DatasetRecord, "digest" | "rowIds" | "supersededRowIds"> {
+  return {
+    ...(typeof metadata.digest === "string" ? { digest: metadata.digest } : {}),
+    ...(Array.isArray(metadata.rowIds)
+      ? { rowIds: metadata.rowIds.filter((entry): entry is string => typeof entry === "string") }
+      : {}),
+    ...(Array.isArray(metadata.supersededRowIds)
+      ? { supersededRowIds: metadata.supersededRowIds.filter((entry): entry is string => typeof entry === "string") }
+      : {}),
+  };
+}
+
 export interface PostgresEvalStoreOptions {
   connectionString?: string;
   ssl?: boolean | { rejectUnauthorized?: boolean };
@@ -655,7 +667,14 @@ export class PostgresEvalStore implements EvalStore {
       record.format,
       record.rowCount,
       record.sizeBytes,
-      record.metadata ? JSON.stringify(record.metadata) : null,
+      record.metadata || record.digest || record.rowIds || record.supersededRowIds
+        ? JSON.stringify({
+            ...(record.metadata ?? {}),
+            ...(record.digest ? { digest: record.digest } : {}),
+            ...(record.rowIds ? { rowIds: record.rowIds } : {}),
+            ...(record.supersededRowIds?.length ? { supersededRowIds: record.supersededRowIds } : {}),
+          })
+        : null,
       record.createdAt,
     ]);
   }
@@ -672,6 +691,9 @@ export class PostgresEvalStore implements EvalStore {
       rowCount: Number(value.row_count),
       sizeBytes: Number(value.size_bytes),
       ...(value.metadata_json ? { metadata: jsonValue(value.metadata_json, {}) } : {}),
+      ...datasetRevisionFields(
+        value.metadata_json ? jsonValue<Record<string, unknown>>(value.metadata_json, {}) : {},
+      ),
       createdAt: String(value.created_at),
     }));
   }

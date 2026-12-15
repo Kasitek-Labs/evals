@@ -46,6 +46,18 @@ function now(): string {
   return new Date().toISOString();
 }
 
+function datasetRevisionFields(metadata: Record<string, unknown>): Pick<DatasetRecord, "digest" | "rowIds" | "supersededRowIds"> {
+  return {
+    ...(typeof metadata.digest === "string" ? { digest: metadata.digest } : {}),
+    ...(Array.isArray(metadata.rowIds)
+      ? { rowIds: metadata.rowIds.filter((entry): entry is string => typeof entry === "string") }
+      : {}),
+    ...(Array.isArray(metadata.supersededRowIds)
+      ? { supersededRowIds: metadata.supersededRowIds.filter((entry): entry is string => typeof entry === "string") }
+      : {}),
+  };
+}
+
 function row(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
@@ -631,7 +643,14 @@ export class SqliteEvalStore implements EvalStore {
       record.format,
       record.rowCount,
       record.sizeBytes,
-      record.metadata ? JSON.stringify(record.metadata) : null,
+      record.metadata || record.digest || record.rowIds || record.supersededRowIds
+        ? JSON.stringify({
+            ...(record.metadata ?? {}),
+            ...(record.digest ? { digest: record.digest } : {}),
+            ...(record.rowIds ? { rowIds: record.rowIds } : {}),
+            ...(record.supersededRowIds?.length ? { supersededRowIds: record.supersededRowIds } : {}),
+          })
+        : null,
       record.createdAt,
     );
   }
@@ -650,6 +669,7 @@ export class SqliteEvalStore implements EvalStore {
         rowCount: Number(item.row_count),
         sizeBytes: Number(item.size_bytes),
         ...(item.metadata_json ? { metadata: parseJson<DatasetRecord["metadata"]>(item.metadata_json, {}) } : {}),
+        ...datasetRevisionFields(item.metadata_json ? parseJson<Record<string, unknown>>(item.metadata_json, {}) : {}),
         createdAt: String(item.created_at),
       };
     });

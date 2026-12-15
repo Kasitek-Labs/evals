@@ -9,6 +9,7 @@ import {
   type TaskSpec,
   type TrialExecution,
 } from "@kasitek/evals-contracts";
+import { isGraderRequired } from "@kasitek/evals-contracts";
 import { asText, deepEqual, getPath, jsonEvidence } from "./path.js";
 import { resolveGraderDimension } from "./dimensions.js";
 
@@ -250,7 +251,18 @@ export function gradeTrial(options: GradeOptions): GradeSummary {
       weightTotal += base.weight;
       return;
     }
-    const outcome = handler(grader, options);
+    const rawOutcome = handler(grader, options);
+    // EVL-07: an unsupported required grader is an error, never a pass.
+    // Optional (required:false) unsupported graders stay skipped warnings.
+    const outcome =
+      rawOutcome.status === "skipped" && isGraderRequired(task, grader)
+        ? {
+            ...rawOutcome,
+            status: "error" as const,
+            message: `${rawOutcome.message}; a required grader cannot pass without its capability — set required:false to downgrade it to a warning, or use a target that supports it`,
+            evidence: { ...rawOutcome.evidence, unsupportedRequired: true },
+          }
+        : rawOutcome;
     results.push({ ...base, ...outcome });
     if (outcome.status === "skipped") return;
     counted += 1;
