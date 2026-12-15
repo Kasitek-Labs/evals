@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkEngineBoundary } from "./engine-boundary.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packagesDir = join(root, "packages");
@@ -95,5 +96,7 @@ for (const [pkgName, pkgDir] of packageNames) {
   }
 }
 
+if (process.exitCode) process.exit(process.exitCode);
+await checkEngineBoundary(root);
 if (process.exitCode) process.exit(process.exitCode);
 console.log("boundary check: ok");

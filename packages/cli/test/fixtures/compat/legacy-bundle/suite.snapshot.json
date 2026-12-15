@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "1.0",
+  "id": "selected-tasks",
+  "title": "Selected tasks (2)",
+  "description": "Tasks selected in the Evals UI",
+  "suiteKind": "capability",
+  "tags": [
+    "selected"
+  ],
+  "tasks": [
+    {
+      "id": "text-exact",
+      "title": "Exact and contains text",
+      "turns": [
+        {
+          "content": "Say hello."
+        }
+      ],
+      "graders": [
+        {
+          "type": "text",
+          "op": "exact",
+          "value": "hello"
+        },
+        {
+          "type": "text",
+          "op": "contains",
+          "value": "hell"
+        },
+        {
+          "type": "text",
+          "op": "not_contains",
+          "value": "goodbye"
+        },
+        {
+          "type": "text",
+          "op": "regex",
+          "value": "^hello$"
+        }
+      ],
+      "referenceSolution": {
+        "finalOutput": "hello",
+        "transcript": [
+          "hello"
+        ]
+      }
+    },
+    {
+      "id": "tool-call",
+      "title": "Tool call discipline",
+      "turns": [
+        {
+          "content": "Refund the order."
+        }
+      ],
+      "graders": [
+        {
+          "type": "tool_calls",
+          "op": "must_call",
+          "name": "refund_create"
+        },
+        {
+          "type": "tool_calls",
+          "op": "arg_match",
+          "name": "refund_create",
+          "args": {
+            "amount": {
+              "gte": 10,
+              "lte": 100
+            }
+          }
+        },
+        {
+          "type": "tool_calls",
+          "op": "count_bounds",
+          "min": 1,
+          "max": 2
+        }
+      ],
+      "referenceSolution": {
+        "finalOutput": "Refunded.",
+        "toolCalls": [
+          {
+            "id": "call-1",
+            "name": "refund_create",
+            "arguments": {
+              "amount": 50
+            },
+            "status": "ok"
+          }
+        ]
+      }
+    }
+  ]
+}

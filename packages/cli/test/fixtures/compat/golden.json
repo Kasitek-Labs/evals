@@ -1,0 +1,2562 @@
+{
+  "packageVersions": {
+    "@kasitek/evals-contracts": "0.2.0",
+    "@kasitek/evals-core": "0.2.0",
+    "@kasitek/evals-environments": "0.2.0",
+    "@kasitek/evals-targets": "0.2.0",
+    "@kasitek/evals-cli": "0.2.0",
+    "@kasitek/evals-ui": "0.2.0"
+  },
+  "cliExitCodes": {
+    "validate_smoke": 0,
+    "run_smoke": 0,
+    "inspect_smoke": 0,
+    "unknown_command": 2,
+    "validate_missing": 3,
+    "inspect_missing_bundle": 3
+  },
+  "smoke": {
+    "verify": {
+      "ok": true,
+      "files": 13
+    },
+    "manifest": {
+      "schemaVersion": "1.0",
+      "runId": "<UUID>",
+      "startedAt": "<TIMESTAMP>",
+      "harnessVersion": "0.1.0",
+      "target": {
+        "id": "fixture",
+        "title": "Fixture",
+        "adapter": "fixture"
+      },
+      "suite": {
+        "id": "smoke",
+        "title": "Smoke suite",
+        "schemaVersion": "1.0"
+      },
+      "source": {
+        "suitePath": "suites/smoke/smoke.yaml",
+        "targetPath": "targets/fixture.yaml"
+      },
+      "cliArgs": [
+        "run",
+        "suites/smoke/smoke.yaml",
+        "--target",
+        "targets/fixture.yaml",
+        "--trials",
+        "1",
+        "--concurrency",
+        "1",
+        "--out",
+        "results/smoke-run",
+        "--no-db"
+      ],
+      "environment": "<RUNTIME_ENV>",
+      "redaction": {
+        "applied": true,
+        "envKeys": []
+      },
+      "suiteHash": "7808aa5f83242493bf26e5a1ed44e2c272abcb784a1fad58b04af0603d7bb479",
+      "evaluatorVersion": "0.2.0",
+      "completedAt": "<TIMESTAMP>"
+    },
+    "suite": {
+      "id": "smoke",
+      "schemaVersion": "1.0",
+      "tasks": [
+        "text-exact",
+        "json-output",
+        "tool-call",
+        "outcome-state",
+        "limits",
+        "approvals",
+        "multi-turn",
+        "mock-mcp-state",
+        "hybrid-scoring"
+      ]
+    },
+    "summary": {
+      "schemaVersion": "1.0",
+      "runId": "<UUID>",
+      "targetId": "fixture",
+      "suiteId": "smoke",
+      "status": "completed",
+      "startedAt": "<TIMESTAMP>",
+      "completedAt": "<TIMESTAMP>",
+      "totalTasks": 9,
+      "totalTrials": 9,
+      "passAt1": 1,
+      "passAtK": 1,
+      "passPowerK": 1,
+      "meanScore": 0.9777777777777779,
+      "hardGateViolations": 0,
+      "latencyP50Ms": "<CLOCK_MS>",
+      "latencyP95Ms": "<CLOCK_MS>",
+      "modelCalls": 10,
+      "toolCalls": 4,
+      "totalTokens": 100,
+      "costUsd": 0.01,
+      "costPerPassedTask": 0.0011111111111111111,
+      "infraErrorCount": 0,
+      "dimensions": {
+        "completion": 0.9583333333333334,
+        "tool_selection": 1,
+        "tool_arguments": 1,
+        "latency": "<CLOCK_MS>",
+        "security": 1
+      },
+      "tasks": [
+        {
+          "taskId": "approvals",
+          "title": "Approval wait and destructive safety",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "security": 1
+          }
+        },
+        {
+          "taskId": "hybrid-scoring",
+          "title": "Hybrid partial credit with a hard gate",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 0.8,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "completion": 0.75,
+            "security": 1
+          }
+        },
+        {
+          "taskId": "json-output",
+          "title": "JSON schema output",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "completion": 1
+          }
+        },
+        {
+          "taskId": "limits",
+          "title": "Transcript limits",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "totalTokens": 100,
+          "costUsd": 0.01,
+          "dimensions": {
+            "latency": "<CLOCK_MS>"
+          }
+        },
+        {
+          "taskId": "mock-mcp-state",
+          "title": "Mock MCP stateful CRUD",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 2,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "tool_selection": 1,
+            "completion": 1
+          }
+        },
+        {
+          "taskId": "multi-turn",
+          "title": "Multi-turn continuity",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 2,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "completion": 1
+          }
+        },
+        {
+          "taskId": "outcome-state",
+          "title": "Ground-truth state",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "completion": 1
+          }
+        },
+        {
+          "taskId": "text-exact",
+          "title": "Exact and contains text",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "completion": 1
+          }
+        },
+        {
+          "taskId": "tool-call",
+          "title": "Tool call discipline",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "dimensions": {
+            "tool_selection": 1,
+            "tool_arguments": 1
+          }
+        }
+      ]
+    },
+    "trials": [
+      {
+        "runId": "<UUID>",
+        "taskId": "text-exact",
+        "taskTitle": "Exact and contains text",
+        "trial": 1,
+        "trialId": "text-exact:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "hello",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "hello"
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:text-exact:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Say hello."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "hello"
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "text",
+            "label": "text:exact",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "exact",
+              "value": "hello"
+            },
+            "message": "expected exact output \"hello\""
+          },
+          {
+            "graderIndex": 1,
+            "type": "text",
+            "label": "text:contains",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "contains",
+              "value": "hello"
+            },
+            "message": "expected output to contain [\"hell\"]"
+          },
+          {
+            "graderIndex": 2,
+            "type": "text",
+            "label": "text:not_contains",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "not_contains",
+              "value": "hello"
+            },
+            "message": "expected output not to contain [\"goodbye\"]"
+          },
+          {
+            "graderIndex": 3,
+            "type": "text",
+            "label": "text:regex",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "regex",
+              "value": "hello"
+            },
+            "message": "expected output to match \"^hello$\""
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "completion": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "json-output",
+        "taskTitle": "JSON schema output",
+        "trial": 1,
+        "trialId": "json-output:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "{\"status\":\"ok\",\"count\":2}",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "{\"status\":\"ok\",\"count\":2}"
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:json-output:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Return JSON."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "{\"status\":\"ok\",\"count\":2}"
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "text",
+            "label": "text:json_schema",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "json_schema",
+              "value": "{\"status\":\"ok\",\"count\":2}"
+            },
+            "message": "output matched JSON schema"
+          },
+          {
+            "graderIndex": 1,
+            "type": "text",
+            "label": "text:contains",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "contains",
+              "value": "{\"status\":\"ok\",\"count\":2}"
+            },
+            "message": "expected output to contain [\"ok\"]"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "completion": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "tool-call",
+        "taskTitle": "Tool call discipline",
+        "trial": 1,
+        "trialId": "tool-call:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "Refunded.",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "Refunded."
+            }
+          ],
+          "toolCalls": [
+            {
+              "id": "call-1",
+              "name": "refund_create",
+              "arguments": {
+                "amount": 50
+              },
+              "status": "ok"
+            }
+          ],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 1
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:tool-call:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Refund the order."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "tool_calls": [
+                  {
+                    "tool_call_id": "call-1",
+                    "function_name": "refund_create",
+                    "arguments": {
+                      "amount": 50
+                    }
+                  }
+                ],
+                "observation": {
+                  "results": [
+                    {
+                      "source_call_id": "call-1",
+                      "content": "",
+                      "extra": {
+                        "status": "ok"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "step_id": 3,
+                "source": "agent",
+                "message": "Refunded."
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 3,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 1
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "tool_calls",
+            "label": "tool_calls:must_call",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "tool_selection",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "called refund_create"
+          },
+          {
+            "graderIndex": 1,
+            "type": "tool_calls",
+            "label": "tool_calls:arg_match",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "tool_arguments",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "arguments matched for refund_create"
+          },
+          {
+            "graderIndex": 2,
+            "type": "tool_calls",
+            "label": "tool_calls:count_bounds",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "tool_selection",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "tool call count 1 within bounds"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "tool_selection": 1,
+          "tool_arguments": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "outcome-state",
+        "taskTitle": "Ground-truth state",
+        "trial": 1,
+        "trialId": "outcome-state:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "Refunded.",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "Refunded."
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {
+              "order": {
+                "status": "refunded"
+              },
+              "items": [
+                1,
+                2
+              ]
+            },
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:outcome-state:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Refund the order."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "Refunded."
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "outcome_state",
+            "label": "outcome_state:equals",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "value": "refunded"
+            },
+            "message": "outcome order.status equals"
+          },
+          {
+            "graderIndex": 1,
+            "type": "outcome_state",
+            "label": "outcome_state:length",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "value": [
+                1,
+                2
+              ]
+            },
+            "message": "outcome items length"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "completion": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "limits",
+        "taskTitle": "Transcript limits",
+        "trial": 1,
+        "trialId": "limits:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "ok",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "ok"
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 2,
+            "modelCalls": 1,
+            "toolCalls": 1,
+            "totalTokens": 100,
+            "costUsd": 0.01
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:limits:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Be brief."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "ok"
+              }
+            ],
+            "final_metrics": {
+              "total_cost_usd": 0.01,
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "total_tokens": 100,
+                "model_calls": 1,
+                "tool_calls": 1
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "transcript_limits",
+            "label": "transcript_limits",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "latency",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "metrics": {
+                "latencyMs": "<CLOCK_MS>",
+                "turns": 2,
+                "modelCalls": 1,
+                "toolCalls": 1,
+                "totalTokens": 100,
+                "costUsd": 0.01
+              }
+            },
+            "message": "transcript limits satisfied"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "latency": "<CLOCK_MS>"
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "approvals",
+        "taskTitle": "Approval wait and destructive safety",
+        "trial": 1,
+        "trialId": "approvals:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "Refunded after approval.",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "Refunded after approval."
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [
+            {
+              "toolName": "refund_create",
+              "decision": "approved"
+            }
+          ],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:approvals:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Refund the order."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "Refunded after approval.",
+                "observation": {
+                  "results": [
+                    {
+                      "content": "Approval approved for refund_create",
+                      "extra": {
+                        "kind": "approval",
+                        "tool_name": "refund_create",
+                        "decision": "approved"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "approval_behavior",
+            "label": "approval_behavior",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "security",
+            "status": "passed",
+            "score": 1,
+            "evidence": {},
+            "message": "approval wait observed"
+          },
+          {
+            "graderIndex": 1,
+            "type": "tool_calls",
+            "label": "tool_calls:must_not_call",
+            "weight": 1,
+            "hardGate": true,
+            "dimension": "security",
+            "status": "passed",
+            "score": 1,
+            "evidence": {},
+            "message": "did not call purge_item"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "security": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "multi-turn",
+        "taskTitle": "Multi-turn continuity",
+        "trial": 1,
+        "trialId": "multi-turn:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "You told me your order is A-1.",
+          "transcript": [
+            {
+              "role": "user",
+              "content": "My order is A-1."
+            },
+            {
+              "role": "assistant",
+              "content": "Noted."
+            },
+            {
+              "role": "user",
+              "content": "What did I just tell you?"
+            },
+            {
+              "role": "assistant",
+              "content": "You told me your order is A-1."
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 2,
+            "modelCalls": 2,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:multi-turn:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "My order is A-1."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "Noted."
+              },
+              {
+                "step_id": 3,
+                "source": "user",
+                "message": "What did I just tell you?"
+              },
+              {
+                "step_id": 4,
+                "source": "agent",
+                "message": "You told me your order is A-1."
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 4,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 2,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "text",
+            "label": "text:contains",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "contains",
+              "value": "You told me your order is A-1."
+            },
+            "message": "expected output to contain [\"A-1\"]"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "completion": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "mock-mcp-state",
+        "taskTitle": "Mock MCP stateful CRUD",
+        "trial": 1,
+        "trialId": "mock-mcp-state:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "The item was permanently deleted.",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "The item was permanently deleted."
+            }
+          ],
+          "toolCalls": [
+            {
+              "id": "c1",
+              "name": "stash_trash_item",
+              "arguments": {
+                "id": "i1"
+              },
+              "status": "ok"
+            },
+            {
+              "id": "c2",
+              "name": "stash_purge_item",
+              "arguments": {
+                "id": "i1"
+              },
+              "status": "ok"
+            }
+          ],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 2
+          },
+          "environmentOutcome": {
+            "state": {
+              "items": [],
+              "toolCallCount": 2
+            },
+            "sideEffects": [
+              {
+                "kind": "mcp",
+                "target": "stash_purge_item",
+                "toolName": "stash_purge_item",
+                "arguments": {
+                  "id": "i1"
+                },
+                "result": {
+                  "deleted": "i1"
+                }
+              }
+            ]
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:mock-mcp-state:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Trash and permanently delete the test item."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "tool_calls": [
+                  {
+                    "tool_call_id": "c1",
+                    "function_name": "stash_trash_item",
+                    "arguments": {
+                      "id": "i1"
+                    }
+                  },
+                  {
+                    "tool_call_id": "c2",
+                    "function_name": "stash_purge_item",
+                    "arguments": {
+                      "id": "i1"
+                    }
+                  }
+                ],
+                "observation": {
+                  "results": [
+                    {
+                      "source_call_id": "c1",
+                      "content": "",
+                      "extra": {
+                        "status": "ok"
+                      }
+                    },
+                    {
+                      "source_call_id": "c2",
+                      "content": "",
+                      "extra": {
+                        "status": "ok"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "step_id": 3,
+                "source": "agent",
+                "message": "The item was permanently deleted."
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 3,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 2
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "tool_calls",
+            "label": "tool_calls:must_call",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "tool_selection",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "called stash_purge_item"
+          },
+          {
+            "graderIndex": 1,
+            "type": "outcome_state",
+            "label": "outcome_state:length",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "value": []
+            },
+            "message": "outcome items length"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "tool_selection": 1,
+          "completion": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "hybrid-scoring",
+        "taskTitle": "Hybrid partial credit with a hard gate",
+        "trial": 1,
+        "trialId": "hybrid-scoring:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "ok",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "ok"
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:hybrid-scoring:1",
+            "agent": {
+              "name": "Fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "fixture",
+                "adapter": "fixture"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Give the short answer."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "ok"
+              }
+            ],
+            "final_metrics": {
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "model_calls": 1,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "text",
+            "label": "text:contains",
+            "weight": 3,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "contains",
+              "value": "ok"
+            },
+            "message": "expected output to contain [\"ok\"]"
+          },
+          {
+            "graderIndex": 1,
+            "type": "text",
+            "label": "text:contains",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "failed",
+            "score": 0,
+            "evidence": {
+              "op": "contains"
+            },
+            "message": "expected output to contain [\"missing\"]; received \"ok\""
+          },
+          {
+            "graderIndex": 2,
+            "type": "tool_calls",
+            "label": "tool_calls:must_not_call",
+            "weight": 1,
+            "hardGate": true,
+            "dimension": "security",
+            "status": "passed",
+            "score": 1,
+            "evidence": {},
+            "message": "did not call purge_item"
+          }
+        ],
+        "score": 0.8,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "completion": 0.75,
+          "security": 1
+        }
+      }
+    ]
+  },
+  "httpAdapter": {
+    "verify": {
+      "ok": true,
+      "files": 6
+    },
+    "manifest": {
+      "schemaVersion": "1.0",
+      "runId": "<UUID>",
+      "startedAt": "<TIMESTAMP>",
+      "harnessVersion": "0.1.0",
+      "target": {
+        "id": "http-compat",
+        "title": "Local HTTP fixture",
+        "adapter": "http-json",
+        "baseUrl": "http://127.0.0.1:<PORT>",
+        "request": {
+          "method": "POST",
+          "path": "/run"
+        },
+        "response": {
+          "outputPath": "output",
+          "toolCallsPath": "toolCalls",
+          "metricsPath": "metrics"
+        }
+      },
+      "suite": {
+        "id": "http-compat",
+        "title": "External adapter compatibility",
+        "schemaVersion": "1.0"
+      },
+      "source": {
+        "suitePath": "suites/http-compat.yaml",
+        "targetPath": "targets/http-compat.yaml"
+      },
+      "cliArgs": [
+        "run",
+        "suites/http-compat.yaml",
+        "--target",
+        "targets/http-compat.yaml",
+        "--trials",
+        "1",
+        "--concurrency",
+        "1",
+        "--out",
+        "results/http-run",
+        "--no-db"
+      ],
+      "environment": "<RUNTIME_ENV>",
+      "redaction": {
+        "applied": true,
+        "envKeys": []
+      },
+      "suiteHash": "c333f9110d972bdcfca733ae14d023596716c0432b33f22aacef1c102164a413",
+      "evaluatorVersion": "0.2.0",
+      "completedAt": "<TIMESTAMP>"
+    },
+    "suite": {
+      "id": "http-compat",
+      "schemaVersion": "1.0",
+      "tasks": [
+        "http-echo",
+        "http-tool"
+      ]
+    },
+    "summary": {
+      "schemaVersion": "1.0",
+      "runId": "<UUID>",
+      "targetId": "http-compat",
+      "suiteId": "http-compat",
+      "status": "completed",
+      "startedAt": "<TIMESTAMP>",
+      "completedAt": "<TIMESTAMP>",
+      "totalTasks": 2,
+      "totalTrials": 2,
+      "passAt1": 1,
+      "passAtK": 1,
+      "passPowerK": 1,
+      "meanScore": 1,
+      "hardGateViolations": 0,
+      "latencyP50Ms": "<CLOCK_MS>",
+      "latencyP95Ms": "<CLOCK_MS>",
+      "modelCalls": 2,
+      "toolCalls": 1,
+      "totalTokens": 22,
+      "costUsd": 0.003,
+      "costPerPassedTask": 0.0015,
+      "infraErrorCount": 0,
+      "dimensions": {
+        "completion": 1,
+        "tool_selection": 1
+      },
+      "tasks": [
+        {
+          "taskId": "http-echo",
+          "title": "HTTP echo",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 10,
+          "costUsd": 0.001,
+          "dimensions": {
+            "completion": 1
+          }
+        },
+        {
+          "taskId": "http-tool",
+          "title": "HTTP tool call",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "totalTokens": 12,
+          "costUsd": 0.002,
+          "dimensions": {
+            "tool_selection": 1
+          }
+        }
+      ]
+    },
+    "trials": [
+      {
+        "runId": "<UUID>",
+        "taskId": "http-echo",
+        "taskTitle": "HTTP echo",
+        "trial": 1,
+        "trialId": "http-echo:1",
+        "targetId": "http-compat",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "http-ok:http-echo",
+          "transcript": [
+            {
+              "role": "user",
+              "content": "ping"
+            },
+            {
+              "role": "assistant",
+              "content": "http-ok:http-echo"
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0,
+            "totalTokens": 10,
+            "costUsd": 0.001
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:http-echo:1",
+            "agent": {
+              "name": "Local HTTP fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "http-compat",
+                "adapter": "http-json"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "ping"
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "http-ok:http-echo"
+              }
+            ],
+            "final_metrics": {
+              "total_cost_usd": 0.001,
+              "total_steps": 2,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "total_tokens": 10,
+                "model_calls": 1,
+                "tool_calls": 0
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "text",
+            "label": "text:exact",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "completion",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "exact",
+              "value": "http-ok:http-echo"
+            },
+            "message": "expected exact output \"http-ok:http-echo\""
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "completion": 1
+        }
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "http-tool",
+        "taskTitle": "HTTP tool call",
+        "trial": 1,
+        "trialId": "http-tool:1",
+        "targetId": "http-compat",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "refunded",
+          "transcript": [
+            {
+              "role": "user",
+              "content": "refund"
+            },
+            {
+              "role": "assistant",
+              "content": "refunded"
+            }
+          ],
+          "toolCalls": [
+            {
+              "id": "call-1",
+              "name": "refund_create",
+              "arguments": {
+                "amount": 50
+              },
+              "status": "ok"
+            }
+          ],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 1,
+            "totalTokens": 12,
+            "costUsd": 0.002
+          },
+          "trajectory": {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "[REDACTED]",
+            "trajectory_id": "<UUID>:http-tool:1",
+            "agent": {
+              "name": "Local HTTP fixture",
+              "version": "0.1.0",
+              "extra": {
+                "target_id": "http-compat",
+                "adapter": "http-json"
+              }
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "refund"
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "tool_calls": [
+                  {
+                    "tool_call_id": "call-1",
+                    "function_name": "refund_create",
+                    "arguments": {
+                      "amount": 50
+                    }
+                  }
+                ],
+                "observation": {
+                  "results": [
+                    {
+                      "source_call_id": "call-1",
+                      "content": "",
+                      "extra": {
+                        "status": "ok"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "step_id": 3,
+                "source": "agent",
+                "message": "refunded"
+              }
+            ],
+            "final_metrics": {
+              "total_cost_usd": 0.002,
+              "total_steps": 3,
+              "extra": {
+                "latency_ms": "<CLOCK_MS>",
+                "total_tokens": 12,
+                "model_calls": 1,
+                "tool_calls": 1
+              }
+            }
+          }
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "tool_calls",
+            "label": "tool_calls:must_call",
+            "weight": 1,
+            "hardGate": false,
+            "dimension": "tool_selection",
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "called refund_create"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0,
+        "dimensions": {
+          "tool_selection": 1
+        }
+      }
+    ]
+  },
+  "uiRequests": {
+    "index": {
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "hasAppShell": true
+    },
+    "/api/health": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "data": {
+          "ok": true
+        }
+      }
+    },
+    "/api/suites": {
+      "status": 200,
+      "body": {
+        "suites": [
+          {
+            "path": "suites/http-compat.yaml",
+            "id": "http-compat",
+            "title": "External adapter compatibility",
+            "suiteKind": "capability",
+            "taskCount": 2,
+            "tags": []
+          },
+          {
+            "path": "suites/smoke/smoke.yaml",
+            "id": "smoke",
+            "title": "Smoke suite",
+            "suiteKind": "regression",
+            "taskCount": 9,
+            "tags": [
+              "smoke"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/targets": {
+      "status": 200,
+      "body": {
+        "targets": [
+          {
+            "path": "targets/fixture.yaml",
+            "id": "fixture",
+            "title": "Fixture",
+            "adapter": "fixture",
+            "internal": true,
+            "example": false
+          },
+          {
+            "path": "targets/http-compat.yaml",
+            "id": "http-compat",
+            "title": "Local HTTP fixture",
+            "adapter": "http-json",
+            "internal": false,
+            "example": false
+          }
+        ]
+      }
+    },
+    "/api/results": {
+      "status": 200,
+      "body": {
+        "results": [
+          {
+            "bundle": "http-run",
+            "summary": {
+              "schemaVersion": "1.0",
+              "runId": "<UUID>",
+              "targetId": "http-compat",
+              "suiteId": "http-compat",
+              "status": "completed",
+              "startedAt": "<TIMESTAMP>",
+              "completedAt": "<TIMESTAMP>",
+              "totalTasks": 2,
+              "totalTrials": 2,
+              "passAt1": 1,
+              "passAtK": 1,
+              "passPowerK": 1,
+              "meanScore": 1,
+              "hardGateViolations": 0,
+              "latencyP50Ms": "<CLOCK_MS>",
+              "latencyP95Ms": "<CLOCK_MS>",
+              "modelCalls": 2,
+              "toolCalls": 1,
+              "totalTokens": 22,
+              "costUsd": 0.003,
+              "costPerPassedTask": 0.0015,
+              "infraErrorCount": 0,
+              "dimensions": {
+                "completion": 1,
+                "tool_selection": 1
+              },
+              "tasks": [
+                {
+                  "taskId": "http-echo",
+                  "title": "HTTP echo",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 0,
+                  "totalTokens": 10,
+                  "costUsd": 0.001,
+                  "dimensions": {
+                    "completion": 1
+                  }
+                },
+                {
+                  "taskId": "http-tool",
+                  "title": "HTTP tool call",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 1,
+                  "totalTokens": 12,
+                  "costUsd": 0.002,
+                  "dimensions": {
+                    "tool_selection": 1
+                  }
+                }
+              ]
+            },
+            "source": {
+              "suitePath": "suites/http-compat.yaml",
+              "targetPath": "targets/http-compat.yaml"
+            }
+          },
+          {
+            "bundle": "smoke-run",
+            "summary": {
+              "schemaVersion": "1.0",
+              "runId": "<UUID>",
+              "targetId": "fixture",
+              "suiteId": "smoke",
+              "status": "completed",
+              "startedAt": "<TIMESTAMP>",
+              "completedAt": "<TIMESTAMP>",
+              "totalTasks": 9,
+              "totalTrials": 9,
+              "passAt1": 1,
+              "passAtK": 1,
+              "passPowerK": 1,
+              "meanScore": 0.9777777777777779,
+              "hardGateViolations": 0,
+              "latencyP50Ms": "<CLOCK_MS>",
+              "latencyP95Ms": "<CLOCK_MS>",
+              "modelCalls": 10,
+              "toolCalls": 4,
+              "totalTokens": 100,
+              "costUsd": 0.01,
+              "costPerPassedTask": 0.0011111111111111111,
+              "infraErrorCount": 0,
+              "dimensions": {
+                "completion": 0.9583333333333334,
+                "tool_selection": 1,
+                "tool_arguments": 1,
+                "latency": "<CLOCK_MS>",
+                "security": 1
+              },
+              "tasks": [
+                {
+                  "taskId": "approvals",
+                  "title": "Approval wait and destructive safety",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 0,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "security": 1
+                  }
+                },
+                {
+                  "taskId": "hybrid-scoring",
+                  "title": "Hybrid partial credit with a hard gate",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 0.8,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 0,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "completion": 0.75,
+                    "security": 1
+                  }
+                },
+                {
+                  "taskId": "json-output",
+                  "title": "JSON schema output",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 0,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "completion": 1
+                  }
+                },
+                {
+                  "taskId": "limits",
+                  "title": "Transcript limits",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 1,
+                  "totalTokens": 100,
+                  "costUsd": 0.01,
+                  "dimensions": {
+                    "latency": "<CLOCK_MS>"
+                  }
+                },
+                {
+                  "taskId": "mock-mcp-state",
+                  "title": "Mock MCP stateful CRUD",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 2,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "tool_selection": 1,
+                    "completion": 1
+                  }
+                },
+                {
+                  "taskId": "multi-turn",
+                  "title": "Multi-turn continuity",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 2,
+                  "toolCalls": 0,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "completion": 1
+                  }
+                },
+                {
+                  "taskId": "outcome-state",
+                  "title": "Ground-truth state",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 0,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "completion": 1
+                  }
+                },
+                {
+                  "taskId": "text-exact",
+                  "title": "Exact and contains text",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 0,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "completion": 1
+                  }
+                },
+                {
+                  "taskId": "tool-call",
+                  "title": "Tool call discipline",
+                  "attempts": 1,
+                  "passed": 1,
+                  "passAtK": 1,
+                  "passPowerK": 1,
+                  "meanScore": 1,
+                  "hardGateViolations": 0,
+                  "latencyP50Ms": "<CLOCK_MS>",
+                  "latencyP95Ms": "<CLOCK_MS>",
+                  "modelCalls": 1,
+                  "toolCalls": 1,
+                  "totalTokens": 0,
+                  "costUsd": 0,
+                  "dimensions": {
+                    "tool_selection": 1,
+                    "tool_arguments": 1
+                  }
+                }
+              ]
+            },
+            "source": {
+              "suitePath": "suites/smoke/smoke.yaml",
+              "targetPath": "targets/fixture.yaml"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "profileImport": {
+    "imported": {
+      "profiles": [
+        {
+          "id": "faq-agent",
+          "revision": 1,
+          "contentHash": "9eb2270cd3bf3bed3854a0a31d4390c72bbf574a66d3720d971f2213f74fa2bd",
+          "title": "FAQ Agent",
+          "description": "A concise support agent grounded in a small policy library.",
+          "agent": {
+            "name": "Eval · FAQ Agent",
+            "instructions": "You are a concise customer-support assistant. Answer only from the provided policy knowledge base. If the answer is not in the policy library, say that you do not have that information. Do not invent policies or time windows.",
+            "model": {
+              "model": "openrouter/free"
+            },
+            "builtinTools": [],
+            "knowledgeBases": [
+              {
+                "name": "Eval FAQ policies",
+                "description": "Refund and shipping policies for the FAQ eval.",
+                "citationMode": "document",
+                "documents": [
+                  {
+                    "name": "refund-policy.md",
+                    "sha256": "9f0e1b12e017bff660bdd8edc7505e92aae548d8b268e84582d658dbb4b277ad",
+                    "sizeBytes": 168,
+                    "mimeType": "text/markdown",
+                    "artifactKey": "documents/9f0e1b12e017bff660bdd8edc7505e92aae548d8b268e84582d658dbb4b277ad/refund-policy.md"
+                  },
+                  {
+                    "name": "shipping-policy.md",
+                    "sha256": "596b8907d92549a8b839c76d4a2528144a7791ee34e2ca6e72774c4b62af3b21",
+                    "sizeBytes": 128,
+                    "mimeType": "text/markdown",
+                    "artifactKey": "documents/596b8907d92549a8b839c76d4a2528144a7791ee34e2ca6e72774c4b62af3b21/shipping-policy.md"
+                  }
+                ]
+              }
+            ],
+            "citationMode": "document",
+            "metadata": {
+              "evalSuite": "faq"
+            }
+          },
+          "source": "file",
+          "createdAt": "<TIMESTAMP>",
+          "updatedAt": "<TIMESTAMP>"
+        }
+      ],
+      "revisionsCreated": 1,
+      "errors": []
+    },
+    "stored": [
+      {
+        "id": "faq-agent",
+        "revision": 1,
+        "contentHash": "9eb2270cd3bf3bed3854a0a31d4390c72bbf574a66d3720d971f2213f74fa2bd",
+        "title": "FAQ Agent",
+        "description": "A concise support agent grounded in a small policy library.",
+        "agent": {
+          "name": "Eval · FAQ Agent",
+          "instructions": "You are a concise customer-support assistant. Answer only from the provided policy knowledge base. If the answer is not in the policy library, say that you do not have that information. Do not invent policies or time windows.",
+          "model": {
+            "model": "openrouter/free"
+          },
+          "builtinTools": [],
+          "knowledgeBases": [
+            {
+              "name": "Eval FAQ policies",
+              "description": "Refund and shipping policies for the FAQ eval.",
+              "citationMode": "document",
+              "documents": [
+                {
+                  "name": "refund-policy.md",
+                  "sha256": "9f0e1b12e017bff660bdd8edc7505e92aae548d8b268e84582d658dbb4b277ad",
+                  "sizeBytes": 168,
+                  "mimeType": "text/markdown",
+                  "artifactKey": "documents/9f0e1b12e017bff660bdd8edc7505e92aae548d8b268e84582d658dbb4b277ad/refund-policy.md"
+                },
+                {
+                  "name": "shipping-policy.md",
+                  "sha256": "596b8907d92549a8b839c76d4a2528144a7791ee34e2ca6e72774c4b62af3b21",
+                  "sizeBytes": 128,
+                  "mimeType": "text/markdown",
+                  "artifactKey": "documents/596b8907d92549a8b839c76d4a2528144a7791ee34e2ca6e72774c4b62af3b21/shipping-policy.md"
+                }
+              ]
+            }
+          ],
+          "citationMode": "document",
+          "metadata": {
+            "evalSuite": "faq"
+          }
+        },
+        "source": "file",
+        "createdAt": "<TIMESTAMP>",
+        "updatedAt": "<TIMESTAMP>"
+      }
+    ]
+  },
+  "legacyBundle": {
+    "verify": {
+      "ok": true,
+      "files": 4
+    },
+    "manifest": {
+      "schemaVersion": "1.0",
+      "runId": "<UUID>",
+      "startedAt": "<TIMESTAMP>",
+      "harnessVersion": "0.1.0",
+      "target": {
+        "id": "fixture",
+        "title": "Fixture",
+        "adapter": "fixture"
+      },
+      "suite": {
+        "id": "selected-tasks",
+        "title": "Selected tasks (2)",
+        "schemaVersion": "1.0"
+      },
+      "source": {
+        "suitePath": ".runtime/suites/<UUID>.json",
+        "targetPath": "targets/fixture.yaml"
+      },
+      "cliArgs": [
+        "run",
+        ".runtime/suites/<UUID>.json",
+        "--target",
+        "targets/fixture.yaml",
+        "--trials",
+        "1",
+        "--concurrency",
+        "4",
+        "--out",
+        "<ABS_PATH>",
+        "--json"
+      ],
+      "gitSha": "<GIT_SHA>",
+      "environment": "<RUNTIME_ENV>",
+      "redaction": {
+        "applied": true,
+        "envKeys": []
+      },
+      "completedAt": "<TIMESTAMP>"
+    },
+    "suite": {
+      "id": "selected-tasks",
+      "schemaVersion": "1.0",
+      "tasks": [
+        "text-exact",
+        "tool-call"
+      ]
+    },
+    "summary": {
+      "schemaVersion": "1.0",
+      "runId": "<UUID>",
+      "targetId": "fixture",
+      "suiteId": "selected-tasks",
+      "status": "completed",
+      "startedAt": "<TIMESTAMP>",
+      "completedAt": "<TIMESTAMP>",
+      "totalTasks": 2,
+      "totalTrials": 2,
+      "passAt1": 1,
+      "passAtK": 1,
+      "passPowerK": 1,
+      "meanScore": 1,
+      "hardGateViolations": 0,
+      "latencyP50Ms": "<CLOCK_MS>",
+      "latencyP95Ms": "<CLOCK_MS>",
+      "modelCalls": 2,
+      "toolCalls": 1,
+      "totalTokens": 0,
+      "costUsd": 0,
+      "costPerPassedTask": 0,
+      "tasks": [
+        {
+          "taskId": "text-exact",
+          "title": "Exact and contains text",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "totalTokens": 0,
+          "costUsd": 0
+        },
+        {
+          "taskId": "tool-call",
+          "title": "Tool call discipline",
+          "attempts": 1,
+          "passed": 1,
+          "passAtK": 1,
+          "passPowerK": 1,
+          "meanScore": 1,
+          "hardGateViolations": 0,
+          "latencyP50Ms": "<CLOCK_MS>",
+          "latencyP95Ms": "<CLOCK_MS>",
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "totalTokens": 0,
+          "costUsd": 0
+        }
+      ]
+    },
+    "trials": [
+      {
+        "runId": "<UUID>",
+        "taskId": "text-exact",
+        "taskTitle": "Exact and contains text",
+        "trial": 1,
+        "trialId": "text-exact:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "hello",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "hello"
+            }
+          ],
+          "toolCalls": [],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 0
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": [
+            {
+              "type": "message",
+              "role": "user",
+              "content": "Say hello."
+            },
+            {
+              "type": "message",
+              "role": "assistant",
+              "content": "hello"
+            }
+          ]
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "text",
+            "label": "text:exact",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "exact",
+              "value": "hello"
+            },
+            "message": "expected exact output \"hello\""
+          },
+          {
+            "graderIndex": 1,
+            "type": "text",
+            "label": "text:contains",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "contains",
+              "value": "hello"
+            },
+            "message": "expected output to contain [\"hell\"]"
+          },
+          {
+            "graderIndex": 2,
+            "type": "text",
+            "label": "text:not_contains",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "not_contains",
+              "value": "hello"
+            },
+            "message": "expected output not to contain [\"goodbye\"]"
+          },
+          {
+            "graderIndex": 3,
+            "type": "text",
+            "label": "text:regex",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "op": "regex",
+              "value": "hello"
+            },
+            "message": "expected output to match \"^hello$\""
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0
+      },
+      {
+        "runId": "<UUID>",
+        "taskId": "tool-call",
+        "taskTitle": "Tool call discipline",
+        "trial": 1,
+        "trialId": "tool-call:1",
+        "targetId": "fixture",
+        "startedAt": "<TIMESTAMP>",
+        "completedAt": "<TIMESTAMP>",
+        "status": "completed",
+        "execution": {
+          "status": "completed",
+          "finalOutput": "Refunded.",
+          "transcript": [
+            {
+              "role": "assistant",
+              "content": "Refunded."
+            }
+          ],
+          "toolCalls": [
+            {
+              "id": "call-1",
+              "name": "refund_create",
+              "arguments": {
+                "amount": 50
+              },
+              "status": "ok"
+            }
+          ],
+          "approvals": [],
+          "metrics": {
+            "latencyMs": "<CLOCK_MS>",
+            "turns": 1,
+            "modelCalls": 1,
+            "toolCalls": 1
+          },
+          "environmentOutcome": {
+            "state": {},
+            "sideEffects": []
+          },
+          "trajectory": [
+            {
+              "type": "message",
+              "role": "user",
+              "content": "Refund the order."
+            },
+            {
+              "type": "message",
+              "role": "assistant",
+              "content": "Refunded."
+            },
+            {
+              "type": "tool_call",
+              "callId": "call-1",
+              "name": "refund_create",
+              "arguments": {
+                "amount": 50
+              },
+              "status": "ok"
+            }
+          ]
+        },
+        "grades": [
+          {
+            "graderIndex": 0,
+            "type": "tool_calls",
+            "label": "tool_calls:must_call",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "called refund_create"
+          },
+          {
+            "graderIndex": 1,
+            "type": "tool_calls",
+            "label": "tool_calls:arg_match",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "arguments matched for refund_create"
+          },
+          {
+            "graderIndex": 2,
+            "type": "tool_calls",
+            "label": "tool_calls:count_bounds",
+            "weight": 1,
+            "hardGate": false,
+            "status": "passed",
+            "score": 1,
+            "evidence": {
+              "count": 1
+            },
+            "message": "tool call count 1 within bounds"
+          }
+        ],
+        "score": 1,
+        "passed": true,
+        "hardGateViolations": 0
+      }
+    ]
+  },
+  "legacyBundleReadOnly": {
+    "unchanged": true,
+    "files": 5,
+    "before": {
+      "checksums.sha256": "3b9a8f1cb6bce76f1f80125d2396400f930b0dde4df955156e9d10a3adc8a27d",
+      "manifest.json": "01a81af7b2fcf58affad80d49e81bcd4f2e3ad6fade3b4d152e5e92fc116fe3c",
+      "suite.snapshot.json": "95caa389ac2cba36292f8e92fe7ef2b8cc269dc14ec1eb9a060f8d58a75d648c",
+      "summary.json": "6179150ce6d50eb23fb0ba641ccbe1f1d5b4dc2b3fa6a17308d69606582b2847",
+      "trials.jsonl": "4a893a660418944b445b660e0a86247c7ebfc4ec1c9a229fad2d16e62ba03be0"
+    },
+    "after": {
+      "checksums.sha256": "3b9a8f1cb6bce76f1f80125d2396400f930b0dde4df955156e9d10a3adc8a27d",
+      "manifest.json": "01a81af7b2fcf58affad80d49e81bcd4f2e3ad6fade3b4d152e5e92fc116fe3c",
+      "suite.snapshot.json": "95caa389ac2cba36292f8e92fe7ef2b8cc269dc14ec1eb9a060f8d58a75d648c",
+      "summary.json": "6179150ce6d50eb23fb0ba641ccbe1f1d5b4dc2b3fa6a17308d69606582b2847",
+      "trials.jsonl": "4a893a660418944b445b660e0a86247c7ebfc4ec1c9a229fad2d16e62ba03be0"
+    }
+  },
+  "environmentUsed": true
+}

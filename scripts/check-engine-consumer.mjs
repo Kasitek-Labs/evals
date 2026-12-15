@@ -1,0 +1,89 @@
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+function run(command, args, options = {}) {
+  return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
+}
+
+const work = await mkdtemp(join(tmpdir(), "evals-engine-consumer-"));
+const packDir = join(work, "packs");
+const consumerDir = join(work, "consumer");
+const scopeDir = join(consumerDir, "node_modules", "@kasitek");
+await mkdir(packDir, { recursive: true });
+await mkdir(scopeDir, { recursive: true });
+
+for (const filter of ["@kasitek/evals-contracts", "@kasitek/evals-core"]) {
+  run("pnpm", ["--filter", filter, "pack", "--pack-destination", packDir], { cwd: root });
+}
+const packs = await readdir(packDir);
+for (const [pkg, prefix] of [["evals-contracts", "kasitek-evals-contracts-"], ["evals-core", "kasitek-evals-core-"]]) {
+  const tarball = packs.find((name) => name.startsWith(prefix) && name.endsWith(".tgz"));
+  if (!tarball) throw new Error(`missing packed tarball for ${pkg}`);
+  const destination = join(scopeDir, pkg);
+  await mkdir(destination, { recursive: true });
+  run("tar", ["-xzf", join(packDir, tarball), "-C", destination, "--strip-components=1"]);
+}
+
+// Provide the published package's runtime dependency tree without installing or
+// reaching the network. The engine subpath itself only needs contracts + ajv.
+const coreNodeModules = join(root, "packages/core/node_modules");
+for (const entry of await readdir(coreNodeModules, { withFileTypes: true })) {
+  if (entry.name === "@kasitek" || entry.name.startsWith(".")) continue;
+  const target = await realpath(join(coreNodeModules, entry.name));
+  await symlink(target, join(consumerDir, "node_modules", entry.name), "dir");
+}
+
+const consumerScript = `import { compilePlan, executeTrial, evaluationEngine } from "@kasitek/evals-core/engine";
+const capabilities = { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true };
+const suite = {
+  schemaVersion: "1.0", id: "consumer", title: "Consumer", suiteKind: "regression",
+  tasks: [{ id: "t1", title: "One", turns: [{ content: "hi" }], graders: [{ type: "text", op: "exact", value: "ok" }] }],
+};
+const compiled = compilePlan({ suite, suiteHash: "" }, capabilities, { now: "2026-12-15T00:00:00.000Z", targetId: "mock" });
+if (!compiled.ok || !compiled.plan) throw new Error("compile failed: " + JSON.stringify(compiled.blockers));
+const recorded = [];
+const trial = await executeTrial(compiled.plan, { taskId: "t1", trial: 1 }, {
+  runId: "consumer-run",
+  target: { id: "mock", title: "Mock", adapter: "fixture" },
+  targetAdapter: {
+    id: "mock",
+    capabilities,
+    async healthCheck() { return { ok: true, message: "ok" }; },
+    async runTrial() {
+      return { status: "completed", finalOutput: "ok", transcript: [{ role: "assistant", content: "ok" }], toolCalls: [], approvals: [], metrics: { latencyMs: 0, turns: 1, toolCalls: 0 } };
+    },
+  },
+  environmentResolver: {
+    async prepare(ctx) { return { id: "env", provider: "none", env: {}, async snapshot() { return { state: {}, sideEffects: [] }; }, async teardown() {} }; },
+  },
+  evidenceSink: { recordTrial(t) { recorded.push(t.trialId); } },
+  clock: { now: () => "2026-12-15T00:00:01.000Z" },
+});
+if (typeof evaluationEngine.summarize !== "function") throw new Error("missing engine summarize");
+const rootModule = await import("@kasitek/evals-core");
+console.log(JSON.stringify({ ok: true, passed: trial.passed, score: trial.score, recorded, rootExport: typeof rootModule.EvalRunner }));
+`;
+await writeFile(join(consumerDir, "consumer.mjs"), consumerScript, "utf8");
+
+const env = { ...process.env };
+for (const key of Object.keys(env)) {
+  if (key.startsWith("EVALS_") || key === "DATABASE_URL" || key.startsWith("PG") || key === "NODE_PATH") delete env[key];
+}
+// The consumer runs with a read-only working directory and no database URL.
+let output;
+try {
+  await chmod(consumerDir, 0o555);
+  output = run(process.execPath, ["consumer.mjs"], { cwd: consumerDir, env });
+} finally {
+  await chmod(consumerDir, 0o755);
+}
+const result = JSON.parse(output.trim());
+if (!result.ok || !result.passed || result.score !== 1 || result.recorded?.[0] !== "t1:1" || result.rootExport !== "function") {
+  throw new Error(`engine consumer check failed: ${output}`);
+}
+console.log(`engine consumer: ok (packed @kasitek/evals-core/engine, no CLI/DB/server, root export intact)`);

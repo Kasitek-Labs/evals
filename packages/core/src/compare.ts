@@ -1,22 +1,6 @@
-import type { RunSummary } from "@kasitek/evals-contracts";
+import type { Comparison, ComparisonTask, RunSummary } from "@kasitek/evals-contracts";
 
-export interface ComparisonTask {
-  taskId: string;
-  title: string;
-  results: Array<{
-    runId: string;
-    passed: number;
-    attempts: number;
-    passAtK: number;
-    passPowerK: number;
-    hardGateViolations: number;
-  }>;
-}
-
-export interface Comparison {
-  runs: Array<{ runId: string; targetId: string; passAt1: number; passAtK: number; passPowerK: number; meanScore: number }>;
-  tasks: ComparisonTask[];
-}
+export type { Comparison, ComparisonTask } from "@kasitek/evals-contracts";
 
 export function compareSummaries(summaries: RunSummary[]): Comparison {
   if (summaries.length < 2) throw new Error("Compare requires at least two run summaries");
