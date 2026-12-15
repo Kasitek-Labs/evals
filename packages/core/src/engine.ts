@@ -619,6 +619,7 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
   let environment: EnvironmentHandle | undefined;
   let execution: TrialExecution | undefined;
   let infraError: string | undefined;
+  const cleanupFailures: string[] = [];
   const attempts = Math.max(0, host.infraRetries ?? plan.budget.infraRetries ?? 0) + 1;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (signal.aborted) {
@@ -659,7 +660,21 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
     } finally {
       const handle = environment;
       environment = undefined;
-      if (handle) await handle.teardown().catch(() => undefined);
+      if (handle) {
+        // EVL-10: cleanup failures are retried once by the host and, if they
+        // persist, recorded visibly on the trial instead of being swallowed.
+        try {
+          await handle.teardown();
+        } catch (firstError) {
+          try {
+            await handle.teardown();
+          } catch (secondError) {
+            cleanupFailures.push(
+              secondError instanceof Error ? secondError.message : String(secondError ?? firstError),
+            );
+          }
+        }
+      }
     }
   }
   const completedAt = now();
@@ -669,6 +684,9 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
     execution = cancelled
       ? failedExecution(task, "cancelled", infraError ?? "cancelled")
       : failedExecution(task, "failed", infraError ?? "target execution failed");
+  }
+  if (cleanupFailures.length > 0) {
+    execution.cleanupFailures = [...cleanupFailures];
   }
   const safeExecution = redactedExecution(execution, redact);
   let graded: GradeSummary | undefined;

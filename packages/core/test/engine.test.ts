@@ -342,6 +342,42 @@ describe("EVL-02/03 evaluation engine", () => {
     expect(graderHost.recorded).toHaveLength(1);
   });
 
+it("retries environment cleanup once and records persistent cleanup failures visibly (EVL-10)", async () => {
+    const plan = planFor([suite.tasks[0]!]);
+    function cleanupHost(failuresBeforeSuccess: number) {
+      let teardownCalls = 0;
+      const resolver = {
+        async prepare(context: EnvironmentPrepareContext): Promise<EnvironmentHandle> {
+          return {
+            id: `env:${context.taskId}:${context.trial}`,
+            provider: "none",
+            env: {},
+            async snapshot() { return { state: {}, sideEffects: [] }; },
+            async teardown() {
+              teardownCalls += 1;
+              if (teardownCalls <= failuresBeforeSuccess) throw new Error("cleanup boom");
+            },
+          };
+        },
+      };
+      const { host, recorded } = makeHost({ environmentResolver: resolver });
+      return { host, recorded, teardownCalls: () => teardownCalls };
+    }
+
+    const recovered = cleanupHost(1);
+    const recoveredTrial = await executeTrial(plan, { taskId: "one", trial: 1 }, recovered.host);
+    expect(recoveredTrial.passed).toBe(true);
+    expect(recovered.teardownCalls()).toBe(2);
+    expect(recoveredTrial.execution.cleanupFailures).toBeUndefined();
+    expect(recovered.recorded).toHaveLength(1);
+
+    const persistent = cleanupHost(Number.POSITIVE_INFINITY);
+    const persistentTrial = await executeTrial(plan, { taskId: "one", trial: 1 }, persistent.host);
+    expect(persistent.teardownCalls()).toBe(2);
+    expect(persistentTrial.execution.cleanupFailures).toEqual(["cleanup boom"]);
+    expect(persistent.recorded).toHaveLength(1);
+  });
+
   it("retries infrastructure failures with one teardown per attempt", async () => {
     const plan = planFor([suite.tasks[0]!]);
     const env = recordingEnvironment();

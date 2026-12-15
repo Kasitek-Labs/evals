@@ -114,6 +114,8 @@ export interface SideEffect {
   result?: JsonValue;
   path?: string;
   at?: string;
+  /** True when no fixture route/tool matched; the call failed closed (EVL-10). */
+  unexpected?: boolean;
 }
 
 export interface EnvironmentOutcome {
@@ -390,6 +392,8 @@ export interface TrialExecution {
   environmentOutcome?: EnvironmentOutcome;
   trajectory?: import("./atif.js").AtifTrajectory;
   error?: string;
+  /** Environment cleanup failures remaining after one host retry (EVL-10). */
+  cleanupFailures?: string[];
 }
 
 export interface GraderResult {
