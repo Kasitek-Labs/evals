@@ -9,6 +9,7 @@ export * from "./stats.js";
 export * from "./runner.js";
 export * from "./worker.js";
 export * from "./reservations.js";
+export * from "./trust-domains.js";
 export * from "./dimensions.js";
 export * from "./failure.js";
 export * from "./provenance.js";
