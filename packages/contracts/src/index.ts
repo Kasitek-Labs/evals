@@ -1,4 +1,5 @@
 import type { PlanWarning } from "./capabilities.js";
+import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
 
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
 export const BUNDLE_SCHEMA_VERSION = "1.0" as const;
@@ -50,6 +51,9 @@ export interface EnvironmentSpec {
   kind: "none" | "temp-dir" | "mock-http" | "mock-mcp";
   seed?: JsonObject;
   timeoutMs?: number;
+  mode?: ExecutionMode;
+  effectClasses?: EffectClass[];
+  destinationBinding?: string;
 }
 
 export interface CanonicalMessage {
@@ -341,6 +345,10 @@ export interface TargetConfig {
   pricing?: TargetPricing;
   secrets?: Record<string, string>;
   options?: JsonObject;
+  mode?: ExecutionMode;
+  transports?: TargetTransport[];
+  effectClasses?: EffectClass[];
+  destinationBinding?: string;
 }
 
 export interface HealthCheckResult {
@@ -507,6 +515,8 @@ export interface RunManifest {
   toolsHash?: string;
   evaluatorVersion?: string;
   capabilityWarnings?: PlanWarning[];
+  mode?: ExecutionMode;
+  hostPolicy?: string;
   experimentId?: string;
   tags?: string[];
   datasetId?: string;
@@ -881,3 +891,4 @@ export * from "./atif.js";
 export * from "./schema.js";
 export * from "./engine.js";
 export * from "./capabilities.js";
+export * from "./policy.js";

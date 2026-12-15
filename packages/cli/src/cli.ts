@@ -10,6 +10,7 @@ import {
   type RunSummary,
   type TaskSpec,
   type TrialResult,
+  LOCAL_HOST_POLICY,
 } from "@kasitek/evals-contracts";
 import {
   AgentServerClient,
@@ -651,7 +652,7 @@ async function runCommand(parsed: Parsed): Promise<number> {
       ...(resolved.connection.serverVersion ? { serverVersion: resolved.connection.serverVersion } : {}),
     };
   } else {
-    targetConfig = await loadTargetConfig(targetPath!);
+    targetConfig = await loadTargetConfig(targetPath!, undefined, LOCAL_HOST_POLICY);
   }
   const target = createTargetRegistry().create(targetConfig);
   const environmentResolver = createEnvironmentRegistry();
@@ -896,7 +897,7 @@ async function compareCommand(parsed: Parsed): Promise<number> {
 async function healthCommand(parsed: Parsed): Promise<number> {
   const targetPath = flag(parsed.flags, "target");
   if (!targetPath) throw new CliError("health requires --target <file>", 2);
-  const target = createTargetRegistry().create(await loadTargetConfig(targetPath));
+  const target = createTargetRegistry().create(await loadTargetConfig(targetPath, undefined, LOCAL_HOST_POLICY));
   const result = await target.healthCheck();
   if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: result.ok, data: result }));
   else console.log(`${result.ok ? "ok" : "failed"}: ${result.message}`);
@@ -1211,7 +1212,7 @@ async function confirmCommand(parsed: Parsed): Promise<number> {
     if (!snapshot) throw new CliError(`suite snapshot not found: ${candidate.record.suiteHash}`, 2);
     const targetPath = candidate.record.manifest.source?.targetPath;
     const target = targetPath
-      ? await loadTargetConfig(targetPath).catch(() => candidate.record.manifest.target)
+      ? await loadTargetConfig(targetPath, undefined, LOCAL_HOST_POLICY).catch(() => candidate.record.manifest.target)
       : candidate.record.manifest.target;
     const trialCount = Number(flag(parsed.flags, "trials") ?? 10);
     if (!Number.isFinite(trialCount) || trialCount < 1) throw new CliError("--trials must be at least 1", 2);

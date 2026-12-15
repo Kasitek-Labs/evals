@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { negotiateCapabilities } from "@kasitek/evals-contracts";
+import { LOCAL_HOST_POLICY, managedHostPolicy, negotiateCapabilities } from "@kasitek/evals-contracts";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -342,5 +342,62 @@ describe("EVL-07 capability negotiation per adapter", () => {
       const negotiation = negotiateCapabilities([unavailableDependency], adapter.capabilities);
       expect(negotiation.admitted, name).toBe(name !== "model-direct");
     }
+  });
+});
+
+describe("EVL-09 imported target descriptors against host policy", () => {
+  const managed = managedHostPolicy({
+    approvedTargetIds: ["approved-http"],
+    allowedBaseUrlOrigins: ["https://api.example.com"],
+  });
+
+  const deniedIssues = (run: () => unknown): string => {
+    try {
+      run();
+    } catch (error) {
+      return [...((error as { issues?: string[] }).issues ?? []), error instanceof Error ? error.message : ""].join(" | ");
+    }
+    throw new Error("expected target load to be denied");
+  };
+
+  it("denies an imported process target under managed policy at load time", () => {
+    expect(
+      deniedIssues(() =>
+        parseTargetText("id: imported-cli\ntitle: CLI\nadapter: cli-process\ncommand: echo hi\n", "yaml", {}, managed),
+      ),
+    ).toContain("PROCESS_TARGET_DENIED");
+  });
+
+  it("denies a live-mode target under local policy at load time", () => {
+    expect(
+      deniedIssues(() =>
+        parseTargetText(
+          "id: live-http\ntitle: Live\nadapter: http-json\nmode: live\nbaseUrl: https://api.example.com/run\n",
+          "yaml",
+          {},
+          LOCAL_HOST_POLICY,
+        ),
+      ),
+    ).toContain("MODE_NOT_PERMITTED");
+  });
+
+  it("admits an approved managed HTTP descriptor with an approved origin", () => {
+    const config = parseTargetText(
+      "id: approved-http\ntitle: Approved\nadapter: http-json\nmode: mock\nbaseUrl: https://api.example.com/run\n",
+      "yaml",
+      {},
+      managed,
+    );
+    expect(config.id).toBe("approved-http");
+    expect(
+      deniedIssues(() =>
+        parseTargetText(
+          "id: approved-http\ntitle: Approved\nadapter: http-json\nmode: mock\nbaseUrl: https://evil.example.com/run\n",
+          "yaml",
+          {},
+          managed,
+        ),
+      ),
+    ).toContain("DESTINATION_NOT_APPROVED");
   });
 });

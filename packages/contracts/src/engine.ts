@@ -1,5 +1,7 @@
 import type {
   DatasetRow,
+  ExecutionMode,
+  HostPolicy,
   EnvironmentHandle,
   EnvironmentPrepareContext,
   GraderResult,
@@ -115,6 +117,8 @@ export interface FrozenPlan {
   graders?: ResolvedGraderRef[];
   seed?: string;
   warnings?: PlanWarning[];
+  mode?: ExecutionMode;
+  hostPolicyName?: string;
 }
 
 export interface CompileOptions {
@@ -131,6 +135,11 @@ export interface CompileOptions {
   seed?: string;
   /** Run capability negotiation at compile time (default true, EVL-07). */
   negotiate?: boolean;
+  /** Imported target descriptor validated against the host policy (EVL-09). */
+  target?: TargetConfig;
+  hostPolicy?: HostPolicy;
+  /** Explicit plan mode; changing it always creates a new plan digest. */
+  mode?: ExecutionMode;
 }
 
 export interface PlanResult {

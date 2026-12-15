@@ -28,7 +28,12 @@ import type {
   TrialKey,
   TrialResult,
 } from "@kasitek/evals-contracts";
-import { negotiateCapabilities } from "@kasitek/evals-contracts";
+import {
+  defaultModeForTarget,
+  negotiateCapabilities,
+  validateAgainstHostPolicy,
+  type ExecutionMode,
+} from "@kasitek/evals-contracts";
 import { gradeTrial, type GradeSummary } from "./grader.js";
 import { redactValue } from "./redaction.js";
 import { summarizeRun } from "./stats.js";
@@ -410,6 +415,52 @@ export function compilePlan(
     };
   }
 
+  // Host policy (EVL-09): validate the imported target descriptor and each
+  // task environment before admission. Changing mode creates a new plan.
+  let planMode: ExecutionMode | undefined = options.mode;
+  if (options.hostPolicy && options.target) {
+    const policyBlockers: PlanBlocker[] = [];
+    const seenEnvironments = new Set<string>();
+    for (const entry of resolved.expanded) {
+      const environment = entry.task.environment;
+      const envKey = JSON.stringify(environment ?? null);
+      if (seenEnvironments.has(envKey)) continue;
+      seenEnvironments.add(envKey);
+      const validation = validateAgainstHostPolicy({
+        target: options.target,
+        environment,
+        policy: options.hostPolicy,
+      });
+      planMode ??= validation.mode;
+      for (const blocker of validation.blockers) {
+        policyBlockers.push({
+          path: `/tasks/${entry.baseTaskId}${blocker.path}`,
+          code: blocker.code,
+          message: blocker.message,
+          ...(blocker.remedy ? { remedy: blocker.remedy } : {}),
+        });
+      }
+    }
+    if (options.mode && planMode !== options.mode) {
+      // An explicit compile mode that disagrees with the descriptor mode is
+      // a different plan, not a silent override: fail closed.
+      if (options.target.mode && options.target.mode !== options.mode) {
+        policyBlockers.push({
+          path: "/mode",
+          code: "MODE_MISMATCH",
+          message: `compile mode "${options.mode}" differs from target descriptor mode "${options.target.mode}"`,
+          remedy: "Align the compile mode with the target descriptor, then recompile.",
+        });
+      }
+      planMode = options.mode;
+    }
+    if (policyBlockers.length > 0) {
+      return { ok: false, blockers: policyBlockers, warnings: negotiation?.warnings ?? [] };
+    }
+  } else if (options.target && !planMode) {
+    planMode = defaultModeForTarget(options.target);
+  }
+
   const suiteHash = input.suiteHash || sha256Json(suite as unknown as import("@kasitek/evals-contracts").JsonValue);
   const createdAt = options.now ?? new Date().toISOString();
   const expandedTasks = resolved.expanded.map((entry) => entry.task);
@@ -445,6 +496,8 @@ export function compilePlan(
     seed: options.seed,
     datasets: resolved.datasets,
     graders: resolved.graders,
+    mode: planMode,
+    hostPolicyName: options.hostPolicy?.name,
   });
   const plan: FrozenPlan = {
     schemaVersion: "1.0",
@@ -465,6 +518,8 @@ export function compilePlan(
     ...(resolved.graders.length ? { graders: resolved.graders } : {}),
     ...(options.seed ? { seed: options.seed } : {}),
     ...(negotiation?.warnings.length ? { warnings: negotiation.warnings } : {}),
+    ...(planMode ? { mode: planMode } : {}),
+    ...(options.hostPolicy ? { hostPolicyName: options.hostPolicy.name } : {}),
   };
   return { ok: true, plan: deepFreeze(plan), blockers: [], warnings: negotiation?.warnings ?? [] };
 }

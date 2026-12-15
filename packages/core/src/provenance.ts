@@ -4,6 +4,7 @@ import type {
   JsonValue,
   PlanBudget,
   PlanSelection,
+  ExecutionMode,
   PlanTrialEntry,
   ResolvedDatasetRef,
   ResolvedGraderRef,
@@ -61,6 +62,8 @@ export function frozenPlanDigest(input: {
   seed?: string;
   datasets?: ResolvedDatasetRef[];
   graders?: ResolvedGraderRef[];
+  mode?: ExecutionMode;
+  hostPolicyName?: string;
 }): string {
   return sha256Json({
     suiteHash: input.suiteHash,
@@ -73,6 +76,8 @@ export function frozenPlanDigest(input: {
     ...(input.seed ? { seed: input.seed } : {}),
     ...(input.datasets?.length ? { datasets: input.datasets } : {}),
     ...(input.graders?.length ? { graders: input.graders } : {}),
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.hostPolicyName ? { hostPolicyName: input.hostPolicyName } : {}),
   } as unknown as JsonValue);
 }
 
