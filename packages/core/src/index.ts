@@ -34,4 +34,5 @@ export * from "./engine.js";
 export * from "./authoring.js";
 export * from "./replay.js";
 export * from "./isolation.js";
+export * from "./lineage.js";
 export * from "./host/standalone.js";

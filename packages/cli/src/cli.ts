@@ -30,6 +30,13 @@ import {
   revokeRecording,
   captureFromSession,
   calibrateRubric,
+  FileLineageRegistry,
+  WithdrawnArtifactError,
+  assertEligible,
+  checkEligibility,
+  derivationForRecording,
+  derivationForRegrade,
+  purgeArtifactsForSubject,
   compileTwoArmExperiment,
   loadDatasetAssets,
   planSuiteFile,
@@ -106,6 +113,9 @@ function usage(): string {
   evals replay run <recording.json> --suite <path> [--out <bundleDir>] [--fixture-revision REV] [--json]
   evals isolation run [--trial ID] [--json]
   evals judge calibrate <corpus.json> --judge-target <target.yaml> [--repeats N] [--min-cases N] [--min-agreement X] [--max-false-pass-rate X] [--max-score-spread X] [--out report.json] [--json]
+  evals lineage withdraw <subjectId> --registry <path> [--reason TEXT] [--json]
+  evals lineage status <subjectId> --registry <path> [--json]
+  evals lineage purge <subjectId> --registry <path> --dir <artifactDir> [--reason TEXT] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1380,6 +1390,11 @@ async function baselineCommand(parsed: Parsed): Promise<number> {
         if (!info?.isDirectory()) throw new CliError(`unknown run or bundle: ${target}`, 2);
         run = await importBundle(store, target);
       }
+      if (flag(parsed.flags, "lineage")) {
+        await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), run.runId).catch((error) => {
+          throw new CliError(error instanceof Error ? error.message : String(error), 1);
+        });
+      }
       const profileId = flag(parsed.flags, "profile") ?? run.profileId;
       const scopeKey = profileId
         ? `profile:${profileId}::suite:${run.suiteId}`
@@ -1619,6 +1634,11 @@ async function replayCommand(parsed: Parsed): Promise<number> {
       });
       await mkdir(dirname(out), { recursive: true });
       await writeFile(out, `${JSON.stringify(recording, null, 2)}\n`, "utf8");
+      if (flag(parsed.flags, "lineage")) {
+        await new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)).record(
+          derivationForRecording(recording, [out]),
+        );
+      }
       if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: recording }));
       else console.log(`recorded ${recording.recordingId} (${recording.calls.length} call(s)) -> ${out}`);
       return 0;
@@ -1642,8 +1662,16 @@ async function replayCommand(parsed: Parsed): Promise<number> {
       const suite = await loadSuite(suitePath);
       const task = suite.tasks.find((entry) => entry.id === (flag(parsed.flags, "task") ?? recording.taskId));
       if (!task) throw new CliError(`task not found in suite ${suitePath}`, 1);
+      if (flag(parsed.flags, "lineage")) {
+        await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), recording.recordingId);
+      }
       // Pure offline path: no target flag exists here and none is invoked.
       const evidence = regradeRecording({ recording, task, capabilities: AUTHORING_PREVIEW_CAPABILITIES });
+      if (flag(parsed.flags, "lineage")) {
+        await new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)).record(
+          derivationForRegrade(evidence, recording, flag(parsed.flags, "out") ? [flag(parsed.flags, "out")!] : undefined),
+        );
+      }
       const out = flag(parsed.flags, "out");
       if (out) await writeFile(out, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
       if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: evidence }));
@@ -1664,6 +1692,9 @@ async function replayCommand(parsed: Parsed): Promise<number> {
         fixtureRevision: flag(parsed.flags, "fixture-revision"),
         taskTurns: recordedTask.turns,
       });
+      if (flag(parsed.flags, "lineage")) {
+        await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), recording.recordingId);
+      }
       const before = await readFile(target, "utf8");
       const adapter = new ReplayTargetAdapter([recording], {
         ...(flag(parsed.flags, "fixture-revision") ? { fixtureRevision: flag(parsed.flags, "fixture-revision")! } : {}),
@@ -1686,7 +1717,7 @@ async function replayCommand(parsed: Parsed): Promise<number> {
     throw new CliError(`unknown replay action: ${action ?? ""} (expected create|revoke|regrade|run)`, 2);
   } catch (error) {
     if (error instanceof CliError) throw error;
-    if (error instanceof ReplayMismatchError) throw new CliError(error.message, 1);
+    if (error instanceof ReplayMismatchError || error instanceof WithdrawnArtifactError) throw new CliError(error.message, 1);
     throw error;
   }
 }
@@ -1756,6 +1787,61 @@ async function judgeCommand(parsed: Parsed): Promise<number> {
   return report.qualified ? 0 : 1;
 }
 
+async function lineageCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "status";
+  const subjectId = parsed.positionals[1];
+  const registryPath = flag(parsed.flags, "registry");
+  if (!subjectId || !registryPath) {
+    throw new CliError(`lineage ${action} requires <subjectId> --registry <path>`, 2);
+  }
+  const registry = new FileLineageRegistry(resolve(registryPath));
+  try {
+    if (action === "withdraw") {
+      const record = await registry.withdraw(subjectId, {
+        ...(flag(parsed.flags, "reason") ? { reason: flag(parsed.flags, "reason")! } : {}),
+        ...(flag(parsed.flags, "at") ? { at: flag(parsed.flags, "at")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: record }));
+      else console.log(`withdrawn ${subjectId} at ${record.withdrawnAt}`);
+      return 0;
+    }
+    if (action === "status") {
+      const withdrawal = await registry.withdrawalOf(subjectId);
+      const eligibility = await checkEligibility(registry, subjectId);
+      const dependents = await registry.dependentsOf(subjectId);
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: { subjectId, withdrawn: withdrawal ?? null, eligibility, dependents } }));
+      } else {
+        console.log(`${subjectId}: ${withdrawal ? `withdrawn at ${withdrawal.withdrawnAt}` : "active"} eligible=${eligibility.eligible} dependents=${dependents.join(", ") || "none"}`);
+      }
+      return 0;
+    }
+    if (action === "purge") {
+      const dir = flag(parsed.flags, "dir");
+      if (!dir) throw new CliError("lineage purge requires --dir <artifactDir>", 2);
+      const base = resolve(dir);
+      const purger = {
+        async purge(path: string) {
+          const target = resolve(base, path);
+          if (target !== base && !target.startsWith(`${base}/`)) throw new Error(`artifact path escapes purge dir: ${path}`);
+          await rm(target, { force: true });
+        },
+      };
+      const result = await purgeArtifactsForSubject(registry, purger, subjectId, {
+        ...(flag(parsed.flags, "reason") ? { reason: flag(parsed.flags, "reason")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: result.failures.length === 0, data: result }));
+      else console.log(`purge ${subjectId}: purged ${result.purged.length} failure(s) ${result.failures.length} invalidated ${result.invalidatedResults.join(", ") || "none"}`);
+      return result.failures.length === 0 ? 0 : 1;
+    }
+    throw new CliError(`unknown lineage action: ${action} (expected withdraw|status|purge)`, 2);
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if (error instanceof WithdrawnArtifactError) throw new CliError(error.message, 1);
+    throw error;
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1781,6 +1867,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return isolationCommand(parsed);
     case "judge":
       return judgeCommand(parsed);
+    case "lineage":
+      return lineageCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":

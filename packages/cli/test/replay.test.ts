@@ -156,3 +156,25 @@ describe("evals compare controlled agreement (EVL-15)", () => {
     expect(logs.join("\n")).toContain("controlled: yes (identical)");
   });
 });
+
+describe("evals lineage withdrawal gates replay (EVL-20)", () => {
+  it("records lineage on create, then denies regrade after withdrawal", async () => {
+    const { dir, suitePath, bundle } = await setup();
+    const recordingPath = join(dir, "recording.json");
+    const registryPath = join(dir, "lineage.json");
+    expect(
+      await main(["replay", "create", bundle, "--suite", suitePath, "--task", "book", "--out", recordingPath, "--fixture-revision", "fx-1", "--lineage", registryPath, "--json"]),
+    ).toBe(0);
+    const recordingId = jsonLogs().data.recordingId as string;
+    expect(await main(["replay", "regrade", recordingPath, "--suite", suitePath, "--lineage", registryPath, "--json"])).toBe(0);
+    expect(jsonLogs().data.passed).toBe(true);
+
+    expect(await main(["lineage", "withdraw", recordingId, "--registry", registryPath, "--reason", "fixture recalled", "--json"])).toBe(0);
+    await expect(
+      main(["replay", "regrade", recordingPath, "--suite", suitePath, "--lineage", registryPath]),
+    ).rejects.toThrow(/withdrawn/);
+    expect(await main(["lineage", "status", recordingId, "--registry", registryPath, "--json"])).toBe(0);
+    expect(jsonLogs().data.withdrawn.reason).toBe("fixture recalled");
+    expect(jsonLogs().data.eligibility.eligible).toBe(false);
+  });
+});
