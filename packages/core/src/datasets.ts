@@ -20,6 +20,9 @@ export interface RegisterDatasetInput {
   filename?: string;
   rowCount?: number;
   metadata?: JsonObject;
+  digest?: string;
+  rowIds?: string[];
+  supersededRowIds?: string[];
   now?: string;
 }
 
@@ -55,6 +58,9 @@ export async function registerDataset(
     format: input.format,
     rowCount: input.rowCount ?? countRows(typeof input.content === "string" ? input.content : "", input.format),
     sizeBytes: bytes.byteLength,
+    ...(input.digest ? { digest: input.digest } : {}),
+    ...(input.rowIds ? { rowIds: input.rowIds } : {}),
+    ...(input.supersededRowIds?.length ? { supersededRowIds: input.supersededRowIds } : {}),
     ...(input.metadata ? { metadata: input.metadata } : {}),
     createdAt: input.now ?? new Date().toISOString(),
   };
@@ -391,10 +397,23 @@ export async function publishDatasetRevision(
 ): Promise<DatasetRecord> {
   let previousRowIds = input.previousRowIds;
   if (!previousRowIds) {
-    const existing = (await store.listDatasets())
-      .filter((record) => record.name === input.name)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    previousRowIds = existing[0]?.rowIds;
+    // History = every row id known from *other* revisions of this dataset:
+    // their published rowIds plus rows they superseded. Excluding the
+    // version being published makes idempotent re-publish validate against
+    // earlier revisions (e.g. v2 superseding q1 from v1) instead of against
+    // v2 itself, whose rowIds no longer contain q1.
+    const history = (await store.listDatasets()).filter(
+      (record) => record.name === input.name && record.version !== input.version,
+    );
+    const known = [
+      ...new Set(
+        history.flatMap((record) => [
+          ...(record.rowIds ?? []),
+          ...(record.supersededRowIds ?? []),
+        ]),
+      ),
+    ];
+    previousRowIds = known.length ? known : undefined;
   }
   const preview = previewDatasetImport({
     content: input.content,
@@ -411,18 +430,8 @@ export async function publishDatasetRevision(
     ...input,
     rowCount: preview.rows.length,
     metadata,
-    // registerDataset derives digest-bearing fields below via metadata merge in stores;
-    // top-level fields are set by re-saving through the compat path.
-  }).then(async (record) => {
-    const published: DatasetRecord = {
-      ...record,
-      digest: preview.digest,
-      rowIds: preview.rowIds,
-      supersededRowIds: preview.supersededRowIds,
-    };
-    if (published.supersededRowIds?.length || published.digest) {
-      await store.saveDataset(published);
-    }
-    return published;
+    digest: preview.digest,
+    rowIds: preview.rowIds,
+    supersededRowIds: preview.supersededRowIds,
   });
 }
