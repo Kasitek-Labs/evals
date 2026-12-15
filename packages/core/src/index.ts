@@ -32,4 +32,5 @@ export * from "./managed-runtime.js";
 export * from "./engine.js";
 export * from "./authoring.js";
 export * from "./replay.js";
+export * from "./isolation.js";
 export * from "./host/standalone.js";

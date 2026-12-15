@@ -23,6 +23,8 @@ import {
   ReplayMismatchError,
   assertRecordingUsable,
   ReplayTargetAdapter,
+  DEFAULT_ISOLATION_SCENARIO,
+  runIsolationScenario,
   createRecording,
   regradeRecording,
   revokeRecording,
@@ -100,6 +102,7 @@ function usage(): string {
   evals replay revoke <recording.json> [--at ISO] [--json]
   evals replay regrade <recording.json> --suite <path> [--task <id>] [--out <evidence.json>] [--json]
   evals replay run <recording.json> --suite <path> [--out <bundleDir>] [--fixture-revision REV] [--json]
+  evals isolation run [--trial ID] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1662,6 +1665,26 @@ async function replayCommand(parsed: Parsed): Promise<number> {
   }
 }
 
+async function isolationCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "run";
+  if (action !== "run") throw new CliError(`unknown isolation action: ${action} (expected run)`, 2);
+  const result = await runIsolationScenario({
+    config: {
+      ...DEFAULT_ISOLATION_SCENARIO,
+      ...(flag(parsed.flags, "trial") ? { trialId: flag(parsed.flags, "trial")! } : {}),
+    },
+  });
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: result.verdict === "isolated", data: result }));
+  } else {
+    console.log(`isolation ${result.trialId}: ${result.verdict} (${result.checks.filter((c) => c.status === "passed").length}/${result.checks.length} checks passed, ${result.unauthorizedWrites} unauthorized write attempt(s))`);
+    for (const check of result.checks) {
+      console.log(`  ${check.status.padEnd(12)} ${check.id} — ${check.detail}`);
+    }
+  }
+  return result.verdict === "violated" ? 1 : 0;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1683,6 +1706,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return suiteCommand(parsed);
     case "replay":
       return replayCommand(parsed);
+    case "isolation":
+      return isolationCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":
