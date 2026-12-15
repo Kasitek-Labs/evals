@@ -554,15 +554,50 @@ export interface AnnotationRecord {
   updatedAt: string;
 }
 
+/** Typed expectation attached to a dataset row (grading-side only; never sent to a target). */
+export interface DatasetExpectedObservation {
+  kind: "text" | "tool_calls" | "json_schema" | "outcome" | "rubric";
+  contains?: string[];
+  exact?: string;
+  mustCall?: string[];
+  mustNotCall?: string[];
+  schema?: JsonObject;
+  state?: JsonObject;
+  criteria?: string;
+}
+
+export interface DatasetRow {
+  id: string;
+  input: JsonObject;
+  expected?: DatasetExpectedObservation[];
+  supersedes?: string;
+  metadata?: JsonObject;
+}
+
+export interface DatasetImportDiagnostic {
+  /** 1-based row position in the submitted content. */
+  row: number;
+  id?: string;
+  field: string;
+  code: string;
+  message: string;
+}
+
 export interface DatasetRecord {
   id: string;
   name: string;
   version: string;
   contentHash: string;
   artifactUri: string;
-  format: "jsonl" | "yaml" | "files";
+  format: "jsonl" | "yaml" | "files" | "json" | "csv";
   rowCount: number;
   sizeBytes: number;
+  /** Canonical digest over sorted stable row IDs (EVL-05). */
+  digest?: string;
+  /** Stable row ids in published order. */
+  rowIds?: string[];
+  /** Row ids from earlier revisions that published rows supersede. */
+  supersededRowIds?: string[];
   metadata?: JsonObject;
   createdAt: string;
 }
