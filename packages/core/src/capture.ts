@@ -1,9 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import {
   ATIF_SCHEMA_VERSION,
-  normalizeToAtifTrajectory,
   type AtifObservationResult,
   type AtifStep,
   type AtifToolCall,
@@ -20,6 +20,17 @@ import {
 import { AgentServerClient } from "./agent-server.js";
 import { loadSuite, validateSuite } from "./loader.js";
 
+export interface RedactionReportEntry {
+  path: string;
+  kind: "secret-key" | "pattern";
+  count: number;
+}
+
+export interface RedactionReport {
+  redactions: RedactionReportEntry[];
+  count: number;
+}
+
 export interface CaptureResult {
   task: TaskSpec;
   suite: SuiteSpec;
@@ -28,6 +39,20 @@ export interface CaptureResult {
   sessionId?: string;
   runId?: string;
   redactions: number;
+  redactionReport: RedactionReport;
+  sourceCaptureId: string;
+  incidentRef?: string;
+}
+
+export class CaptureBlockedError extends Error {
+  readonly code = "CAPTURE_BLOCKED";
+  readonly paths: string[];
+
+  constructor(message: string, paths: string[] = []) {
+    super(message);
+    this.name = "CaptureBlockedError";
+    this.paths = paths;
+  }
 }
 
 export interface CaptureFromSessionOptions {
@@ -40,6 +65,8 @@ export interface CaptureFromSessionOptions {
   expected?: string;
   runId?: string;
   tags?: string[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
 }
 
 export interface CaptureFromTrialOptions {
@@ -49,6 +76,8 @@ export interface CaptureFromTrialOptions {
   title?: string;
   expected?: string;
   tags?: string[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
 }
 
 const SECRET_KEY = /(api[-_]?key|token|secret|password|passwd|authorization|cookie)/i;
@@ -62,6 +91,7 @@ const TEXT_RULES: Array<[RegExp, string]> = [
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[redacted-key]"],
   [/\b\d{3}-\d{2}-\d{4}\b/g, "[redacted-ssn]"],
   [/\b(api[-_]?key|token|secret|password|passwd|authorization)\s*[:=]\s*["']?[^"'\s,}]{4,}/gi, "$1=[redacted]"],
+  [/([?&](?:api[-_]?key|access[-_]?token|token|key|secret|signature|auth)=)[^&\s"']+/gi, "$1[redacted]"],
   [/\b\+?\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g, "[redacted-phone]"],
 ];
 
@@ -98,31 +128,49 @@ function sanitizeText(value: string): { text: string; redactions: number } {
   return { text, redactions };
 }
 
-export function sanitizeCaptureValue(value: unknown): { value: unknown; redactions: number } {
+export function sanitizeCaptureValueWithReport(
+  value: unknown,
+  basePath = "",
+): { value: unknown; redactions: number; report: RedactionReportEntry[] } {
+  const entries = new Map<string, RedactionReportEntry>();
   let redactions = 0;
-  const walk = (input: unknown): unknown => {
+  const record = (path: string, kind: RedactionReportEntry["kind"], count: number) => {
+    const key = `${path} ${kind}`;
+    const existing = entries.get(key);
+    if (existing) existing.count += count;
+    else entries.set(key, { path, kind, count });
+    redactions += count;
+  };
+  const walk = (input: unknown, path: string): unknown => {
     if (typeof input === "string") {
       const result = sanitizeText(input);
-      redactions += result.redactions;
+      if (result.redactions > 0) record(path || "/", "pattern", result.redactions);
       return result.text;
     }
-    if (Array.isArray(input)) return input.map((item) => walk(item));
+    if (Array.isArray(input)) return input.map((item, index) => walk(item, `${path}/${index}`));
     if (!input || typeof input !== "object") return input;
     const output: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(input)) {
-      if (SECRET_KEY.test(key) && typeof item === "string") {
+      const childPath = `${path}/${key}`;
+      if (SECRET_KEY.test(key) && typeof item === "string" && item.length > 0) {
         output[key] = "[redacted]";
-        redactions += 1;
+        record(childPath, "secret-key", 1);
       } else if (SECRET_KEY.test(key) && item && typeof item === "object") {
         output[key] = "[redacted]";
-        redactions += 1;
+        record(childPath, "secret-key", 1);
       } else {
-        output[key] = walk(item);
+        output[key] = walk(item, childPath);
       }
     }
     return output;
   };
-  return { value: walk(value), redactions };
+  const sanitized = walk(value, basePath);
+  return { value: sanitized, redactions, report: [...entries.values()] };
+}
+
+export function sanitizeCaptureValue(value: unknown): { value: unknown; redactions: number } {
+  const { value: sanitized, redactions } = sanitizeCaptureValueWithReport(value);
+  return { value: sanitized, redactions };
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -369,8 +417,244 @@ async function saveCapturedTask(
   return { suite: next, atifPath };
 }
 
-function taskDescription(source: string, runId: string | undefined, trial?: number): string {
-  return `Captured from ${source}${runId ? ` · run ${runId}` : ""}${trial !== undefined ? ` · trial ${trial}` : ""}. Redacted and replayable.`;
+
+export interface CaptureTransformInput {
+  messages: unknown[];
+  events?: unknown[];
+  finalOutput?: string;
+  status?: string;
+  error?: string;
+  metrics?: Partial<TrialMetrics>;
+  agentName?: string;
+  model?: string;
+  sessionId?: string;
+  runId?: string;
+  trial?: number;
+  taskId: string;
+  title?: string;
+  /** Explicit expected answer; never auto-derived from the captured output. */
+  expected?: string;
+  tags?: string[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
+  approvals?: unknown;
+  outcome?: unknown;
+  atifOverride?: unknown;
+}
+
+export interface CaptureTransformResult {
+  task: TaskSpec;
+  atif: AtifTrajectory;
+  redactionReport: RedactionReport;
+  sourceCaptureId: string;
+  incidentRef?: string;
+}
+
+const ATTACHMENT_KEY = /attachment|file[_-]?data|blob/i;
+
+function assertNoUnredactableAttachments(messages: unknown[]): void {
+  const paths: string[] = [];
+  const walk = (value: unknown, path: string): void => {
+    if (typeof value === "string") {
+      if (value.startsWith("data:")) paths.push(path);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => walk(item, `${path}/${index}`));
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    for (const [key, item] of Object.entries(value)) {
+      const childPath = `${path}/${key}`;
+      if (ATTACHMENT_KEY.test(key) && item !== undefined && item !== null && item !== "") {
+        paths.push(childPath);
+        continue;
+      }
+      walk(item, childPath);
+    }
+  };
+  walk(messages, "/messages");
+  if (paths.length > 0) {
+    throw new CaptureBlockedError(
+      `capture blocked by unredactable attachment(s) at ${paths.join(", ")}`,
+      paths,
+    );
+  }
+}
+
+/** Minimal-turn selection: user turns, substantive assistant turns, their tool results. */
+function minimalMessages(messages: unknown[]): unknown[] {
+  const keptCalls = new Set<string>();
+  for (const raw of messages) {
+    const message = object(raw);
+    if (message.role === "assistant") {
+      for (const rawCall of array(message.toolCalls)) {
+        const id = text(object(rawCall).callId ?? object(rawCall).id);
+        if (id) keptCalls.add(id);
+      }
+    }
+  }
+  return messages.filter((raw) => {
+    const message = object(raw);
+    const role = text(message.role);
+    const content = typeof message.content === "string" ? message.content : "";
+    if (role === "user") return content.trim().length > 0 || message.content !== undefined;
+    if (role === "assistant") {
+      return content.trim().length > 0 || array(message.toolCalls).length > 0;
+    }
+    if (role === "tool") {
+      const id = text(message.callId ?? message.call_id ?? message.toolCallId);
+      return keptCalls.has(id);
+    }
+    return false;
+  });
+}
+
+function remapCallIds(messages: unknown[], events: unknown[]): void {
+  const ids = new Map<string, string>();
+  let next = 0;
+  const mapId = (raw: unknown): string => {
+    const id = text(raw);
+    if (!id) return id;
+    let mapped = ids.get(id);
+    if (!mapped) {
+      next += 1;
+      mapped = `call-${next}`;
+      ids.set(id, mapped);
+    }
+    return mapped;
+  };
+  for (const raw of messages) {
+    const message = object(raw);
+    for (const rawCall of array(message.toolCalls)) {
+      const call = object(rawCall);
+      for (const field of ["callId", "id", "tool_call_id"] as const) {
+        if (typeof call[field] === "string") call[field] = mapId(call[field]);
+      }
+    }
+    for (const field of ["callId", "call_id", "toolCallId"] as const) {
+      if (typeof message[field] === "string") message[field] = mapId(message[field]);
+    }
+  }
+  for (const raw of events) {
+    const data = object(object(raw).data);
+    if (typeof data.callId === "string") data.callId = mapId(data.callId);
+  }
+}
+
+function opaqueId(prefix: string, ...parts: string[]): string {
+  return `${prefix}_${createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 24)}`;
+}
+
+/**
+ * Pure capture transform (EVL-18): fetched messages/events in, reviewable
+ * candidate task + ATIF out. No I/O, input never mutated, synthetic ids are
+ * consistent across every artifact, lineage is opaque, and the expected
+ * answer is never auto-approved from the captured output.
+ */
+export function transformCapturedSession(input: CaptureTransformInput): CaptureTransformResult {
+  const messages = structuredClone(input.messages) as unknown[];
+  const events = structuredClone(input.events ?? []) as unknown[];
+  assertNoUnredactableAttachments(messages);
+  const filtered = minimalMessages(messages);
+  remapCallIds(filtered, events);
+
+  const turnsRaw = turnsFromMessages(filtered);
+  if (turnsRaw.length === 0) {
+    throw new CaptureBlockedError("captured session has no user turns", ["/messages"]);
+  }
+  const callsRaw = mergeEventToolCalls(events, toolCallsFromMessages(filtered));
+  const finalOutputRaw =
+    input.finalOutput ??
+    [...filtered].reverse().map(object).map((m) => text(m.content)).find(Boolean) ??
+    "";
+  const statusRaw = (input.status ?? "completed").toLowerCase();
+  const status = statusRaw === "failed" ? "failed" : statusRaw === "cancelled" ? "cancelled" : "completed";
+
+  const sourceCaptureId =
+    input.sourceCaptureId ??
+    opaqueId("capture", input.sessionId ?? "", input.runId ?? "", input.taskId);
+  const syntheticSession = input.sessionId
+    ? `session-${createHash("sha256").update(input.sessionId).digest("hex").slice(0, 12)}`
+    : "session-captured";
+
+  const rawAtif =
+    input.atifOverride && typeof input.atifOverride === "object" && !Array.isArray(input.atifOverride)
+      ? (input.atifOverride as AtifTrajectory)
+      : atifFromMessages(filtered, callsRaw, {
+          agentName: input.agentName ?? "captured-agent",
+          ...(input.model ? { model: input.model } : {}),
+          sessionId: syntheticSession,
+          runId: sourceCaptureId,
+          metrics: input.metrics,
+        });
+
+  const entries: RedactionReportEntry[] = [];
+  const sanitize = (value: unknown, basePath: string) => {
+    const result = sanitizeCaptureValueWithReport(value, basePath);
+    entries.push(...result.report);
+    return result.value;
+  };
+  const sanitizedTurns = sanitize(turnsRaw, "/turns") as TaskSpec["turns"];
+  const sanitizedCalls = sanitize(callsRaw, "/referenceSolution/toolCalls") as ToolCallRecord[];
+  const sanitizedTranscript = sanitize(canonicalTranscript(filtered), "/referenceSolution/transcript") as CanonicalMessage[];
+  const sanitizedAtif = sanitize(rawAtif, "/trajectory") as AtifTrajectory;
+  const sanitizedFinalOutput = sanitize(finalOutputRaw, "/referenceSolution/finalOutput") as string;
+  const sanitizedExpected = input.expected ? (sanitize(input.expected, "/expected") as string) : undefined;
+  const sanitizedError = input.error ? (sanitize(input.error, "/referenceSolution/error") as string) : undefined;
+  const sanitizedApprovals = input.approvals !== undefined
+    ? (sanitize(input.approvals, "/referenceSolution/approvals") as never)
+    : undefined;
+  const sanitizedOutcome = input.outcome !== undefined
+    ? (sanitize(input.outcome, "/referenceSolution/outcome") as never)
+    : { state: {}, sideEffects: [] };
+
+  sanitizedAtif.session_id = syntheticSession;
+  sanitizedAtif.trajectory_id = sourceCaptureId;
+
+  let graders: TaskSpec["graders"];
+  try {
+    graders = gradersFor(sanitizedExpected, sanitizedCalls);
+  } catch (error) {
+    throw new CaptureBlockedError(error instanceof Error ? error.message : String(error), ["/graders"]);
+  }
+  const title = (
+    input.title ??
+    sanitizedTurns[0]?.content.slice(0, 80) ??
+    input.taskId
+  ).slice(0, 200);
+  const task: TaskSpec = {
+    id: input.taskId,
+    title,
+    description: `Captured ${sourceCaptureId}${input.incidentRef ? ` · incident ${input.incidentRef}` : ""}. Redacted and replayable.`,
+    tags: ["captured", ...(input.tags ?? [])],
+    polarity: "positive",
+    critical: true,
+    environment: { kind: "none" },
+    turns: sanitizedTurns,
+    graders,
+    referenceSolution: {
+      finalOutput: sanitizedFinalOutput,
+      transcript: sanitizedTranscript,
+      toolCalls: sanitizedCalls,
+      ...(sanitizedApprovals !== undefined ? { approvals: sanitizedApprovals } : {}),
+      ...(input.metrics ? { metrics: input.metrics } : {}),
+      outcome: sanitizedOutcome,
+      status,
+      ...(sanitizedError ? { error: sanitizedError } : {}),
+    },
+  };
+  const report: RedactionReport = {
+    redactions: entries,
+    count: entries.reduce((sum, entry) => sum + entry.count, 0),
+  };
+  return {
+    task,
+    atif: sanitizedAtif,
+    redactionReport: report,
+    sourceCaptureId,
+    ...(input.incidentRef ? { incidentRef: input.incidentRef } : {}),
+  };
 }
 
 export async function captureFromSession(options: CaptureFromSessionOptions): Promise<CaptureResult> {
@@ -379,139 +663,98 @@ export async function captureFromSession(options: CaptureFromSessionOptions): Pr
   const session = object(sessionPayload.session);
   const latestRun = object(sessionPayload.latestRun);
   const runId = options.runId ?? text(latestRun.id);
-  if (!runId) throw new Error(`session ${options.sessionId} has no run to capture`);
+  if (!runId) throw new CaptureBlockedError(`session ${options.sessionId} has no run to capture`, ["/runId"]);
   const runPayload = await client.run(runId);
   const run = object(runPayload.run);
   const events = array(runPayload.events);
   const state = object(run.state);
   const messages = array(state.messages).length > 0 ? array(state.messages) : array(sessionPayload.messages);
-  if (messages.length === 0) throw new Error(`session ${options.sessionId} has no messages`);
-  const turns = turnsFromMessages(array(sessionPayload.messages).length > 0 ? array(sessionPayload.messages) : messages);
-  if (turns.length === 0) {
+  if (messages.length === 0) throw new CaptureBlockedError(`session ${options.sessionId} has no messages`, ["/messages"]);
+  let turnSource = array(sessionPayload.messages).length > 0 ? array(sessionPayload.messages) : messages;
+  if (turnsFromMessages(turnSource).length === 0) {
     const prompt = text(object(run.input).prompt);
-    if (prompt) turns.push({ content: prompt });
+    if (prompt) turnSource = [...turnSource, { role: "user", content: prompt }];
   }
-  if (turns.length === 0) throw new Error(`session ${options.sessionId} has no user turns`);
-
-  const calls = mergeEventToolCalls(events, toolCallsFromMessages(messages));
   const output = object(run.output);
   const counters = object(output.counters ?? state.counters);
   const finalOutput = text(output.output)
     || [...messages].reverse().map(object).map((message) => text(message.content)).find(Boolean)
     || "";
-  const expected = options.expected ?? finalOutput;
-  const statusRaw = text(run.status).toLowerCase();
-  const status = statusRaw === "failed" ? "failed" : statusRaw === "cancelled" ? "cancelled" : "completed";
   const error = object(run.error).message ? text(object(run.error).message) : text(run.error);
   const metrics: Partial<TrialMetrics> = {
     turns: Number(counters.turns ?? 0),
-    toolCalls: Number(counters.toolCalls ?? calls.length),
+    toolCalls: Number(counters.toolCalls ?? 0),
     totalTokens: Number(counters.totalTokens ?? 0),
     costUsd: Number(counters.costUsd ?? 0),
     latencyMs: Math.max(0, Date.parse(text(run.updated_at)) - Date.parse(text(run.created_at))) || 0,
   };
-  const agentName = text(session.agent_name) || text(session.agentName) || "captured-agent";
-  const model = text(session.model) || undefined;
-  const rawAtif = atifFromMessages(messages, calls, {
-    agentName,
-    ...(model ? { model } : {}),
+  const transformed = transformCapturedSession({
+    messages: turnSource,
+    events,
+    finalOutput,
+    status: text(run.status),
+    ...(error ? { error } : {}),
+    metrics,
+    agentName: text(session.agent_name) || text(session.agentName) || "captured-agent",
+    ...(text(session.model) ? { model: text(session.model) } : {}),
     sessionId: options.sessionId,
     runId,
-    metrics,
+    taskId: options.taskId,
+    title: options.title ?? text(session.title) ?? undefined,
+    expected: options.expected,
+    tags: options.tags,
+    sourceCaptureId: options.sourceCaptureId,
+    incidentRef: options.incidentRef,
   });
-  const sanitizedAtif = sanitizeCaptureValue(rawAtif);
-  const sanitizedTranscript = sanitizeCaptureValue(canonicalTranscript(messages));
-  const sanitizedCalls = sanitizeCaptureValue(calls);
-  const sanitizedTurns = sanitizeCaptureValue(turns);
-  const turnValues = sanitizedTurns.value as TaskSpec["turns"];
-  const sanitizedExpected = expected ? sanitizeCaptureValue(expected).value as string : undefined;
-  const task: TaskSpec = {
-    id: options.taskId,
-    title: (options.title ?? (text(session.title) || turnValues[0]?.content.slice(0, 80) || options.taskId)).slice(0, 200),
-    description: taskDescription(`session ${options.sessionId}`, runId),
-    tags: ["captured", "production", ...(options.tags ?? [])],
-    polarity: "positive",
-    critical: true,
-    turns: turnValues,
-    graders: gradersFor(sanitizedExpected, sanitizedCalls.value as ToolCallRecord[]),
-    referenceSolution: {
-      finalOutput: sanitizeCaptureValue(finalOutput).value as string,
-      transcript: sanitizedTranscript.value as CanonicalMessage[],
-      toolCalls: sanitizedCalls.value as ToolCallRecord[],
-      metrics,
-      outcome: { state: {}, sideEffects: [] },
-      status,
-      ...(error ? { error: sanitizeCaptureValue(error).value as string } : {}),
-    },
-  };
-  const saved = await saveCapturedTask(options.suitePath, task, sanitizedAtif.value as AtifTrajectory);
+  const saved = await saveCapturedTask(options.suitePath, transformed.task, transformed.atif);
   return {
-    task,
+    task: transformed.task,
     suite: saved.suite,
     suitePath: options.suitePath,
     atifPath: saved.atifPath,
     sessionId: options.sessionId,
     runId,
-    redactions: sanitizedAtif.redactions + sanitizedTranscript.redactions + sanitizedCalls.redactions + sanitizedTurns.redactions,
+    redactions: transformed.redactionReport.count,
+    redactionReport: transformed.redactionReport,
+    sourceCaptureId: transformed.sourceCaptureId,
+    ...(transformed.incidentRef ? { incidentRef: transformed.incidentRef } : {}),
   };
 }
 
 export async function captureFromTrial(options: CaptureFromTrialOptions): Promise<CaptureResult> {
   const trial = options.trial;
-  const transcript = trial.execution.transcript ?? [];
-  const turns = turnsFromMessages(transcript);
-  if (turns.length === 0) throw new Error(`trial ${trial.taskId}#${trial.trial} has no user turn`);
-  const expected = options.expected ?? trial.execution.finalOutput ?? "";
-  const calls = trial.execution.toolCalls ?? [];
-  const metrics = trial.execution.metrics;
-  const rawAtif = trial.execution.trajectory && !Array.isArray(trial.execution.trajectory)
-    ? trial.execution.trajectory as AtifTrajectory
-    : normalizeToAtifTrajectory(trial.execution.trajectory, {
-      agent: { name: trial.targetId },
-      trajectoryId: `${trial.runId}:${trial.taskId}:${trial.trial}`,
-      transcript,
-      toolCalls: calls,
-      approvals: trial.execution.approvals,
-      metrics,
-    });
-  const sanitizedAtif = sanitizeCaptureValue(rawAtif);
-  const sanitizedTranscript = sanitizeCaptureValue(transcript);
-  const sanitizedCalls = sanitizeCaptureValue(calls);
-  const sanitizedTurns = sanitizeCaptureValue(turns);
-  const sanitizedApprovals = sanitizeCaptureValue(trial.execution.approvals);
-  const sanitizedOutcome = sanitizeCaptureValue(trial.execution.environmentOutcome);
-  const sanitizedExpected = expected ? sanitizeCaptureValue(expected).value as string : undefined;
-  const task: TaskSpec = {
-    id: options.taskId,
-    title: (options.title ?? trial.taskTitle).slice(0, 200),
-    description: taskDescription(`trial ${trial.taskId}#${trial.trial}`, trial.runId, trial.trial),
-    tags: ["captured", "regression", ...(options.tags ?? [])],
-    polarity: "positive",
-    critical: true,
-    turns: sanitizedTurns.value as TaskSpec["turns"],
-    graders: gradersFor(sanitizedExpected, sanitizedCalls.value as ToolCallRecord[]),
-    referenceSolution: {
-      finalOutput: sanitizeCaptureValue(expected).value as string,
-      transcript: sanitizedTranscript.value as CanonicalMessage[],
-      toolCalls: sanitizedCalls.value as ToolCallRecord[],
-      approvals: sanitizedApprovals.value as typeof trial.execution.approvals,
-      metrics,
-      ...(trial.execution.environmentOutcome
-        ? { outcome: sanitizedOutcome.value as typeof trial.execution.environmentOutcome }
-        : {}),
-      status: trial.status,
-      ...(trial.error ? { error: sanitizeCaptureValue(trial.error).value as string } : {}),
-    },
-  };
-  const saved = await saveCapturedTask(options.suitePath, task, sanitizedAtif.value as AtifTrajectory);
+  const transformed = transformCapturedSession({
+    messages: trial.execution.transcript ?? [],
+    finalOutput: trial.execution.finalOutput,
+    status: trial.status,
+    ...(trial.error ? { error: trial.error } : {}),
+    metrics: trial.execution.metrics,
+    agentName: trial.targetId,
+    runId: trial.runId,
+    trial: trial.trial,
+    taskId: options.taskId,
+    title: options.title ?? trial.taskTitle,
+    expected: options.expected,
+    tags: ["regression", ...(options.tags ?? [])],
+    sourceCaptureId: options.sourceCaptureId,
+    incidentRef: options.incidentRef,
+    approvals: trial.execution.approvals,
+    outcome: trial.execution.environmentOutcome,
+    atifOverride:
+      trial.execution.trajectory && !Array.isArray(trial.execution.trajectory)
+        ? trial.execution.trajectory
+        : undefined,
+  });
+  const saved = await saveCapturedTask(options.suitePath, transformed.task, transformed.atif);
   return {
-    task,
+    task: transformed.task,
     suite: saved.suite,
     suitePath: options.suitePath,
     atifPath: saved.atifPath,
     runId: trial.runId,
-    redactions: sanitizedAtif.redactions + sanitizedTranscript.redactions + sanitizedCalls.redactions + sanitizedTurns.redactions,
+    redactions: transformed.redactionReport.count,
+    redactionReport: transformed.redactionReport,
+    sourceCaptureId: transformed.sourceCaptureId,
+    ...(transformed.incidentRef ? { incidentRef: transformed.incidentRef } : {}),
   };
 }
-
-

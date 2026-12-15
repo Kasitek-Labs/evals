@@ -2213,17 +2213,25 @@ export function createUiServer(options = {}) {
         const connections = await core.loadConnections(connectionsPath(root));
         const connection = connections.find((item) => item.id === connectionId || item.label === connectionId);
         if (!connection) return send(response, 404, { error: "connection not found" });
-        const capture = await core.captureFromSession({
-          baseUrl: connection.baseUrl,
-          apiKey: connection.apiKey,
-          sessionId,
-          suitePath: suiteAbs,
-          taskId,
-          ...(input.title ? { title: String(input.title) } : {}),
-          ...(input.expected ? { expected: String(input.expected) } : {}),
-          ...(input.runId ? { runId: String(input.runId) } : {}),
-        });
-        return send(response, 201, { capture });
+        try {
+          const capture = await core.captureFromSession({
+            baseUrl: connection.baseUrl,
+            apiKey: connection.apiKey,
+            sessionId,
+            suitePath: suiteAbs,
+            taskId,
+            ...(input.title ? { title: String(input.title) } : {}),
+            ...(input.expected ? { expected: String(input.expected) } : {}),
+            ...(input.runId ? { runId: String(input.runId) } : {}),
+            ...(input.incidentRef ? { incidentRef: String(input.incidentRef) } : {}),
+          });
+          return send(response, 201, { capture });
+        } catch (error) {
+          if (error?.code === "CAPTURE_BLOCKED") {
+            return send(response, 400, { error: error.message, code: error.code, paths: error.paths ?? [] });
+          }
+          throw error;
+        }
       }
 
       if (url.pathname === "/api/captures/trial" && request.method === "POST") {
@@ -2243,14 +2251,22 @@ export function createUiServer(options = {}) {
         const trials = await store.listTrials(runId);
         const trial = trials.find((item) => item.taskId === taskId && item.trial === Number(input.trial ?? 1));
         if (!trial) return send(response, 404, { error: "trial not found" });
-        const capture = await core.captureFromTrial({
-          trial,
-          suitePath: suiteAbs,
-          taskId: newTaskId,
-          ...(input.title ? { title: String(input.title) } : {}),
-          ...(input.expected ? { expected: String(input.expected) } : {}),
-        });
-        return send(response, 201, { capture });
+        try {
+          const capture = await core.captureFromTrial({
+            trial,
+            suitePath: suiteAbs,
+            taskId: newTaskId,
+            ...(input.title ? { title: String(input.title) } : {}),
+            ...(input.expected ? { expected: String(input.expected) } : {}),
+            ...(input.incidentRef ? { incidentRef: String(input.incidentRef) } : {}),
+          });
+          return send(response, 201, { capture });
+        } catch (error) {
+          if (error?.code === "CAPTURE_BLOCKED") {
+            return send(response, 400, { error: error.message, code: error.code, paths: error.paths ?? [] });
+          }
+          throw error;
+        }
       }
 
       if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });

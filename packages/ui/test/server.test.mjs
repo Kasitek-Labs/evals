@@ -730,6 +730,7 @@ describe("Evals UI server", () => {
           taskId: "capture-failed",
           trial: 1,
           newTaskId: "captured-ui-task",
+          expected: "I cannot help with that.",
           suitePath,
         }),
       });
