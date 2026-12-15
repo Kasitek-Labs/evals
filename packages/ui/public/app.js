@@ -3891,7 +3891,33 @@ function renderBuilderToolConfigs() {
       renderBuilderPreview();
     });
     const credText = tool.hasCredentials ? ` \u00b7 credentials: ${tool.credentialNames.join(", ")}` : "";
-    label.append(box, el("span", "builder-check-main", `${tool.name} (${tool.kind})`), el("span", "builder-check-sub", `${tool.description || ""}${credText}`));
+    const destinationInput = document.createElement("input");
+    destinationInput.type = "text";
+    destinationInput.placeholder = "Destination tool ID (server-owned)";
+    destinationInput.autocomplete = "off";
+    destinationInput.className = "builder-destination-input";
+    destinationInput.setAttribute("aria-label", `Destination tool ID for ${tool.name}`);
+    const existingBinding = (draft.agent.toolBindings || []).find((entry) => entry.toolConfigId === tool.id);
+    destinationInput.value = existingBinding?.destinationToolId || "";
+    destinationInput.addEventListener("input", () => {
+      draft.agent.toolBindings = draft.agent.toolBindings || [];
+      const value = destinationInput.value.trim();
+      const index = draft.agent.toolBindings.findIndex((entry) => entry.toolConfigId === tool.id);
+      if (!value) {
+        if (index >= 0) draft.agent.toolBindings.splice(index, 1);
+      } else if (index >= 0) {
+        draft.agent.toolBindings[index] = { ...draft.agent.toolBindings[index], destinationToolId: value };
+      } else {
+        draft.agent.toolBindings.push({
+          toolConfigId: tool.id,
+          destinationToolId: value,
+          destinationFingerprint: "",
+          state: "verified",
+        });
+      }
+      state.builderDirty = true;
+    });
+    label.append(box, el("span", "builder-check-main", `${tool.name} (${tool.kind})`), el("span", "builder-check-sub", `${tool.description || ""}${credText}`), destinationInput);
     host.appendChild(label);
   }
   for (const id of draft.agent.toolConfigIds) {

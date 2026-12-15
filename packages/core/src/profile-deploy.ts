@@ -241,12 +241,36 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
   }
 
   const catalogToolNames = new Set<string>();
+  let serverToolsCache: Array<Record<string, unknown>> | undefined;
+  const serverTools = async (): Promise<Array<Record<string, unknown>> | undefined> => {
+    if (!serverToolsCache) {
+      serverToolsCache = await client.tools().catch(() => undefined);
+    }
+    return serverToolsCache;
+  };
   for (const toolConfigId of stored.agent.toolConfigIds ?? []) {
+    const binding = (stored.agent.toolBindings ?? []).find((entry) => entry.toolConfigId === toolConfigId);
+    const vaultTool = options.store
+      ? await options.store.getToolConfig(toolConfigId).catch(() => undefined)
+      : undefined;
+    if (vaultTool) catalogToolNames.add(vaultTool.name);
+    if (binding) {
+      const destinations = await serverTools();
+      const found = destinations?.find((row) => textValue(row.id) === binding.destinationToolId);
+      push(
+        `toolConfig:${vaultTool?.name ?? binding.destinationToolId}`,
+        Boolean(found),
+        found
+          ? `server-owned tool bound (${binding.destinationToolId})`
+          : `bound destination tool ${binding.destinationToolId} missing on this server — set up the destination tool, then rebind`,
+      );
+      continue;
+    }
     if (!options.store) {
       push(`toolConfig:${toolConfigId}`, false, `tool config ${toolConfigId} needs the vault store to verify — create it in Settings`);
       continue;
     }
-    const tool = await options.store.getToolConfig(toolConfigId).catch(() => undefined);
+    const tool = vaultTool;
     if (tool) catalogToolNames.add(tool.name);
     push(
       `toolConfig:${tool?.name ?? toolConfigId}`,
@@ -437,6 +461,20 @@ export async function deployStoredProfile(
     if (toolConfigIds.length > 0) {
       emit("Configuring tools", 26, `Creating ${toolConfigIds.length} tool(s) on server`);
       for (const toolConfigId of toolConfigIds) {
+        const binding = (stored.agent.toolBindings ?? []).find(
+          (entry) => entry.toolConfigId === toolConfigId,
+        );
+        if (binding) {
+          const destinations = await client.tools().catch(() => undefined);
+          const found = destinations?.find((row) => textValue(row.id) === binding.destinationToolId);
+          if (!found) {
+            throw new Error(
+              `bound destination tool ${binding.destinationToolId} not found on this server — set up the destination tool first`,
+            );
+          }
+          serverToolIds.push(binding.destinationToolId);
+          continue;
+        }
         const resolved = await resolveToolConfigCredentials(store, toolConfigId);
         if (!resolved) throw new Error(`tool config not found in vault: ${toolConfigId}`);
         const existing = (await client.tools()).find((item) => textValue(item.name) === resolved.name);

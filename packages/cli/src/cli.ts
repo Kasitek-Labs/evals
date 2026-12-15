@@ -32,6 +32,8 @@ import {
   importFileProfile,
   importFileProfiles,
   inventoryToolProfiles,
+  rollbackToolBindings,
+  switchVerifiedTools,
   importProfileBundle,
   listConnectedAgents,
   listManagedRuntimes,
@@ -100,6 +102,8 @@ function usage(): string {
   evals profile export <id> [--out DIR_OR_ZIP] [--json]
   evals profile apply <fileOrProfileId> --connection <id> [--set-credential name=value] [--preflight-only] [--json]
   evals profile inventory [profileId] --connection <id> [--out <file>] [--json]
+  evals profile switch <profileId> --connection <id> --map <toolConfigId>=<destinationToolId> [--map ...] [--json]
+  evals profile rollback <profileId> [--tool <toolConfigId>] [--json]
   evals runtime start [--keep] [--json]
   evals runtime list [--json]
   evals runtime stop <id> [--keep-volumes] [--json]
@@ -323,6 +327,55 @@ async function profileCommand(parsed: Parsed): Promise<number> {
     if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
     else console.log(`applied ${result.profileId} -> agent ${result.agentId} v${result.version} (${result.createdAgent ? "created" : result.createdVersion ? "new version" : "unchanged"})`);
     return 0;
+  }
+
+  if (action === "switch") {
+    const target = parsed.positionals[1];
+    const connectionId = flag(parsed.flags, "connection");
+    if (!target || !connectionId) throw new CliError("profile switch requires <profileId> and --connection <id>", 2);
+    const mappings = flagAll(parsed.flags, "map").map((entry) => {
+      const separator = entry.indexOf("=");
+      if (separator <= 0) throw new CliError(`invalid --map (expected toolConfigId=destinationToolId): ${entry}`, 2);
+      return { toolConfigId: entry.slice(0, separator), destinationToolId: entry.slice(separator + 1) };
+    });
+    if (mappings.length === 0) throw new CliError("profile switch requires at least one --map toolConfigId=destinationToolId", 2);
+    const { store } = await openProfileStore(parsed.flags);
+    try {
+      const connection = (await loadConnections()).find((item) => item.id === connectionId);
+      if (!connection) throw new CliError(`connection not found: ${connectionId}`, 2);
+      const client = new AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
+      const result = await switchVerifiedTools({ store, connection, client, profileId: target, mappings });
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: result }));
+      } else {
+        console.log(`switched ${result.bindings.length} tool binding(s) for ${target} (revision ${result.profile.revision}${result.createdRevision ? "" : ", unchanged"})`);
+      }
+      return 0;
+    } finally {
+      store.close();
+    }
+  }
+
+  if (action === "rollback") {
+    const target = parsed.positionals[1];
+    if (!target) throw new CliError("profile rollback requires <profileId>", 2);
+    const { store } = await openProfileStore(parsed.flags);
+    try {
+      const toolIds = flagAll(parsed.flags, "tool");
+      const result = await rollbackToolBindings({
+        store,
+        profileId: target,
+        ...(toolIds.length ? { toolConfigIds: toolIds } : {}),
+      });
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: result }));
+      } else {
+        console.log(`rolled back tool bindings for ${target} (revision ${result.profile.revision})`);
+      }
+      return 0;
+    } finally {
+      store.close();
+    }
   }
 
   if (action === "inventory") {

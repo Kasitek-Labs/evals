@@ -597,6 +597,22 @@ export interface FeatureRequirements {
 
 export type AgentProfileSource = "manual" | "import" | "file" | "export";
 
+/**
+ * Verified binding from a vault tool config to a server-owned tool on a
+ * destination Agents server (AGT-17). References and fingerprints only:
+ * never credential values.
+ */
+export interface ToolBinding {
+  toolConfigId: string;
+  destinationToolId: string;
+  destinationFingerprint: string;
+  state: "verified" | "switched";
+  previousDestinationToolId?: string;
+  previousDestinationFingerprint?: string;
+  switchedRevision?: number;
+  mappedAt?: string;
+}
+
 export interface StoredAgentConfig {
   name: string;
   instructions: string;
@@ -605,6 +621,8 @@ export interface StoredAgentConfig {
   tools?: JsonObject[];
   /** Vault tool-config ids selected for this profile; resolved and pushed to the server at deploy time. */
   toolConfigIds?: string[];
+  /** Verified destination bindings for vault tool configs (AGT-17). */
+  toolBindings?: ToolBinding[];
   /** Per-agent web search provider override; falls back to the server workspace default. */
   webSearchProvider?: WebSearchProviderId;
   /** Vault MCP connection ids; ensured (connected + discovered) on the target server at deploy time. */

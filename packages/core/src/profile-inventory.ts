@@ -45,18 +45,18 @@ export interface InventoryToolProfilesOptions {
   expectedTenantId?: string;
 }
 
-function canonical(value: unknown): string {
+export function canonicalJsonValue(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map((item) => canonical(item)).join(",")}]`;
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJsonValue(item)).join(",")}]`;
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record)
     .filter((key) => record[key] !== undefined)
     .sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJsonValue(record[key])}`).join(",")}}`;
 }
 
-function fingerprint(value: unknown): string {
-  return createHash("sha256").update(canonical(value)).digest("hex");
+export function toolFingerprint(value: unknown): string {
+  return createHash("sha256").update(canonicalJsonValue(value)).digest("hex");
 }
 
 function textValue(value: unknown): string {
@@ -70,7 +70,7 @@ function recordValue(value: unknown): Record<string, unknown> {
 }
 
 /** Origin + path only: credentials, query and fragment never enter fingerprints. */
-function normalizedUrl(raw: unknown): string {
+export function normalizedUrlValue(raw: unknown): string {
   const text = textValue(raw).trim();
   if (!text) return "";
   try {
@@ -82,20 +82,20 @@ function normalizedUrl(raw: unknown): string {
 }
 
 function sourceFingerprint(tool: StoredToolConfig): string {
-  return fingerprint({
+  return toolFingerprint({
     name: tool.name,
     kind: tool.kind,
     inputSchema: tool.inputSchema,
-    url: normalizedUrl(tool.url),
+    url: normalizedUrlValue(tool.url),
     requiredGrants: [...tool.requiredGrants].sort(),
     credentialNames: Object.keys(tool.encryptedCredentials).sort(),
   });
 }
 
-function destinationFacts(row: Record<string, unknown>) {
+export function destinationFacts(row: Record<string, unknown>) {
   const config = recordValue(row.config);
   const schema = row.schema ?? row.inputSchema ?? { type: "object", properties: {} };
-  const url = normalizedUrl(row.url ?? config.url);
+  const url = normalizedUrlValue(row.url ?? config.url);
   const hasCredentialBinding = Boolean(
     textValue(config.secretRef) || textValue(config.authToken) || textValue(config.signingSecretRef),
   );
@@ -109,8 +109,8 @@ function destinationFacts(row: Record<string, unknown>) {
   };
 }
 
-function destinationFingerprint(facts: ReturnType<typeof destinationFacts>): string {
-  return fingerprint({
+export function destinationFingerprint(facts: ReturnType<typeof destinationFacts>): string {
+  return toolFingerprint({
     name: facts.name,
     kind: facts.kind || null,
     schema: facts.schema,
@@ -177,7 +177,7 @@ export async function inventoryToolProfiles(
           toolConfigId,
           state: "missing",
           reason: "tool config not found in vault",
-          sourceFingerprint: fingerprint({ toolConfigId }),
+          sourceFingerprint: toolFingerprint({ toolConfigId }),
         });
         continue;
       }
@@ -219,11 +219,11 @@ export async function inventoryToolProfiles(
         entries.push({ ...base, ...withDestination, state: "incompatible", reason: "destination kind differs" });
         continue;
       }
-      if (canonical(destination.schema) !== canonical(source.inputSchema)) {
+      if (canonicalJsonValue(destination.schema) !== canonicalJsonValue(source.inputSchema)) {
         entries.push({ ...base, ...withDestination, state: "incompatible", reason: "destination schema differs" });
         continue;
       }
-      const sourceUrl = normalizedUrl(source.url);
+      const sourceUrl = normalizedUrlValue(source.url);
       if (sourceUrl && destination.url && sourceUrl !== destination.url) {
         entries.push({ ...base, ...withDestination, state: "incompatible", reason: "destination origin differs" });
         continue;
@@ -247,7 +247,7 @@ export async function inventoryToolProfiles(
     }
   }
 
-  const reportDigest = fingerprint(entries);
+  const reportDigest = toolFingerprint(entries);
   return {
     connectionId: connection?.id ?? options.connectionId ?? "provided-client",
     ...(destinationTenantId ? { destinationTenantId } : {}),
