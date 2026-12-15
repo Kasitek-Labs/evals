@@ -53,6 +53,8 @@ export interface RunOptions {
   graderRegistry?: import("@kasitek/evals-contracts").CompileOptions["graderRegistry"];
   seed?: string;
   coveragePolicy?: import("@kasitek/evals-contracts").CoveragePolicy;
+  rubricJudge?: import("@kasitek/evals-contracts").RubricJudgeProvider;
+  judgeOptions?: import("@kasitek/evals-contracts").JudgeOptions;
   /** Host policy validated at compile time; standalone default is local (EVL-09). */
   hostPolicy?: import("@kasitek/evals-contracts").HostPolicy;
   outDir?: string;
@@ -91,7 +93,10 @@ export class EvalRunner {
     const k = Math.max(1, Math.floor(options.k ?? 1));
     const concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
     const snapshot = { suite: options.suite, suiteHash: hashSuite(options.suite), capturedAt: startedAt };
-    const compiled = compilePlan(snapshot, options.targetAdapter.capabilities, {
+    const compileCapabilities = options.rubricJudge
+      ? { ...options.targetAdapter.capabilities, judge: true }
+      : options.targetAdapter.capabilities;
+    const compiled = compilePlan(snapshot, compileCapabilities, {
       planId: `run_${runId}`,
       targetId: options.target.id,
       k,
@@ -214,6 +219,7 @@ export class EvalRunner {
             ...(options.signal ? { signal: options.signal } : {}),
             ...(budget ? { budget } : {}),
             ...(options.infraRetries !== undefined ? { infraRetries: options.infraRetries } : {}),
+            ...(options.rubricJudge ? { rubricJudge: options.rubricJudge, judgeOptions: options.judgeOptions } : {}),
             evidenceSink: {
               async recordTrial(trial) {
                 await writer.appendTrial(trial);

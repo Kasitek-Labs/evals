@@ -35,6 +35,7 @@ import {
   type ExecutionMode,
 } from "@kasitek/evals-contracts";
 import { gradeTrial, type GradeSummary } from "./grader.js";
+import { gradeTrialWithJudge } from "./judge.js";
 import { redactValue } from "./redaction.js";
 import { summarizeRun } from "./stats.js";
 import { trialDimensions } from "./dimensions.js";
@@ -692,11 +693,20 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
   let graded: GradeSummary | undefined;
   let graderError: string | undefined;
   try {
-    graded = gradeTrial({
-      task,
-      execution,
-      capabilities: plan.capabilities,
-    });
+    graded = host.rubricJudge
+      ? await gradeTrialWithJudge({
+          task,
+          execution,
+          capabilities: { ...plan.capabilities, judge: true },
+          judgeProvider: host.rubricJudge,
+          judgeOptions: host.judgeOptions,
+          signal,
+        })
+      : gradeTrial({
+          task,
+          execution,
+          capabilities: plan.capabilities,
+        });
   } catch (error) {
     graderError = `grader failed: ${error instanceof Error ? error.message : String(error)}`;
   }

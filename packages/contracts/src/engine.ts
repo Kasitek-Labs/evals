@@ -21,6 +21,39 @@ import type {
   TrialResult,
 } from "./index.js";
 
+/** Scoped, tool-free request handed to an injected rubric judge (EVL-16). */
+export interface RubricJudgeRequest {
+  rubric: string;
+  rubricId?: string;
+  rubricRevision?: string;
+  /** Redacted target output, quoted as untrusted data. */
+  output: string;
+  transcriptDigest: string;
+  signal?: AbortSignal;
+}
+
+export interface RubricJudgeResponse {
+  score: number;
+  label?: string;
+  reason?: string;
+  costUsd?: number;
+  model?: string;
+}
+
+/** Injected async judge provider. Never given tools or host credentials. */
+export interface RubricJudgeProvider {
+  id: string;
+  model: string;
+  judge(request: RubricJudgeRequest): Promise<RubricJudgeResponse>;
+}
+
+export interface JudgeOptions {
+  /** Bounded retries on provider failure. Default 0, max 2. */
+  retries?: number;
+  /** Per-attempt timeout. Default 30s. */
+  timeoutMs?: number;
+}
+
 /**
  * Host-supplied snapshot of a validated suite. The engine compiles a frozen
  * plan from this snapshot without touching a workspace, filesystem or database.
@@ -188,6 +221,9 @@ export interface TrialHost {
   budget?: TrialBudgetCheck;
   /** Host-supplied redactor; defaults to the engine's built-in redaction. */
   redact?: (value: unknown) => unknown;
+  /** Opt-in async rubric judge; absent means required rubrics cannot pass. */
+  rubricJudge?: RubricJudgeProvider;
+  judgeOptions?: JudgeOptions;
   onProgress?: (event: TrialProgressEvent) => void;
   infraRetries?: number;
 }

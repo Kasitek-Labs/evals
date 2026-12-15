@@ -153,6 +153,8 @@ const judgeGrader = {
   properties: {
     type: { const: "llm_rubric" },
     rubric: { type: "string", minLength: 1, maxLength: 20_000 },
+    rubricId: { type: "string", maxLength: 200 },
+    rubricRevision: { type: "string", maxLength: 100 },
     min: { type: "number", minimum: 0, maximum: 1 },
     ...graderBase,
   },

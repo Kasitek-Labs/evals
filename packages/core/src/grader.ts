@@ -28,6 +28,8 @@ export interface GradeSummary {
   passed: boolean;
   hardGateViolations: number;
   rawScore: number;
+  /** Total judge spend when the async rubric phase ran (EVL-16). */
+  judgeCostUsd?: number;
 }
 
 export type GraderHandler = (grader: GraderSpec, options: GradeOptions) => Omit<GraderResult, "graderIndex" | "type" | "label" | "weight" | "hardGate">;

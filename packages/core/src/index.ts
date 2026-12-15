@@ -4,6 +4,7 @@ export * from "./redaction.js";
 export * from "./bundle.js";
 export * from "./path.js";
 export * from "./grader.js";
+export * from "./judge.js";
 export * from "./stats.js";
 export * from "./runner.js";
 export * from "./dimensions.js";

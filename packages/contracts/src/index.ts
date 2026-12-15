@@ -229,6 +229,8 @@ export interface ApprovalBehaviorGrader {
 export interface LlmRubricGrader {
   type: "llm_rubric";
   rubric: string;
+  rubricId?: string;
+  rubricRevision?: string;
   min?: number;
   label?: string;
   weight?: number;
