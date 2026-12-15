@@ -107,7 +107,7 @@ function usage(): string {
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
   evals inspect <bundle> [--failed] [--task ID] [--trial N] [--raw] [--atif] [--json]
-  evals compare <baseline> <candidate...> [--baseline ID] [--experiment ID] [--format table|markdown|json] [--db PATH] [--no-db]
+  evals compare <baseline> <candidate...> [--baseline ID] [--experiment ID] [--variable model|target|prompt|agent] [--incident-ref REF] [--source-capture ID] [--format table|markdown|json] [--db PATH] [--no-db]
   evals diff <baseline> <candidate> --task ID [--trial N] [--db PATH] [--no-db] [--json]
   evals regressions list [--status open|confirmed|waived|resolved] [--db PATH] [--json]
   evals regressions update <id> --status <confirmed|waived|resolved> [--note NOTE] [--db PATH] [--json]
@@ -839,8 +839,22 @@ function regressionTable(report: RegressionReport): string {
   return lines.join("\n");
 }
 
+function controlledLine(report: RegressionReport): string {
+  const controlled = report.controlled;
+  if (!controlled) return "";
+  const label = controlled.label ? ` (${controlled.label})` : "";
+  const blockers = controlled.blockers.length ? ` blockers: ${controlled.blockers.join("; ")}` : "";
+  return `controlled: ${controlled.controlled ? "yes" : "no"}${label}${blockers}`;
+}
+
 function printRegressionReport(report: RegressionReport): void {
   console.log(`${report.baselineRunId} -> ${report.candidateRunId}`);
+  const controlled = controlledLine(report);
+  if (controlled) console.log(`  ${controlled}`);
+  if (report.missingPairs?.length) console.log(`  missing pairs: ${report.missingPairs.join(", ")}`);
+  if (report.costLatency) {
+    console.log(`  cost: baseline $${report.costLatency.baseline.costUsd.toFixed(4)} candidate $${report.costLatency.candidate.costUsd.toFixed(4)} (delta $${report.costLatency.costDeltaUsd >= 0 ? "+" : ""}${report.costLatency.costDeltaUsd.toFixed(4)})  latency p50: ${report.costLatency.baseline.latencyP50Ms}ms -> ${report.costLatency.candidate.latencyP50Ms}ms`);
+  }
   console.log(`  regressed ${report.counts.regressed}  borderline ${report.counts.borderline}  security ${report.counts.security_regression}  improved ${report.counts.improved}  unchanged ${report.counts.unchanged_pass + report.counts.unchanged_fail}  added ${report.counts.added}  removed ${report.counts.removed}  infra ${report.infraErrorCount}`);
   for (const warning of report.comparabilityWarnings) console.log(`  warning: ${warning}`);
   const dimensions = Object.entries(report.dimensionDeltas);
@@ -876,11 +890,20 @@ async function compareCommand(parsed: Parsed): Promise<number> {
     if (candidateRefs.length === 0) {
       throw new CliError("compare requires at least one candidate run or bundle (or --experiment with matching runs)", 2);
     }
+    const variable = flag(parsed.flags, "variable") as "model" | "target" | "prompt" | "agent" | undefined;
+    if (variable !== undefined && !["model", "target", "prompt", "agent"].includes(variable)) {
+      throw new CliError("compare --variable must be model, target, prompt, or agent", 2);
+    }
+    const compareOptions = {
+      ...(variable ? { variable } : {}),
+      ...(flag(parsed.flags, "incident-ref") ? { incidentRef: flag(parsed.flags, "incident-ref")! } : {}),
+      ...(flag(parsed.flags, "source-capture") ? { sourceCaptureId: flag(parsed.flags, "source-capture")! } : {}),
+    };
     const reports: RegressionReport[] = [];
     const candidates: RegressionRun[] = [];
     for (const ref of candidateRefs) {
       const candidate = await loadRegressionRun(store, ref);
-      const report = analyzeRegression(baseline, candidate);
+      const report = analyzeRegression(baseline, candidate, compareOptions);
       await persistRegressions(store, report);
       reports.push(report);
       candidates.push(candidate);
@@ -888,7 +911,7 @@ async function compareCommand(parsed: Parsed): Promise<number> {
     const summaries = [baseline.record.summary, ...candidates.map((candidate) => candidate.record.summary)]
       .filter((summary): summary is RunSummary => Boolean(summary));
     const legacy = summaries.length >= 2
-      ? compareSummaries(summaries)
+      ? compareSummaries(summaries, compareOptions)
       : { runs: [], tasks: [] };
     const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
     const ok = reports.every((report) => !hasAgentRegression(report));
@@ -898,7 +921,7 @@ async function compareCommand(parsed: Parsed): Promise<number> {
         : { ...legacy, reports };
       console.log(JSON.stringify({ ok, data }));
     } else if (format === "markdown") {
-      console.log(reports.map(regressionTable).join("\n\n"));
+      console.log(reports.map((report) => [controlledLine(report), regressionTable(report)].filter(Boolean).join("\n")).join("\n\n"));
     } else {
       for (const report of reports) printRegressionReport(report);
     }

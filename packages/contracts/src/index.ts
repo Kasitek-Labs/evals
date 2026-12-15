@@ -513,6 +513,9 @@ export interface RunSummary {
   costUsd: number;
   costPerPassedTask: number;
   infraErrorCount?: number;
+  suiteHash?: string;
+  datasetDigest?: string;
+  graderDigest?: string;
   coverage?: ResultCoverage;
   eligibility?: EligibilityAssessment;
   dimensions?: Partial<Record<EvalDimension, number>>;
@@ -598,6 +601,8 @@ export interface RunManifest {
   toolsHash?: string;
   evaluatorVersion?: string;
   capabilityWarnings?: PlanWarning[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
   mode?: ExecutionMode;
   hostPolicy?: string;
   experimentId?: string;
@@ -917,6 +922,31 @@ export interface TaskTransition {
   failureBuckets?: Partial<Record<FailureCategory, number>>;
 }
 
+export type ExperimentalVariable = "model" | "target" | "prompt" | "agent";
+
+/** Whether a comparison is controlled (only the declared variable differs). */
+export interface ControlledComparison {
+  controlled: boolean;
+  variable?: ExperimentalVariable;
+  label?: string;
+  blockers: string[];
+  sourceCaptureId?: string;
+  incidentRef?: string;
+}
+
+export interface CostLatencySide {
+  costUsd: number;
+  latencyP50Ms: number;
+  totalTokens: number;
+}
+
+export interface CostLatencyComparison {
+  baseline: CostLatencySide;
+  candidate: CostLatencySide;
+  costDeltaUsd: number;
+  latencyDeltaP50Ms: number;
+}
+
 export interface RegressionReport {
   baselineRunId: string;
   candidateRunId: string;
@@ -928,6 +958,10 @@ export interface RegressionReport {
   dimensionDeltas: Partial<Record<EvalDimension, number>>;
   failureBucketDeltas: Partial<Record<FailureCategory, number>>;
   infraErrorCount: number;
+  controlled?: ControlledComparison;
+  missingPairs?: string[];
+  changedDimensions?: EvalDimension[];
+  costLatency?: CostLatencyComparison;
 }
 
 export interface TaskHygieneReport {

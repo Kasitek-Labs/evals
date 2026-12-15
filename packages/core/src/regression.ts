@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ControlledComparison,
+  CostLatencyComparison,
+  CostLatencySide,
   EvalDimension,
+  ExperimentalVariable,
   FailureCategory,
   JsonObject,
   JsonValue,
@@ -14,7 +18,7 @@ import type {
 } from "@kasitek/evals-contracts";
 import { averageDimensions } from "./dimensions.js";
 import { failureBuckets } from "./failure.js";
-import { fishersExactPValue, wilsonInterval } from "./stats.js";
+import { fishersExactPValue, percentile, wilsonInterval } from "./stats.js";
 import type { EvalStore, HygieneFilter } from "./store/types.js";
 
 export interface RegressionRun {
@@ -24,6 +28,66 @@ export interface RegressionRun {
 
 export interface AnalyzeRegressionOptions {
   now?: string;
+  variable?: ExperimentalVariable;
+  sourceCaptureId?: string;
+  incidentRef?: string;
+}
+
+const VARIABLE_ALLOWED_DIFFS: Record<ExperimentalVariable, readonly string[]> = {
+  model: ["model"],
+  target: ["targetId", "targetAdapter", "model", "toolsHash"],
+  prompt: ["promptHash"],
+  agent: ["agentVersion", "profileId"],
+};
+
+function costLatencySide(trials: readonly TrialResult[]): CostLatencySide {
+  return {
+    costUsd: trials.reduce((sum, trial) => sum + (trial.execution.metrics.costUsd ?? 0), 0),
+    latencyP50Ms: percentile(trials.map((trial) => trial.execution.metrics.latencyMs), 0.5),
+    totalTokens: trials.reduce((sum, trial) => sum + (trial.execution.metrics.totalTokens ?? 0), 0),
+  };
+}
+
+function controlledAssessment(
+  baseline: StoredRunRecord,
+  candidate: StoredRunRecord,
+  provenance: JsonObject,
+  missingPairs: string[],
+  options: AnalyzeRegressionOptions,
+): ControlledComparison {
+  const allowed = new Set<string>(options.variable ? VARIABLE_ALLOWED_DIFFS[options.variable] : []);
+  const ignorable = new Set(["gitSha", "experimentId"]);
+  const blockers: string[] = [];
+  for (const key of Object.keys(provenance)) {
+    if (allowed.has(key) || ignorable.has(key)) continue;
+    if (key === "suiteId" || key === "suiteHash") blockers.push(`dataset/suite drift (${key}) prevents a controlled comparison`);
+    else if (key === "evaluatorVersion") blockers.push("judge/evaluator drift prevents a controlled comparison");
+    else if (key === "toolsHash") blockers.push("unexpected tool drift prevents a controlled comparison");
+    else if (key === "k") blockers.push("trial count drift prevents a controlled comparison");
+    else blockers.push(`undeclared drift in ${key} prevents a controlled comparison`);
+  }
+  if (missingPairs.length > 0) blockers.push(`unpaired cases: ${missingPairs.join(", ")}`);
+  const sourceCaptureId = options.sourceCaptureId ?? candidate.manifest.sourceCaptureId ?? baseline.manifest.sourceCaptureId;
+  const incidentRef = options.incidentRef ?? candidate.manifest.incidentRef ?? baseline.manifest.incidentRef;
+  const variableChanged = options.variable
+    ? VARIABLE_ALLOWED_DIFFS[options.variable].some((key) => key in provenance)
+    : false;
+  const controlled = blockers.length === 0;
+  const label = incidentRef
+    ? "captured-incident-remediation"
+    : options.variable && variableChanged
+      ? `${options.variable}-change`
+      : controlled
+        ? "identical"
+        : undefined;
+  return {
+    controlled,
+    ...(options.variable ? { variable: options.variable } : {}),
+    ...(label ? { label } : {}),
+    blockers,
+    ...(sourceCaptureId ? { sourceCaptureId } : {}),
+    ...(incidentRef ? { incidentRef } : {}),
+  };
 }
 
 export type HygieneOptions = HygieneFilter;
@@ -283,10 +347,31 @@ export function analyzeRegression(
     if (before !== after) failureBucketDeltas[bucket] = after - before;
   }
 
+  const provenance = provenanceDiff(
+    baseline.record,
+    candidate.record,
+    maxAttempts(baseline.trials),
+    maxAttempts(candidate.trials),
+  );
+  const missingPairs = transitions
+    .filter((transition) => transition.classification === "added" || transition.classification === "removed")
+    .map((transition) => transition.taskId)
+    .sort();
+  const baselineCostLatency = costLatencySide(baseline.trials);
+  const candidateCostLatency = costLatencySide(candidate.trials);
   return {
     baselineRunId: baseline.record.runId,
     candidateRunId: candidate.record.runId,
     generatedAt: options.now ?? new Date().toISOString(),
+    controlled: controlledAssessment(baseline.record, candidate.record, provenance, missingPairs, options),
+    missingPairs,
+    changedDimensions: Object.keys(dimensionDeltas).sort() as EvalDimension[],
+    costLatency: {
+      baseline: baselineCostLatency,
+      candidate: candidateCostLatency,
+      costDeltaUsd: candidateCostLatency.costUsd - baselineCostLatency.costUsd,
+      latencyDeltaP50Ms: candidateCostLatency.latencyP50Ms - baselineCostLatency.latencyP50Ms,
+    }, 
     comparabilityWarnings: comparabilityWarnings(
       baseline.record,
       candidate.record,
@@ -294,12 +379,7 @@ export function analyzeRegression(
       baseline.trials,
       candidate.trials,
     ),
-    provenanceDiff: provenanceDiff(
-      baseline.record,
-      candidate.record,
-      maxAttempts(baseline.trials),
-      maxAttempts(candidate.trials),
-    ),
+    provenanceDiff: provenance,
     transitions,
     counts,
     dimensionDeltas,

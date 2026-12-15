@@ -1,6 +1,9 @@
 import type {
   CoveragePolicy,
+  ControlledComparison,
   DatasetRow,
+  EvalDimension,
+  ResultCoverage,
   ExecutionMode,
   HostPolicy,
   EnvironmentHandle,
@@ -205,12 +208,17 @@ export interface ComparisonRunSummary {
   passAtK: number;
   passPowerK: number;
   meanScore: number;
+  coverage?: ResultCoverage;
+  costUsd?: number;
+  latencyP50Ms?: number;
+  totalTrials?: number;
 }
 
 export interface ComparisonTaskResult {
   runId: string;
   passed: number;
   attempts: number;
+  missing?: boolean;
   passAtK: number;
   passPowerK: number;
   hardGateViolations: number;
@@ -225,6 +233,9 @@ export interface ComparisonTask {
 export interface Comparison {
   runs: ComparisonRunSummary[];
   tasks: ComparisonTask[];
+  missingPairs?: string[];
+  changedDimensions?: EvalDimension[];
+  controlled?: ControlledComparison;
 }
 
 /** Narrow, host-injected evaluation engine contract. */

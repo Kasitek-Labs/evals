@@ -735,6 +735,9 @@ export function summarizePlan(plan: FrozenPlan, trials: TrialResult[], options: 
           ),
     coveragePolicy: options.coveragePolicy,
   });
+  summary.suiteHash = plan.suiteHash;
+  if (plan.datasets?.length) summary.datasetDigest = sha256Json(plan.datasets as never);
+  if (plan.graders?.length) summary.graderDigest = sha256Json(plan.graders as never);
   if (options.status) summary.status = options.status;
   return summary;
 }

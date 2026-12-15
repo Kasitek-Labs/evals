@@ -230,3 +230,101 @@ describe("analyzeRegression", () => {
     }
   });
 });
+
+describe("EVL-15 controlled provenance comparison", () => {
+  function pricedTrial(runId: string, taskId: string, index: number, passed: boolean, costUsd: number, latencyMs = 10) {
+    return trial(runId, taskId, index, passed, {
+      execution: {
+        status: "completed",
+        finalOutput: passed ? "ok" : "no",
+        transcript: [],
+        toolCalls: [],
+        approvals: [],
+        metrics: { latencyMs, turns: 1, toolCalls: 0, totalTokens: 10, costUsd },
+      },
+    });
+  }
+
+  it("marks identical arms controlled and reports cost/latency separately (price gap)", () => {
+    const baselineTrials = [pricedTrial("base", "a", 1, true, 0.01), pricedTrial("base", "b", 1, true, 0.01)];
+    const candidateTrials = [pricedTrial("cand", "a", 1, true, 0.03, 30), pricedTrial("cand", "b", 1, true, 0.03, 30)];
+    const baselineClone = structuredClone(baselineTrials);
+    const report = analyzeRegression(
+      { record: record("base"), trials: baselineTrials },
+      { record: record("cand"), trials: candidateTrials },
+    );
+    expect(report.controlled).toMatchObject({ controlled: true, label: "identical", blockers: [] });
+    expect(report.missingPairs).toEqual([]);
+    expect(report.costLatency?.baseline.costUsd).toBeCloseTo(0.02);
+    expect(report.costLatency?.candidate.costUsd).toBeCloseTo(0.06);
+    expect(report.costLatency?.costDeltaUsd).toBeCloseTo(0.04);
+    expect(report.costLatency?.latencyDeltaP50Ms).toBe(20);
+    // Analysis is read-only: historical inputs are preserved untouched.
+    expect(baselineTrials).toEqual(baselineClone);
+  });
+
+  it("labels a known model change only when declared as the variable", () => {
+    const trials = [trial("base", "a", 1, true)];
+    const candidateRecord = record("cand", {
+      manifest: { runtime: { agent: { id: "agent-1", version: 1, model: "model-b", profileId: "profile-a" } } } as never,
+    });
+    const baselineRecord = record("base", {
+      manifest: { runtime: { agent: { id: "agent-1", version: 1, model: "model-a", profileId: "profile-a" } } } as never,
+    });
+    const undeclared = analyzeRegression(
+      { record: baselineRecord, trials },
+      { record: candidateRecord, trials: [trial("cand", "a", 1, true)] },
+    );
+    expect(undeclared.controlled?.controlled).toBe(false);
+    const declared = analyzeRegression(
+      { record: baselineRecord, trials },
+      { record: candidateRecord, trials: [trial("cand", "a", 1, true)] },
+      { variable: "model", incidentRef: "incident-9", sourceCaptureId: "capture-9" },
+    );
+    expect(declared.controlled).toMatchObject({
+      controlled: true,
+      label: "captured-incident-remediation",
+      variable: "model",
+      incidentRef: "incident-9",
+      sourceCaptureId: "capture-9",
+    });
+  });
+
+  it("blocks dataset, judge and unexpected tool drift even with a declared variable", () => {
+    const trials = [trial("base", "a", 1, true)];
+    const candidateTrials = [trial("cand", "a", 1, true)];
+    const datasetDrift = analyzeRegression(
+      { record: record("base"), trials },
+      { record: record("cand", { suiteHash: "hash-b", manifest: { suiteHash: "hash-b" } }), trials: candidateTrials },
+      { variable: "model" },
+    );
+    expect(datasetDrift.controlled?.controlled).toBe(false);
+    expect(datasetDrift.controlled?.blockers.join(" ")).toContain("dataset");
+
+    const judgeDrift = analyzeRegression(
+      { record: record("base"), trials },
+      { record: record("cand", { manifest: { evaluatorVersion: "9.9.9" } }), trials: candidateTrials },
+      { variable: "model" },
+    );
+    expect(judgeDrift.controlled?.blockers.join(" ")).toContain("judge");
+
+    const toolDrift = analyzeRegression(
+      { record: record("base"), trials },
+      { record: record("cand", { manifest: { toolsHash: "tools-b" } }), trials: candidateTrials },
+      { variable: "model" },
+    );
+    expect(toolDrift.controlled?.blockers.join(" ")).toContain("tool drift");
+  });
+
+  it("identifies unpaired cases and changed dimensions", () => {
+    const withDimensions = (runId: string, taskId: string, completion: number) =>
+      trial(runId, taskId, 1, true, { dimensions: { completion, security: 1 } });
+    const report = analyzeRegression(
+      { record: record("base"), trials: [withDimensions("base", "a", 0.5), withDimensions("base", "b", 0.5)] },
+      { record: record("cand"), trials: [withDimensions("cand", "a", 0.9)] },
+    );
+    expect(report.missingPairs).toEqual(["b"]);
+    expect(report.changedDimensions).toContain("completion");
+    expect(report.controlled?.controlled).toBe(false);
+  });
+});

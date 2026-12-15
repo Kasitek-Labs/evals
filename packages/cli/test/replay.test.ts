@@ -138,3 +138,21 @@ describe("evals replay CLI (EVL-11)", () => {
     await expect(main(["replay", "regrade", recordingPath, "--suite", suitePath])).rejects.toThrow(/digest|bindings/);
   });
 });
+
+describe("evals compare controlled agreement (EVL-15)", () => {
+  it("reports identical arms as controlled in both JSON and table formats", async () => {
+    const { dir, suitePath, bundle } = await setup();
+    const second = join(dir, "bundle-2");
+    const targetPath = join(dir, "fixture.yaml");
+    expect(await main(["run", suitePath, "--target", targetPath, "--out", second, "--no-db"])).toBe(0);
+
+    expect(await main(["compare", bundle, second, "--no-db", "--json"])).toBe(0);
+    const json = jsonLogs();
+    expect(json.data.report.controlled).toMatchObject({ controlled: true, label: "identical" });
+    expect(json.data.controlled).toMatchObject({ controlled: true });
+
+    logs.length = 0;
+    expect(await main(["compare", bundle, second, "--no-db"])).toBe(0);
+    expect(logs.join("\n")).toContain("controlled: yes (identical)");
+  });
+});
