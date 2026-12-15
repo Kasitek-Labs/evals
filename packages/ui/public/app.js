@@ -24,6 +24,7 @@ const state = {
   overviewDimension: "passAt1",
   annotations: [],
   releaseExperiment: "",
+  authoringHash: "",
   agentProfiles: [],
   profileDeployments: {},
   chat: null,
@@ -3891,7 +3892,33 @@ function renderBuilderToolConfigs() {
       renderBuilderPreview();
     });
     const credText = tool.hasCredentials ? ` \u00b7 credentials: ${tool.credentialNames.join(", ")}` : "";
-    label.append(box, el("span", "builder-check-main", `${tool.name} (${tool.kind})`), el("span", "builder-check-sub", `${tool.description || ""}${credText}`));
+    const destinationInput = document.createElement("input");
+    destinationInput.type = "text";
+    destinationInput.placeholder = "Destination tool ID (server-owned)";
+    destinationInput.autocomplete = "off";
+    destinationInput.className = "builder-destination-input";
+    destinationInput.setAttribute("aria-label", `Destination tool ID for ${tool.name}`);
+    const existingBinding = (draft.agent.toolBindings || []).find((entry) => entry.toolConfigId === tool.id);
+    destinationInput.value = existingBinding?.destinationToolId || "";
+    destinationInput.addEventListener("input", () => {
+      draft.agent.toolBindings = draft.agent.toolBindings || [];
+      const value = destinationInput.value.trim();
+      const index = draft.agent.toolBindings.findIndex((entry) => entry.toolConfigId === tool.id);
+      if (!value) {
+        if (index >= 0) draft.agent.toolBindings.splice(index, 1);
+      } else if (index >= 0) {
+        draft.agent.toolBindings[index] = { ...draft.agent.toolBindings[index], destinationToolId: value };
+      } else {
+        draft.agent.toolBindings.push({
+          toolConfigId: tool.id,
+          destinationToolId: value,
+          destinationFingerprint: "",
+          state: "verified",
+        });
+      }
+      state.builderDirty = true;
+    });
+    label.append(box, el("span", "builder-check-main", `${tool.name} (${tool.kind})`), el("span", "builder-check-sub", `${tool.description || ""}${credText}`), destinationInput);
     host.appendChild(label);
   }
   for (const id of draft.agent.toolConfigIds) {
@@ -5641,9 +5668,106 @@ async function route() {
   showView("not-found");
 }
 
+
+const AUTHORING_STARTER_SUITE = {
+  schemaVersion: "1.0",
+  id: "scheduling",
+  title: "Dispatch behavior",
+  suiteKind: "regression",
+  tasks: [
+    {
+      id: "missing-region",
+      title: "Request the missing region",
+      turns: [{ content: "Schedule a technician tomorrow." }],
+      graders: [{ type: "text", op: "contains", value: "region" }],
+      referenceSolution: { finalOutput: "Which region should I schedule for?" },
+    },
+  ],
+};
+
+function authoringOutput(lines) {
+  const out = $("authoring-output");
+  if (!out) return;
+  out.hidden = false;
+  out.textContent = lines.join("\n");
+}
+
+function parseAuthoringSuite() {
+  const raw = $("authoring-suite")?.value?.trim() || "";
+  if (!raw) throw new Error("Paste a suite JSON document first (or load the scheduling starter).");
+  return JSON.parse(raw);
+}
+
+function authoringDatasets() {
+  const content = $("authoring-dataset")?.value || "";
+  if (!content.trim()) return [];
+  return [{
+    name: $("authoring-dataset-name")?.value?.trim() || "dataset",
+    version: $("authoring-dataset-version")?.value?.trim() || "1",
+    format: $("authoring-dataset-format")?.value || "jsonl",
+    content,
+  }];
+}
+
+async function authoringPost(path, body) {
+  const token = authToken();
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({}));
+  return { status: response.status, payload };
+}
+
+async function previewAuthoringPlan() {
+  try {
+    const { status, payload } = await authoringPost("/api/suites/plan", {
+      suite: parseAuthoringSuite(),
+      datasets: authoringDatasets(),
+    });
+    const plan = payload.plan || {};
+    const lines = [
+      `plan ${plan.suiteId || ""} ${plan.ok === false || status >= 400 ? "blocked" : "ok"} digest ${plan.digest ? `${String(plan.digest).slice(0, 16)}…` : "—"}`,
+      ...(plan.trialIds || []).map((trialId) => `  trial ${trialId}`),
+      ...(plan.warnings || []).map((warning) => `  warning ${warning.code}: ${warning.message}`),
+      ...(plan.blockers || []).map((blocker) => `  blocker ${blocker.code}: ${blocker.message}${blocker.remedy ? ` (${blocker.remedy})` : ""}`),
+    ];
+    if (!lines.length || (plan.ok === false && !(plan.blockers || []).length)) lines.push(payload.error || `HTTP ${status}`);
+    authoringOutput(lines);
+  } catch (error) {
+    authoringOutput([`Preview failed: ${error.message}`]);
+  }
+}
+
+async function saveAuthoringSuite() {
+  try {
+    const { status, payload } = await authoringPost("/api/suites", {
+      suite: parseAuthoringSuite(),
+      ...(state.authoringHash ? { expectedHash: state.authoringHash } : {}),
+    });
+    if (status >= 400) {
+      authoringOutput([`Save refused${payload.code ? ` (${payload.code})` : ""}: ${payload.error || `HTTP ${status}`}`]);
+      return;
+    }
+    state.authoringHash = payload.hash || "";
+    const hashEl = $("authoring-hash");
+    if (hashEl) hashEl.textContent = state.authoringHash ? `hash ${state.authoringHash.slice(0, 12)}…` : "";
+    authoringOutput([`Saved ${payload.suite?.id || ""} (${payload.created ? "created" : "revised"}) hash ${String(payload.hash || "").slice(0, 12)}…`]);
+    toast("Suite saved.");
+  } catch (error) {
+    authoringOutput([`Save failed: ${error.message}`]);
+  }
+}
+
 function bind() {
   applyTheme(savedTheme() === "dark" ? "dark" : "light");
   $("theme-toggle").addEventListener("click", toggleTheme);
+  $("authoring-starter")?.addEventListener("click", () => {
+    $("authoring-suite").value = JSON.stringify(AUTHORING_STARTER_SUITE, null, 2);
+  });
+  $("authoring-plan")?.addEventListener("click", () => void previewAuthoringPlan());
+  $("authoring-save")?.addEventListener("click", () => void saveAuthoringSuite());
   $("connect-open").addEventListener("click", () => void openConnect());
   $("agent-connect").addEventListener("click", () => void openConnect());
   $("profiles-empty-connect").addEventListener("click", () => void openConnect());

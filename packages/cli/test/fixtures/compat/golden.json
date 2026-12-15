@@ -59,6 +59,8 @@
       },
       "suiteHash": "7808aa5f83242493bf26e5a1ed44e2c272abcb784a1fad58b04af0603d7bb479",
       "evaluatorVersion": "0.2.0",
+      "mode": "mock",
+      "hostPolicy": "local",
       "completedAt": "<TIMESTAMP>"
     },
     "suite": {
@@ -1455,6 +1457,8 @@
       },
       "suiteHash": "c333f9110d972bdcfca733ae14d023596716c0432b33f22aacef1c102164a413",
       "evaluatorVersion": "0.2.0",
+      "mode": "sandbox",
+      "hostPolicy": "local",
       "completedAt": "<TIMESTAMP>"
     },
     "suite": {

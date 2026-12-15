@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { ServerTeardown, closeOnAbort } from "./server-teardown.js";
 import type {
   EnvironmentHandle,
   EnvironmentOutcome,
@@ -109,10 +109,17 @@ function okResult(value: unknown): { content: Array<{ type: "text"; text: string
   return { content: [{ type: "text", text: JSON.stringify(value) }], isError: false };
 }
 
-function executeTool(state: MockState, name: string, args: Record<string, unknown>): { result: unknown; isError: boolean } {
+type IdFactory = (kind: "project" | "item" | "todo") => string;
+
+function executeTool(
+  state: MockState,
+  name: string,
+  args: Record<string, unknown>,
+  nextId: IdFactory,
+): { result: unknown; isError: boolean } {
   if (name === "stash_list_projects") return { result: clone(state.projects), isError: false };
   if (name === "stash_create_project") {
-    const project = { id: randomUUID(), name: String(args.name ?? "") };
+    const project = { id: nextId("project"), name: String(args.name ?? "") };
     state.projects.push(project);
     return { result: project, isError: false };
   }
@@ -127,7 +134,7 @@ function executeTool(state: MockState, name: string, args: Record<string, unknow
       return { result: "project not found" as JsonValue, isError: true };
     }
     const item: Item = {
-      id: randomUUID(),
+      id: nextId("item"),
       title,
       ...(typeof args.projectId === "string" ? { projectId: args.projectId } : {}),
       trashed: false,
@@ -153,7 +160,7 @@ function executeTool(state: MockState, name: string, args: Record<string, unknow
   if (name === "stash_create_todo") {
     const title = String(args.title ?? "").trim();
     if (!title) return { result: "title is required" as JsonValue, isError: true };
-    const todo: Todo = { id: randomUUID(), title, completed: false };
+    const todo: Todo = { id: nextId("todo"), title, completed: false };
     state.todos.push(todo);
     return { result: todo, isError: false };
   }
@@ -184,6 +191,12 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
       todos: clone(seed.todos ?? []),
     };
     const sideEffects: SideEffect[] = [];
+    const unexpectedCalls: Array<{ toolName?: string; method?: string; arguments?: JsonObject }> = [];
+    const idCounters: Record<string, number> = {};
+    const nextId: IdFactory = (kind) => {
+      idCounters[kind] = (idCounters[kind] ?? 0) + 1;
+      return `${kind}-${idCounters[kind]}`;
+    };
     const server = createServer(async (request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (request.method === "GET" && url.pathname === "/health") {
@@ -230,28 +243,53 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
         const params = message.params ?? {};
         const name = String(params.name ?? "");
         const args = (params.arguments ?? {}) as Record<string, unknown>;
-        const outcome = executeTool(state, name, args);
+        const knownTool = (TOOLS as readonly { name: string }[]).some((tool) => tool.name === name);
+        const outcome = executeTool(state, name, args, nextId);
+        if (!knownTool) {
+          unexpectedCalls.push({ toolName: name, arguments: structuredClone(args) as JsonObject });
+        }
         sideEffects.push({
           kind: "mcp",
           target: name,
           toolName: name,
-          arguments: args as JsonObject,
-          result: outcome.result as JsonValue,
+          arguments: structuredClone(args) as JsonObject,
+          result: structuredClone(outcome.result) as JsonValue,
           at: new Date().toISOString(),
+          ...(knownTool ? {} : { unexpected: true }),
         });
         reply(outcome.isError ? errorResult(String(outcome.result)) : okResult(outcome.result));
         return;
       }
+      unexpectedCalls.push({ method: message.method });
+      sideEffects.push({
+        kind: "mcp",
+        target: `method:${message.method}`,
+        arguments: {},
+        result: { error: "unexpected_call", method: message.method } as unknown as JsonValue,
+        at: new Date().toISOString(),
+        unexpected: true,
+      });
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method: ${message.method}` } }));
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+    const teardown = new ServerTeardown(server);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
       });
-    });
+    } catch (error) {
+      await teardown.teardown().catch(() => undefined);
+      throw error;
+    }
+    closeOnAbort(context.signal, teardown);
+    if (context.signal?.aborted) {
+      await teardown.teardown().catch(() => undefined);
+      throw new Error("environment preparation aborted");
+    }
     const port = (server.address() as AddressInfo).port;
     return {
       id: `mock-mcp:${context.taskId}:${context.trial}`,
@@ -260,12 +298,17 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
       env: { EVALS_ENV_MCP_URL: `http://127.0.0.1:${port}/mcp` },
       async snapshot(): Promise<EnvironmentOutcome> {
         return {
-          state: { ...clone(state), toolCallCount: sideEffects.length } as unknown as JsonObject,
-          sideEffects,
+          state: {
+            ...clone(state),
+            toolCallCount: sideEffects.length,
+            unexpectedCallCount: unexpectedCalls.length,
+            unexpectedCalls: structuredClone(unexpectedCalls),
+          } as unknown as JsonObject,
+          sideEffects: structuredClone(sideEffects),
         };
       },
       async teardown(): Promise<void> {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await teardown.teardown();
       },
     };
   }

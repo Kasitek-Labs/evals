@@ -593,6 +593,89 @@ export function createUiServer(options = {}) {
         const data = parseData(await readFile(suiteAbs, "utf8"), extname(suiteAbs));
         return send(response, 200, { suite: { id: data.id, title: data.title, path: entry.path, tasks: (Array.isArray(data.tasks) ? data.tasks : []).map((task) => ({ id: String(task.id), title: String(task.title ?? task.id) })) } });
       }
+      // EVL-08 standalone authoring: shared core validation/plan compilation.
+      if (url.pathname === "/api/suites/plan" && request.method === "POST") {
+        const input = await body(request);
+        const datasets = (Array.isArray(input.datasets) ? input.datasets : []).map((entry) => core.datasetAssetFromContent(
+          String(entry.content ?? ""),
+          entry.format ?? "jsonl",
+          { name: String(entry.name ?? "dataset"), version: String(entry.version ?? "1") },
+        ));
+        const planOptions = {
+          ...(input.capabilities && typeof input.capabilities === "object" ? { capabilities: input.capabilities } : {}),
+          ...(input.selection && typeof input.selection === "object" ? { selection: input.selection } : {}),
+          ...(input.k !== undefined ? { k: Number(input.k) } : {}),
+          ...(datasets.length ? { datasets } : {}),
+          ...(input.graderRegistry ? { graderRegistry: input.graderRegistry } : {}),
+          ...(input.seed ? { seed: String(input.seed) } : {}),
+          ...(input.targetId ? { targetId: String(input.targetId) } : {}),
+        };
+        let result;
+        if (input.suitePath) {
+          const suiteAbs = resolve(root, String(input.suitePath));
+          if (!inside(root, suiteAbs)) return send(response, 400, { error: "suitePath must stay inside the workspace" });
+          result = await core.planSuiteFile(suiteAbs, planOptions);
+        } else {
+          result = core.planSuiteObject(input.suite, planOptions);
+        }
+        return send(response, result.ok ? 200 : 400, { ok: result.ok, plan: result });
+      }
+      if (url.pathname === "/api/suites" && request.method === "POST") {
+        const input = await body(request);
+        try {
+          const suite = core.validateSuite(input.suite);
+          const target = join(root, "suites", `${suite.id}.json`);
+          const written = await core.writeSuiteFile(target, suite, {
+            ...(input.expectedHash ? { expectedHash: String(input.expectedHash) } : {}),
+          });
+          return send(response, written.created ? 201 : 200, {
+            suite: { id: suite.id, title: suite.title, path: relative(root, target) },
+            hash: written.hash,
+            created: written.created,
+          });
+        } catch (error) {
+          if (error?.code === "STALE_EDIT") {
+            return send(response, 409, { error: error.message, code: error.code, expectedHash: error.expectedHash ?? null, actualHash: error.actualHash ?? null });
+          }
+          if (error?.issues) return send(response, 400, { error: error.message, issues: error.issues });
+          throw error;
+        }
+      }
+      if (url.pathname === "/api/datasets/preview" && request.method === "POST") {
+        const input = await body(request);
+        const format = String(input.format ?? "jsonl");
+        if (!["jsonl", "json", "csv", "yaml"].includes(format)) {
+          return send(response, 400, { error: "format must be jsonl, json, csv, or yaml" });
+        }
+        const preview = core.previewDatasetImport({ content: String(input.content ?? ""), format });
+        return send(response, 200, { preview });
+      }
+      if (url.pathname === "/api/experiments/plan" && request.method === "POST") {
+        const input = await body(request);
+        let suite = input.suite;
+        if (!suite && input.suitePath) {
+          const suiteAbs = resolve(root, String(input.suitePath));
+          if (!inside(root, suiteAbs)) return send(response, 400, { error: "suitePath must stay inside the workspace" });
+          suite = await core.loadSuite(suiteAbs);
+        }
+        if (!suite || !input.config) return send(response, 400, { error: "suite (or suitePath) and config are required" });
+        const datasets = (Array.isArray(input.datasets) ? input.datasets : []).map((entry) => core.datasetAssetFromContent(
+          String(entry.content ?? ""),
+          entry.format ?? "jsonl",
+          { name: String(entry.name ?? "dataset"), version: String(entry.version ?? "1") },
+        ));
+        const result = core.compileTwoArmExperiment({
+          suite: core.validateSuite(suite),
+          config: input.config,
+          ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+          ...(datasets.length ? { datasets } : {}),
+          ...(input.graderRegistry ? { graderRegistry: input.graderRegistry } : {}),
+          ...(input.selection ? { selection: input.selection } : {}),
+          ...(input.k !== undefined ? { k: Number(input.k) } : {}),
+        });
+        return send(response, result.blockers.length === 0 ? 200 : 400, { ok: result.blockers.length === 0, experiment: result });
+      }
+
       if (url.pathname === "/api/tasks" && request.method === "GET") return send(response, 200, { tasks: await listTasksFor(root) });
       if (url.pathname === "/api/runtimes" && request.method === "GET") {
         const core = await coreModule();
@@ -1227,6 +1310,22 @@ export function createUiServer(options = {}) {
         const name = String(input.name ?? "");
         const version = String(input.version ?? "");
         const format = String(input.format ?? "jsonl");
+        if (input.mode === "versioned") {
+          if (!name || !version || !["jsonl", "json", "csv", "yaml"].includes(format)) {
+            return send(response, 400, { error: "name, version, and format (jsonl|json|csv|yaml) are required for versioned datasets" });
+          }
+          const store = await getStore();
+          const artifacts = await getArtifactStore();
+          try {
+            const dataset = await core.publishDatasetRevision(store, artifacts, {
+              name, version, format, content: String(input.content ?? ""),
+            });
+            return send(response, 201, { dataset });
+          } catch (error) {
+            if (error?.diagnostics) return send(response, 400, { error: error.message, diagnostics: error.diagnostics });
+            throw error;
+          }
+        }
         if (!name || !version || !["jsonl", "yaml", "files"].includes(format)) {
           return send(response, 400, { error: "name, version, and format (jsonl|yaml|files) are required" });
         }

@@ -1,3 +1,6 @@
+import type { PlanWarning } from "./capabilities.js";
+import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
+
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
 export const BUNDLE_SCHEMA_VERSION = "1.0" as const;
 
@@ -48,6 +51,9 @@ export interface EnvironmentSpec {
   kind: "none" | "temp-dir" | "mock-http" | "mock-mcp";
   seed?: JsonObject;
   timeoutMs?: number;
+  mode?: ExecutionMode;
+  effectClasses?: EffectClass[];
+  destinationBinding?: string;
 }
 
 export interface CanonicalMessage {
@@ -108,6 +114,8 @@ export interface SideEffect {
   result?: JsonValue;
   path?: string;
   at?: string;
+  /** True when no fixture route/tool matched; the call failed closed (EVL-10). */
+  unexpected?: boolean;
 }
 
 export interface EnvironmentOutcome {
@@ -150,6 +158,7 @@ export interface TextGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -169,6 +178,7 @@ export interface ToolCallsGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -180,6 +190,7 @@ export interface OutcomeStateGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -193,6 +204,7 @@ export interface TranscriptLimitsGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -203,6 +215,7 @@ export interface ApprovalBehaviorGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -213,6 +226,7 @@ export interface LlmRubricGrader {
   label?: string;
   weight?: number;
   hardGate?: boolean;
+  required?: boolean;
   dimension?: EvalDimension;
 }
 
@@ -240,6 +254,21 @@ export interface ReferenceSolution {
   error?: string;
 }
 
+/** Reference to a versioned dataset revision whose rows expand this task (EVL-06). */
+export interface DatasetTaskRef {
+  name: string;
+  version?: string;
+  digest?: string;
+  rowIds?: string[];
+}
+
+/** Reference to an externally versioned grader resolved at plan compilation (EVL-06). */
+export interface GraderRef {
+  id: string;
+  revision?: string;
+  digest?: string;
+}
+
 export interface TaskSpec {
   id: string;
   title: string;
@@ -250,6 +279,10 @@ export interface TaskSpec {
   turns: TaskTurn[];
   environment?: EnvironmentSpec;
   graders: GraderSpec[];
+  /** Expand this template task per selected dataset row at compilation time. */
+  datasetRef?: DatasetTaskRef;
+  /** External grader references resolved and appended at compilation time. */
+  graderRefs?: GraderRef[];
   scoring?: ScoringConfig;
   referenceSolution?: ReferenceSolution;
 }
@@ -271,6 +304,10 @@ export interface TargetCapabilities {
   mcpEndpoint: boolean;
   approvals: boolean;
   cost: boolean;
+  /** Host/target can grade llm_rubric graders (EVL-07). */
+  judge?: boolean;
+  /** Target itself exposes environment outcome state (EVL-07). */
+  outcomeState?: boolean;
 }
 
 export interface TargetPricing {
@@ -310,6 +347,10 @@ export interface TargetConfig {
   pricing?: TargetPricing;
   secrets?: Record<string, string>;
   options?: JsonObject;
+  mode?: ExecutionMode;
+  transports?: TargetTransport[];
+  effectClasses?: EffectClass[];
+  destinationBinding?: string;
 }
 
 export interface HealthCheckResult {
@@ -331,6 +372,12 @@ export interface TrialContext {
 export interface TargetAdapter {
   id: string;
   capabilities: TargetCapabilities;
+  /**
+   * True only for in-process replay/fixture adapters trusted to receive
+   * reference solutions. All other adapters receive a target-facing task
+   * view with graders and reference answers stripped (EVL-06).
+   */
+  handlesReferenceSolutions?: boolean;
   healthCheck(): Promise<HealthCheckResult>;
   runTrial(task: TaskSpec, context: TrialContext): Promise<TrialExecution>;
 }
@@ -345,6 +392,8 @@ export interface TrialExecution {
   environmentOutcome?: EnvironmentOutcome;
   trajectory?: import("./atif.js").AtifTrajectory;
   error?: string;
+  /** Environment cleanup failures remaining after one host retry (EVL-10). */
+  cleanupFailures?: string[];
 }
 
 export interface GraderResult {
@@ -469,6 +518,9 @@ export interface RunManifest {
   promptHash?: string;
   toolsHash?: string;
   evaluatorVersion?: string;
+  capabilityWarnings?: PlanWarning[];
+  mode?: ExecutionMode;
+  hostPolicy?: string;
   experimentId?: string;
   tags?: string[];
   datasetId?: string;
@@ -554,15 +606,50 @@ export interface AnnotationRecord {
   updatedAt: string;
 }
 
+/** Typed expectation attached to a dataset row (grading-side only; never sent to a target). */
+export interface DatasetExpectedObservation {
+  kind: "text" | "tool_calls" | "json_schema" | "outcome" | "rubric";
+  contains?: string[];
+  exact?: string;
+  mustCall?: string[];
+  mustNotCall?: string[];
+  schema?: JsonObject;
+  state?: JsonObject;
+  criteria?: string;
+}
+
+export interface DatasetRow {
+  id: string;
+  input: JsonObject;
+  expected?: DatasetExpectedObservation[];
+  supersedes?: string;
+  metadata?: JsonObject;
+}
+
+export interface DatasetImportDiagnostic {
+  /** 1-based row position in the submitted content. */
+  row: number;
+  id?: string;
+  field: string;
+  code: string;
+  message: string;
+}
+
 export interface DatasetRecord {
   id: string;
   name: string;
   version: string;
   contentHash: string;
   artifactUri: string;
-  format: "jsonl" | "yaml" | "files";
+  format: "jsonl" | "yaml" | "files" | "json" | "csv";
   rowCount: number;
   sizeBytes: number;
+  /** Canonical digest over sorted stable row IDs (EVL-05). */
+  digest?: string;
+  /** Stable row ids in published order. */
+  rowIds?: string[];
+  /** Row ids from earlier revisions that published rows supersede. */
+  supersededRowIds?: string[];
   metadata?: JsonObject;
   createdAt: string;
 }
@@ -597,6 +684,22 @@ export interface FeatureRequirements {
 
 export type AgentProfileSource = "manual" | "import" | "file" | "export";
 
+/**
+ * Verified binding from a vault tool config to a server-owned tool on a
+ * destination Agents server (AGT-17). References and fingerprints only:
+ * never credential values.
+ */
+export interface ToolBinding {
+  toolConfigId: string;
+  destinationToolId: string;
+  destinationFingerprint: string;
+  state: "verified" | "switched";
+  previousDestinationToolId?: string;
+  previousDestinationFingerprint?: string;
+  switchedRevision?: number;
+  mappedAt?: string;
+}
+
 export interface StoredAgentConfig {
   name: string;
   instructions: string;
@@ -605,6 +708,8 @@ export interface StoredAgentConfig {
   tools?: JsonObject[];
   /** Vault tool-config ids selected for this profile; resolved and pushed to the server at deploy time. */
   toolConfigIds?: string[];
+  /** Verified destination bindings for vault tool configs (AGT-17). */
+  toolBindings?: ToolBinding[];
   /** Per-agent web search provider override; falls back to the server workspace default. */
   webSearchProvider?: WebSearchProviderId;
   /** Vault MCP connection ids; ensured (connected + discovered) on the target server at deploy time. */
@@ -789,3 +894,6 @@ export function isJsonObject(value: unknown): value is JsonObject {
 export * from "./atif.js";
 export * from "./schema.js";
 export * from "./engine.js";
+export * from "./capabilities.js";
+export * from "./policy.js";
+export * from "./replay.js";

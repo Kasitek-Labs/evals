@@ -9,19 +9,31 @@ import type {
   JsonValue,
   SideEffect,
 } from "@kasitek/evals-contracts";
+import { ServerTeardown, closeOnAbort } from "./server-teardown.js";
 
-interface MockRoute {
-  method?: string;
-  path: string;
+interface MockRouteResponse {
   status?: number;
   headers?: Record<string, string>;
   body?: JsonValue;
   statePatch?: JsonObject;
 }
 
+interface MockRoute extends MockRouteResponse {
+  method?: string;
+  path: string;
+  /** Deterministic response sequence consumed in order (EVL-10). */
+  responses?: MockRouteResponse[];
+}
+
 interface MockHttpSeed {
   routes?: MockRoute[];
   state?: JsonObject;
+}
+
+interface UnexpectedCall {
+  method: string;
+  path: string;
+  body?: JsonValue;
 }
 
 async function bodyOf(request: IncomingMessage): Promise<JsonValue | undefined> {
@@ -46,37 +58,84 @@ export class MockHttpEnvironmentProvider implements EnvironmentProvider {
 
   async prepare(context: EnvironmentPrepareContext): Promise<EnvironmentHandle> {
     const seed = (context.environment.seed ?? {}) as MockHttpSeed;
-    const routes = seed.routes ?? [];
-    const state: JsonObject = { ...(seed.state ?? {}) };
+    // Per-trial fixture state: deep-cloned so concurrent trials sharing one
+    // seed object can never observe each other's mutations (EVL-10).
+    const routes: MockRoute[] = structuredClone(seed.routes ?? []);
+    const state: JsonObject = structuredClone(seed.state ?? {});
+    const sequenceCursors = new Map<MockRoute, number>();
     const sideEffects: SideEffect[] = [];
+    const unexpectedCalls: UnexpectedCall[] = [];
     const server = createServer(async (request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const method = (request.method ?? "GET").toUpperCase();
       const requestBody = await bodyOf(request);
       const route = routes.find((candidate) =>
-        (candidate.method ?? "GET").toUpperCase() === (request.method ?? "GET").toUpperCase() &&
-        candidate.path === url.pathname,
+        (candidate.method ?? "GET").toUpperCase() === method && candidate.path === url.pathname,
       );
-      const result = route
-        ? { status: route.status ?? 200, body: route.body ?? {} }
-        : { status: 404, body: { error: "not_found", path: url.pathname } };
-      if (route?.statePatch) Object.assign(state, route.statePatch);
+      let matched: MockRouteResponse | undefined;
+      let exhausted = false;
+      if (route) {
+        if (route.responses?.length) {
+          const cursor = sequenceCursors.get(route) ?? 0;
+          matched = route.responses[cursor];
+          if (matched) sequenceCursors.set(route, cursor + 1);
+          else exhausted = true;
+        } else {
+          matched = route;
+        }
+      }
+      if (!matched) {
+        // Fail closed: unmatched calls are reported exactly and never
+        // forwarded anywhere (this server serves fixtures only).
+        const reason = exhausted ? "sequence_exhausted" : "no_route";
+        const body = { error: "unexpected_call", reason, method, path: url.pathname };
+        unexpectedCalls.push({
+          method,
+          path: url.pathname,
+          ...(requestBody !== undefined ? { body: structuredClone(requestBody) } : {}),
+        });
+        sideEffects.push({
+          kind: "http",
+          target: url.pathname,
+          method,
+          arguments: { ...(requestBody !== undefined ? { body: requestBody } : {}) },
+          result: body,
+          at: new Date().toISOString(),
+          unexpected: true,
+        });
+        send(response, 404, body);
+        return;
+      }
+      if (matched.statePatch) Object.assign(state, structuredClone(matched.statePatch));
+      const resultBody: JsonValue = structuredClone(matched.body ?? {});
       sideEffects.push({
         kind: "http",
         target: url.pathname,
-        method: request.method ?? "GET",
+        method,
         arguments: { ...(requestBody !== undefined ? { body: requestBody } : {}) },
-        result: result.body,
+        result: structuredClone(resultBody),
         at: new Date().toISOString(),
       });
-      send(response, result.status, result.body, route?.headers);
+      send(response, matched.status ?? 200, resultBody, matched.headers);
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+    const teardown = new ServerTeardown(server);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
       });
-    });
+    } catch (error) {
+      await teardown.teardown().catch(() => undefined);
+      throw error;
+    }
+    closeOnAbort(context.signal, teardown);
+    if (context.signal?.aborted) {
+      await teardown.teardown().catch(() => undefined);
+      throw new Error("environment preparation aborted");
+    }
     const port = (server.address() as AddressInfo).port;
     return {
       id: `mock-http:${context.taskId}:${context.trial}`,
@@ -85,12 +144,17 @@ export class MockHttpEnvironmentProvider implements EnvironmentProvider {
       env: { EVALS_ENV_BASE_URL: `http://127.0.0.1:${port}` },
       async snapshot(): Promise<EnvironmentOutcome> {
         return {
-          state: { ...state, requestCount: sideEffects.length },
-          sideEffects,
+          state: {
+            ...structuredClone(state),
+            requestCount: sideEffects.length,
+            unexpectedCallCount: unexpectedCalls.length,
+            unexpectedCalls: structuredClone(unexpectedCalls) as unknown as JsonValue,
+          },
+          sideEffects: structuredClone(sideEffects),
         };
       },
       async teardown(): Promise<void> {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await teardown.teardown();
       },
     };
   }

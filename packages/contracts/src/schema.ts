@@ -28,6 +28,7 @@ const graderBase = {
   label: { type: "string", maxLength: 200 },
   weight: { type: "number", minimum: 0, maximum: 100 },
   hardGate: { type: "boolean" },
+  required: { type: "boolean" },
   dimension: {
     enum: [
       "completion",
@@ -173,6 +174,9 @@ const task = {
         kind: { enum: ["none", "temp-dir", "mock-http", "mock-mcp"] },
         seed: { type: "object" },
         timeoutMs: { type: "number", minimum: 1 },
+        mode: { enum: ["mock", "replay", "sandbox", "live"] },
+        effectClasses: { type: "array", items: { enum: ["read", "write", "destructive", "external", "financial", "admin"] }, maxItems: 6 },
+        destinationBinding: { type: "string", maxLength: 300 },
       },
       additionalProperties: false,
     },
@@ -198,6 +202,31 @@ const task = {
         passThreshold: { type: "number", minimum: 0, maximum: 1 },
       },
       additionalProperties: false,
+    },
+    datasetRef: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 200 },
+        version: { type: "string", maxLength: 100 },
+        digest: { type: "string", maxLength: 200 },
+        rowIds: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 500 },
+      },
+      additionalProperties: false,
+    },
+    graderRefs: {
+      type: "array",
+      maxItems: 50,
+      items: {
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "string", minLength: 1, maxLength: 200 },
+          revision: { type: "string", maxLength: 100 },
+          digest: { type: "string", maxLength: 200 },
+        },
+        additionalProperties: false,
+      },
     },
     referenceSolution,
   },
@@ -247,6 +276,10 @@ export const targetConfigSchema = {
     pricing: { type: "object" },
     secrets: { type: "object" },
     options: { type: "object" },
+    mode: { enum: ["mock", "replay", "sandbox", "live"] },
+    transports: { type: "array", items: { enum: ["fixture", "process", "http", "agent-server"] }, maxItems: 4 },
+    effectClasses: { type: "array", items: { enum: ["read", "write", "destructive", "external", "financial", "admin"] }, maxItems: 6 },
+    destinationBinding: { type: "string", maxLength: 300 },
   },
   additionalProperties: false,
 } as const;

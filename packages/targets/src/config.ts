@@ -2,7 +2,12 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseDocument } from "yaml";
-import { targetConfigSchema, type TargetConfig } from "@kasitek/evals-contracts";
+import {
+  targetConfigSchema,
+  validateAgainstHostPolicy,
+  type HostPolicy,
+  type TargetConfig,
+} from "@kasitek/evals-contracts";
 
 const MAX_TARGET_BYTES = 500_000;
 const ajv = new Ajv2020({ allErrors: true, strict: false });
@@ -60,6 +65,7 @@ export function parseTargetText(
   text: string,
   format: "json" | "yaml",
   env: NodeJS.ProcessEnv = process.env,
+  policy?: HostPolicy,
 ): TargetConfig {
   if (Buffer.byteLength(text, "utf8") > MAX_TARGET_BYTES) {
     throw new TargetConfigError(`Target config must be at most ${MAX_TARGET_BYTES} bytes`);
@@ -81,12 +87,23 @@ export function parseTargetText(
     }
     raw = doc.toJS({ maxAliasCount: 50 });
   }
-  return validateTargetConfig(interpolate(raw, env));
+  const config = validateTargetConfig(interpolate(raw, env));
+  if (policy) {
+    const validation = validateAgainstHostPolicy({ target: config, policy });
+    if (!validation.admitted) {
+      throw new TargetConfigError(
+        `target denied by host policy "${policy.name}"`,
+        validation.blockers.map((blocker) => `${blocker.path} ${blocker.code}: ${blocker.message}`),
+      );
+    }
+  }
+  return config;
 }
 
 export async function loadTargetConfig(
   path: string,
   env: NodeJS.ProcessEnv = process.env,
+  policy?: HostPolicy,
 ): Promise<TargetConfig> {
   const extension = extname(path).toLowerCase();
   if (![".json", ".yaml", ".yml"].includes(extension)) {
@@ -96,6 +113,7 @@ export async function loadTargetConfig(
     await readFile(path, "utf8"),
     extension === ".json" ? "json" : "yaml",
     env,
+    policy,
   );
 }
 

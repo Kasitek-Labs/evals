@@ -313,6 +313,26 @@
           </table>
         </div>
         <pre id="agent-validate-output" class="log" hidden></pre>
+
+        <section class="panel" id="suite-authoring">
+          <div class="panel-head"><h2>Suite authoring</h2><span id="authoring-hash" class="meta"></span></div>
+          <p class="field-hint">Paste a suite JSON document (schemaVersion 1.0) and optional dataset rows, preview the frozen plan, then save. Revising a saved suite requires its current hash — stale edits are refused instead of silently replacing the published revision.</p>
+          <label class="field">Suite JSON<textarea id="authoring-suite" rows="8" class="code" spellcheck="false"></textarea></label>
+          <div class="settings-grid">
+            <label class="field">Dataset format
+              <select id="authoring-dataset-format"><option value="jsonl">jsonl</option><option value="csv">csv</option><option value="json">json</option><option value="yaml">yaml</option></select>
+            </label>
+            <label class="field">Dataset name<input id="authoring-dataset-name" value="faq"></label>
+            <label class="field">Dataset version<input id="authoring-dataset-version" value="1"></label>
+          </div>
+          <label class="field">Dataset rows<textarea id="authoring-dataset" rows="4" class="code" spellcheck="false"></textarea></label>
+          <div class="actions">
+            <button type="button" id="authoring-starter" class="button secondary">Load scheduling starter</button>
+            <button type="button" id="authoring-plan" class="button secondary">Preview plan</button>
+            <button type="button" id="authoring-save" class="button primary">Save suite</button>
+          </div>
+          <pre id="authoring-output" class="log" hidden></pre>
+        </section>
       </section>
 
       <section class="tab-panel" data-agent-panel="releases" hidden>

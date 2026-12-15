@@ -44,7 +44,6 @@ export class TempDirEnvironmentProvider implements EnvironmentProvider {
       await mkdir(join(path, ".."), { recursive: true });
       await writeFile(path, content, "utf8");
     }
-    const sideEffects: SideEffect[] = [];
     return {
       id: `temp:${context.taskId}:${context.trial}`,
       provider: this.kind,
@@ -52,6 +51,7 @@ export class TempDirEnvironmentProvider implements EnvironmentProvider {
       env: {},
       async snapshot(): Promise<EnvironmentOutcome> {
         const files: JsonObject = {};
+        const sideEffects: SideEffect[] = [];
         for (const file of await walk(root)) {
           const bytes = await readFile(join(root, file), "utf8").catch(() => "");
           files[file] = bytes;
