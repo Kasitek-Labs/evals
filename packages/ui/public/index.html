@@ -269,6 +269,11 @@
         <div id="agent-trend" class="trend-chart"></div>
       </section>
 
+      <section class="panel" id="setup-panel" hidden>
+        <div class="panel-head"><h2>Guided setup</h2><span id="setup-status-meta" class="meta"></span></div>
+        <div id="setup-steps"></div>
+      </section>
+
       <section class="panel" id="agent-overview">
         <div class="panel-head">
           <h2>Baseline and hygiene</h2>
@@ -332,6 +337,18 @@
             <button type="button" id="authoring-save" class="button primary">Save suite</button>
           </div>
           <pre id="authoring-output" class="log" hidden></pre>
+          <div class="panel-head"><h3>Capability preview</h3></div>
+          <p class="field-hint">Dry-run capability negotiation for the bound suite against a target — required tool assertions the target cannot satisfy are shown as blockers before any run.</p>
+          <div class="actions">
+            <select id="capability-target-select" aria-label="Target for capability preview"></select>
+            <button type="button" id="capability-preview-button" class="button secondary">Preview capabilities</button>
+          </div>
+          <pre id="capability-preview-output" class="log" hidden></pre>
+          <div class="panel-head"><h3>Revision history</h3></div>
+          <div class="actions">
+            <button type="button" id="revision-history-button" class="button secondary">Load revision history</button>
+          </div>
+          <pre id="revision-history-output" class="log" hidden></pre>
         </section>
       </section>
 
