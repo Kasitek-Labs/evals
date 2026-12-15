@@ -31,6 +31,7 @@ import {
   captureFromSession,
   calibrateRubric,
   buildPortableReport,
+  evidenceSubmissionFromReport,
   renderPortableReport,
   FileLineageRegistry,
   WithdrawnArtifactError,
@@ -118,7 +119,7 @@ function usage(): string {
   evals lineage withdraw <subjectId> --registry <path> [--reason TEXT] [--json]
   evals lineage status <subjectId> --registry <path> [--json]
   evals lineage purge <subjectId> --registry <path> --dir <artifactDir> [--reason TEXT] [--json]
-  evals report <bundleDir> [--compare <candidateBundle>] [--variable model|target|prompt|agent] [--out <report.json>] [--format table|markdown|json] [--json]
+  evals report <bundleDir> [--compare <candidateBundle>] [--variable model|target|prompt|agent] [--out <report.json>] [--evidence-out <submission.json> --agent-id <id> --definition-digest <sha256>] [--format table|markdown|json] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1893,6 +1894,21 @@ async function reportCommand(parsed: Parsed): Promise<number> {
   if (out) {
     await mkdir(dirname(resolve(out)), { recursive: true });
     await writeFile(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  }
+  const evidenceOut = flag(parsed.flags, "evidence-out");
+  if (evidenceOut) {
+    const agentId = flag(parsed.flags, "agent-id");
+    const definitionDigest = flag(parsed.flags, "definition-digest");
+    if (!agentId || !definitionDigest) {
+      throw new CliError("report --evidence-out requires --agent-id <id> and --definition-digest <sha256>", 2);
+    }
+    try {
+      const submission = evidenceSubmissionFromReport(report, { agentId, definitionDigest });
+      await mkdir(dirname(resolve(evidenceOut)), { recursive: true });
+      await writeFile(evidenceOut, `${JSON.stringify(submission, null, 2)}\n`, "utf8");
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error), 1);
+    }
   }
   const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
   if (format === "json") {

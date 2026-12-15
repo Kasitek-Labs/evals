@@ -86,3 +86,37 @@ describe("evals report CLI (EVL-21)", () => {
     expect(jsonLogs().data.invalidReasons.join(" ")).toContain("not committed release evidence");
   });
 });
+
+describe("evals report evidence submission (AGT-24)", () => {
+  it("writes an Agents release-evidence submission from the committed bundle", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-report-evidence-"));
+    const suitePath = join(dir, "suite.yaml");
+    const targetPath = join(dir, "fixture.yaml");
+    const bundle = join(dir, "bundle");
+    await writeFile(suitePath, suiteYaml);
+    await writeFile(targetPath, targetYaml);
+    expect(await main(["run", suitePath, "--target", targetPath, "--out", bundle, "--no-db"])).toBe(0);
+
+    const evidenceOut = join(dir, "evidence.json");
+    const digest = "e".repeat(64);
+    expect(
+      await main([
+        "report", bundle,
+        "--evidence-out", evidenceOut,
+        "--agent-id", "agent-1",
+        "--definition-digest", digest,
+        "--json",
+      ]),
+    ).toBe(0);
+    const submission = JSON.parse(await readFile(evidenceOut, "utf8"));
+    expect(submission).toMatchObject({
+      agentId: "agent-1",
+      definitionDigest: digest,
+      suiteId: "report-suite",
+      verdict: "passed",
+    });
+    expect(submission.commitDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(submission.qualificationSummary.suiteId).toBe("report-suite");
+    expect(JSON.stringify(submission)).not.toContain("transcript");
+  });
+});

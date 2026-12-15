@@ -195,3 +195,49 @@ export function renderPortableReport(report: PortableReport): string {
   for (const reason of report.invalidReasons ?? []) lines.push(`invalid: ${reason}`);
   return lines.join("\n");
 }
+
+export interface ReleaseEvidenceSubmission {
+  agentId: string;
+  definitionDigest: string;
+  suiteId: string;
+  suiteHash?: string;
+  fixtureVersions: string[];
+  testedAt: string;
+  verdict: PortableVerdict;
+  coverage?: ResultCoverage;
+  eligibility?: PortableReport["eligibility"];
+  qualificationSummary?: QualificationSummary;
+  commitDigest?: string;
+}
+
+/**
+ * Build an Agents release-evidence submission from a portable report
+ * (AGT-24). The submission binds the exact definition digest and carries
+ * only sanitized aggregates — submitting it never promotes anything; the
+ * Agents gate decides at activation time.
+ */
+export function evidenceSubmissionFromReport(
+  report: PortableReport,
+  input: { agentId: string; definitionDigest: string },
+): ReleaseEvidenceSubmission {
+  if (!/^[0-9a-f]{64}$/.test(input.definitionDigest)) {
+    throw new Error("definitionDigest must be a sha256 hex digest");
+  }
+  if (!input.agentId.trim()) throw new Error("agentId is required");
+  if (report.verdict === "invalid") throw new Error("invalid reports cannot be submitted as release evidence");
+  const qualification = report.qualificationSummary;
+  if (!qualification) throw new Error("report has no qualificationSummary projection to submit");
+  return {
+    agentId: input.agentId,
+    definitionDigest: input.definitionDigest,
+    suiteId: qualification.suiteId,
+    ...(qualification.suiteHash ? { suiteHash: qualification.suiteHash } : {}),
+    fixtureVersions: [...qualification.fixtureVersions],
+    testedAt: qualification.testedAt,
+    verdict: report.verdict,
+    ...(qualification.coverage ? { coverage: qualification.coverage } : {}),
+    ...(qualification.eligibility ? { eligibility: qualification.eligibility } : {}),
+    qualificationSummary: qualification,
+    ...(report.evidence.commitDigest ? { commitDigest: report.evidence.commitDigest } : {}),
+  };
+}

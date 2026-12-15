@@ -125,3 +125,58 @@ describe("EVL-21 portable report and CI verdict", () => {
     expect(renderPortableReport(report)).not.toContain("tenant-acme-secret");
   });
 });
+
+describe("AGT-24 evidence submission producer", () => {
+  it("builds a digest-bound submission from a portable report", async () => {
+    const { evidenceSubmissionFromReport } = await import("../src/report.js");
+    const qualification: QualificationSummary = {
+      schemaVersion: "1.0",
+      runId: "run-1",
+      suiteId: "smoke",
+      suiteHash: "hash-1",
+      testedAt: "2026-01-01T00:01:00.000Z",
+      fixtureVersions: ["bundle:1.0", "suite:1.0"],
+      exercisedPermissions: ["tool:echo"],
+      status: "completed",
+      passAt1: 1,
+      meanScore: 1,
+      hardGateViolations: 0,
+      totalTrials: 1,
+    };
+    const report = buildPortableReport({
+      summary: summary({ suiteHash: "hash-1" }),
+      qualification,
+      commitDigest: "c".repeat(64),
+    });
+    const submission = evidenceSubmissionFromReport(report, {
+      agentId: "agent-1",
+      definitionDigest: "d".repeat(64),
+    });
+    expect(submission).toMatchObject({
+      agentId: "agent-1",
+      definitionDigest: "d".repeat(64),
+      suiteId: "smoke",
+      suiteHash: "hash-1",
+      fixtureVersions: ["bundle:1.0", "suite:1.0"],
+      testedAt: "2026-01-01T00:01:00.000Z",
+      verdict: "passed",
+      commitDigest: "c".repeat(64),
+    });
+    expect(submission.qualificationSummary?.exercisedPermissions).toEqual(["tool:echo"]);
+    expect(() =>
+      evidenceSubmissionFromReport(report, { agentId: "a", definitionDigest: "not-hex" }),
+    ).toThrow(/sha256/);
+    expect(() =>
+      evidenceSubmissionFromReport(buildPortableReport({ summary: summary(), invalidReasons: ["uncommitted"] }), {
+        agentId: "a",
+        definitionDigest: "d".repeat(64),
+      }),
+    ).toThrow(/invalid/);
+    expect(() =>
+      evidenceSubmissionFromReport(buildPortableReport({ summary: summary() }), {
+        agentId: "a",
+        definitionDigest: "d".repeat(64),
+      }),
+    ).toThrow(/qualificationSummary/);
+  });
+});
