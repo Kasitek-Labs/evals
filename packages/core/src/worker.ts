@@ -186,6 +186,10 @@ export class LeaseRegistry {
     return receipt;
   }
 
+  lastCursor(attemptId: string): TrialProgressCursor | null {
+    return this.leases.get(attemptId)?.lastCursor ?? null;
+  }
+
   get(attemptId: string): { assignment: WorkerAssignment; receipt: CompletionReceipt | null; trial: TrialResult | null } | undefined {
     const record = this.leases.get(attemptId);
     if (!record) return undefined;
@@ -304,5 +308,230 @@ export class LocalWorkerAdapter {
     external.addEventListener("abort", onAbort, { once: true });
     this.controller.signal.addEventListener("abort", onAbort, { once: true });
     return combined.signal;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Remote worker contract (EVL-24)
+// ---------------------------------------------------------------------------
+
+/** Opaque assignment reference: no plan payloads, secrets or host config cross the wire. */
+export interface WorkerSubmitInput {
+  attemptId: string;
+  planId: string;
+  runId: string;
+  key: TrialKey;
+  attempt: number;
+}
+
+export interface WorkerTransport {
+  submit(input: WorkerSubmitInput): Promise<WorkerAssignment>;
+  fetchResult(attemptId: string): Promise<{ receipt: CompletionReceipt; trial: TrialResult } | null>;
+  progress(attemptId: string): Promise<TrialProgressCursor | null>;
+}
+
+export class UncertainOutcomeError extends Error {
+  readonly code = "UNCERTAIN_OUTCOME";
+  constructor(readonly attemptId: string) {
+    super(`outcome uncertain for ${attemptId}: execution may have happened but no receipt was recorded; refusing automatic re-execution`);
+    this.name = "UncertainOutcomeError";
+  }
+}
+
+/**
+ * Reference remote worker: resolves assignments by opaque planId against
+ * its own plan registry, executes with leased steps, and finalizes through
+ * the fencing registry. An executed-but-unfinalized trial is retained so
+ * recovery finalizes the stored result instead of invoking the target again.
+ */
+export class LocalRemoteWorker implements WorkerTransport {
+  readonly leases = new LeaseRegistry();
+  private readonly plans: Map<string, FrozenPlan>;
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly executedTrials = new Map<string, TrialResult>();
+  /** Test/driver hook invoked immediately before finalize. */
+  beforeFinalize: (() => void) | undefined;
+
+  constructor(
+    private readonly host: TrialHost,
+    plans: FrozenPlan[],
+    leases?: LeaseRegistry,
+  ) {
+    this.plans = new Map(plans.map((plan) => [plan.planId, plan]));
+    if (leases) this.leases = leases;
+  }
+
+  async submit(input: WorkerSubmitInput): Promise<WorkerAssignment> {
+    const plan = this.plans.get(input.planId);
+    if (!plan) throw new Error(`unknown plan ${input.planId}`);
+    const assignment = this.leases.claim({
+      planId: input.planId,
+      runId: input.runId,
+      key: input.key,
+      attempt: input.attempt,
+    });
+    const existing = this.leases.get(assignment.attemptId);
+    if (existing?.receipt) return assignment;
+    const running = this.inFlight.get(assignment.attemptId);
+    if (running) return assignment;
+    const execution = this.execute(plan, assignment);
+    this.inFlight.set(assignment.attemptId, execution);
+    try {
+      await execution;
+    } finally {
+      this.inFlight.delete(assignment.attemptId);
+    }
+    return assignment;
+  }
+
+  private async execute(plan: FrozenPlan, assignment: WorkerAssignment): Promise<void> {
+    let trial = this.executedTrials.get(assignment.attemptId);
+    if (!trial) {
+      trial = await executeTrial(plan, assignment.key, {
+        ...this.host,
+        onProgress: (event) => {
+          try {
+            this.leases.recordProgress(assignment.attemptId, assignment.leaseEpoch, event.type);
+          } catch {
+            // Lease moved on while executing; finalize will fence below.
+          }
+          this.host.onProgress?.(event);
+        },
+      });
+      this.executedTrials.set(assignment.attemptId, trial);
+    }
+    this.beforeFinalize?.();
+    this.leases.finalize(assignment.attemptId, assignment.leaseEpoch, trial);
+  }
+
+  async fetchResult(attemptId: string): Promise<{ receipt: CompletionReceipt; trial: TrialResult } | null> {
+    const record = this.leases.get(attemptId);
+    if (!record?.receipt || !record.trial) return null;
+    return { receipt: record.receipt, trial: record.trial };
+  }
+
+  async progress(attemptId: string): Promise<TrialProgressCursor | null> {
+    return this.leases.lastCursor(attemptId);
+  }
+}
+
+export interface RemoteWorkerAdapterOptions {
+  transport: WorkerTransport;
+  runId: string;
+  maxSubmitAttempts?: number;
+  submitBackoffMs?: number;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Client-side remote adapter: submits opaque assignments with bounded
+ * retries (same attempt ID, so retries are dedupe-safe), then polls for the
+ * completion receipt. A poll timeout triggers ONE recovery submit of the
+ * same attempt; if no receipt is recorded the outcome is reported as
+ * uncertain instead of automatically re-executing a possibly-applied effect.
+ */
+export class RemoteWorkerAdapter {
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly maxSubmitAttempts: number;
+  private readonly submitBackoffMs: number;
+  private readonly pollIntervalMs: number;
+  private readonly pollTimeoutMs: number;
+
+  constructor(private readonly options: RemoteWorkerAdapterOptions) {
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.maxSubmitAttempts = options.maxSubmitAttempts ?? 3;
+    this.submitBackoffMs = options.submitBackoffMs ?? 25;
+    this.pollIntervalMs = options.pollIntervalMs ?? 25;
+    this.pollTimeoutMs = options.pollTimeoutMs ?? 10_000;
+  }
+
+  async executeAssignment(input: {
+    planId: string;
+    key: TrialKey;
+    attempt?: number;
+    signal?: AbortSignal;
+  }): Promise<WorkerExecutionOutcome> {
+    const attemptId = trialAttemptId(input.planId, input.key, input.attempt ?? 1);
+    // Duplicate delivery of a completed attempt: return the stored receipt
+    // without submitting (and therefore without invoking the target again).
+    const prior = await this.options.transport.fetchResult(attemptId).catch(() => null);
+    if (prior) {
+      return { receipt: { ...prior.receipt, duplicate: true }, trial: prior.trial, duplicate: true };
+    }
+    const submitInput: WorkerSubmitInput = {
+      attemptId,
+      planId: input.planId,
+      runId: this.options.runId,
+      key: input.key,
+      attempt: input.attempt ?? 1,
+    };
+    let lastError: unknown;
+    for (let submitAttempt = 1; submitAttempt <= this.maxSubmitAttempts; submitAttempt += 1) {
+      this.throwIfAborted(input.signal);
+      try {
+        await this.options.transport.submit(submitInput);
+        lastError = undefined;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (error instanceof LeaseFencedError) break;
+        if (submitAttempt < this.maxSubmitAttempts) {
+          await this.sleep(this.submitBackoffMs * submitAttempt);
+        }
+      }
+    }
+    if (lastError && !(lastError instanceof LeaseFencedError)) {
+      // Submission may have executed remotely with the response lost. If the
+      // worker is reachable but never records a receipt, the outcome is
+      // uncertain: surface that instead of re-executing a possibly-applied
+      // effect. If the worker itself is unreachable, surface its error.
+      let recovered: Awaited<ReturnType<WorkerTransport["fetchResult"]>> = null;
+      try {
+        recovered = await this.options.transport.fetchResult(attemptId);
+      } catch {
+        throw lastError;
+      }
+      if (!recovered) {
+        try {
+          await this.options.transport.submit(submitInput);
+        } catch {
+          // fall through to uncertain outcome below
+        }
+        recovered = await this.options.transport.fetchResult(attemptId).catch(() => null);
+      }
+      if (!recovered) throw new UncertainOutcomeError(attemptId);
+    }
+    const deadline = Date.now() + this.pollTimeoutMs;
+    for (;;) {
+      this.throwIfAborted(input.signal);
+      const found = await this.options.transport.fetchResult(attemptId).catch(() => null);
+      if (found) {
+        return { receipt: found.receipt, trial: found.trial, duplicate: found.receipt.duplicate };
+      }
+      if (Date.now() >= deadline) break;
+      await this.sleep(this.pollIntervalMs);
+    }
+    // Recovery: one dedupe-safe resubmit of the same attempt (the remote
+    // finalizes its stored trial without invoking the target again).
+    try {
+      await this.options.transport.submit(submitInput);
+    } catch {
+      // fall through to uncertain outcome below
+    }
+    const recovered = await this.options.transport.fetchResult(attemptId).catch(() => null);
+    if (recovered) {
+      return { receipt: recovered.receipt, trial: recovered.trial, duplicate: recovered.receipt.duplicate };
+    }
+    throw new UncertainOutcomeError(attemptId);
+  }
+
+  private throwIfAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      const error = new Error("remote worker assignment cancelled");
+      error.name = "AbortError";
+      throw error;
+    }
   }
 }
