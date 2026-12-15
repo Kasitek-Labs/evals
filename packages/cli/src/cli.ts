@@ -30,6 +30,8 @@ import {
   revokeRecording,
   captureFromSession,
   calibrateRubric,
+  buildPortableReport,
+  renderPortableReport,
   FileLineageRegistry,
   WithdrawnArtifactError,
   assertEligible,
@@ -116,6 +118,7 @@ function usage(): string {
   evals lineage withdraw <subjectId> --registry <path> [--reason TEXT] [--json]
   evals lineage status <subjectId> --registry <path> [--json]
   evals lineage purge <subjectId> --registry <path> --dir <artifactDir> [--reason TEXT] [--json]
+  evals report <bundleDir> [--compare <candidateBundle>] [--variable model|target|prompt|agent] [--out <report.json>] [--format table|markdown|json] [--json]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1842,6 +1845,64 @@ async function lineageCommand(parsed: Parsed): Promise<number> {
   }
 }
 
+async function reportCommand(parsed: Parsed): Promise<number> {
+  const bundlePath = parsed.positionals[0];
+  if (!bundlePath) throw new CliError("report requires <bundleDir>", 2);
+  const reader = await RunBundleReader.open(bundlePath).catch((error) => {
+    throw new CliError(error instanceof Error ? error.message : String(error), 2);
+  });
+  const summary = await reader.summary();
+  const invalidReasons: string[] = [];
+  let commitDigest: string | undefined;
+  let evidenceFiles: string[] = [];
+  try {
+    const committed = await reader.verifyCommitted();
+    commitDigest = committed.digest;
+    evidenceFiles = (await reader.commitMarker())?.files ?? [];
+  } catch (error) {
+    invalidReasons.push(`bundle is not committed release evidence: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const qualification = await reader.qualificationSummary();
+  const trials = invalidReasons.length ? [] : await reader.trials();
+  let comparison: { controlled?: import("@kasitek/evals-contracts").ControlledComparison; warnings: string[] } | undefined;
+  const comparePath = flag(parsed.flags, "compare");
+  if (comparePath) {
+    const candidateReader = await RunBundleReader.open(comparePath);
+    const candidateSummary = await candidateReader.summary();
+    const variable = flag(parsed.flags, "variable") as "model" | "target" | "prompt" | "agent" | undefined;
+    const legacy = compareSummaries([summary, candidateSummary], {
+      ...(variable ? { variable } : {}),
+      ...(flag(parsed.flags, "incident-ref") ? { incidentRef: flag(parsed.flags, "incident-ref")! } : {}),
+      ...(flag(parsed.flags, "source-capture") ? { sourceCaptureId: flag(parsed.flags, "source-capture")! } : {}),
+    });
+    comparison = {
+      ...(legacy.controlled ? { controlled: legacy.controlled } : {}),
+      warnings: legacy.controlled?.blockers ?? [],
+    };
+  }
+  const report = buildPortableReport({
+    summary,
+    qualification,
+    trials,
+    comparison,
+    evidenceFiles,
+    commitDigest,
+    invalidReasons,
+  });
+  const out = flag(parsed.flags, "out");
+  if (out) {
+    await mkdir(dirname(resolve(out)), { recursive: true });
+    await writeFile(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  }
+  const format = flag(parsed.flags, "format") ?? (jsonMode(parsed.flags) ? "json" : "table");
+  if (format === "json") {
+    console.log(JSON.stringify({ ok: report.verdict === "passed", data: report }));
+  } else {
+    console.log(renderPortableReport(report));
+  }
+  return report.exitCode;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1869,6 +1930,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return judgeCommand(parsed);
     case "lineage":
       return lineageCommand(parsed);
+    case "report":
+      return reportCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":

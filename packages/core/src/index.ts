@@ -35,4 +35,5 @@ export * from "./authoring.js";
 export * from "./replay.js";
 export * from "./isolation.js";
 export * from "./lineage.js";
+export * from "./report.js";
 export * from "./host/standalone.js";

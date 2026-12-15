@@ -99,3 +99,19 @@ Each trial also records a `metrics` block (`latencyMs`, `modelCalls`, `toolCalls
 ```text
 (c / n)^k
 ```
+
+## Portable report exit codes (EVL-21)
+
+`evals report <bundle>` emits a versioned machine report (`verdict`, `exitCode`).
+Automation must read those fields rather than parse prose:
+
+| verdict | exit code | meaning |
+| --- | --- | --- |
+| `passed` | 0 | complete coverage, thresholds met, no critical violations |
+| `failed` | 1 | critical violation or below-threshold gradable result |
+| `invalid` | 2 | bundle/config cannot be verified as committed evidence |
+| `incomplete` | 3 | observations/coverage missing; neither pass nor fail |
+| `cancelled` | 130 | run cancelled before completion |
+
+The machine-readable copy of this mapping is `PORTABLE_REPORT_EXIT_CODES`
+in `@kasitek/evals-core`.
