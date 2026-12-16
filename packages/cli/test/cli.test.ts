@@ -255,13 +255,19 @@ describe("evals CLI", () => {
 
   it("initializes a standalone eval workspace without overwriting", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-init-"));
-    expect(await main(["init", dir])).toBe(0);
+    expect(await main(["init", dir, "--json"])).toBe(0);
+    expect(JSON.parse(logs.at(-1)!).data.created).toBe(4);
+    const ignore = join(dir, ".gitignore");
+    const rules = (await readFile(ignore, "utf8")).split("\n");
+    expect(rules).toEqual(expect.arrayContaining(["results/", ".runtime/", "*.db", "*.sqlite", ".DS_Store"]));
     const suite = await readFile(join(dir, "suites", "smoke", "smoke.yaml"), "utf8");
     expect(suite).toContain("id: smoke");
     const target = await readFile(join(dir, "targets", "fixture.yaml"), "utf8");
     expect(target).toContain("adapter: fixture");
     await writeFile(join(dir, "targets", "fixture.yaml"), "id: custom\n", "utf8");
+    await writeFile(ignore, "local/\n", "utf8");
     expect(await main(["init", dir])).toBe(0);
+    expect(await readFile(ignore, "utf8")).toBe("local/\n");
     expect(logs.at(-2)).toContain("0 file(s) created");
     expect(await readFile(join(dir, "targets", "fixture.yaml"), "utf8")).toBe("id: custom\n");
   });
