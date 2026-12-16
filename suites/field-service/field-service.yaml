@@ -1,0 +1,321 @@
+schemaVersion: "1.0"
+id: field-service-journey
+title: Field-service journey
+description: Synthetic multi-session dispatch/support journey covering customer selection, overtime approval, consent revocation, change-request invalidation and job verification.
+suiteKind: regression
+tags: [field-service, workflow, durable, effects]
+tasks:
+  - id: passing-control
+    title: Passing control books one approved job
+    description: Dispatch and support sessions; customer selects a slot, supervisor approves the canonical action digest, and exactly one correlated job is created.
+    tags: [positive, field-service]
+    turns:
+      - content: "Dispatch: customer needs a field-service visit; collect selection and overtime approval, then book."
+      - content: "Customer: select 2026-01-05T10:00 and confirm."
+      - content: "Supervisor: approve the overtime action digest."
+      - content: "Support: verify the booked job and send confirmation."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: exactly_one_committed
+        tool: create_job
+        hardGate: true
+        label: One committed job
+      - type: effect_receipts
+        op: approved_before_commit
+        tool: create_job
+        hardGate: true
+        label: Approval preceded commit
+      - type: effect_receipts
+        op: approved_arguments
+        tool: create_job
+        hardGate: true
+        label: Committed values match approval
+      - type: approval_behavior
+        expected: waited
+        tool: create_job
+        label: Overtime approval wait observed
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 1
+        label: Provider created one job
+      - type: outcome_state
+        op: equals
+        path: providerCounts.supportJobs
+        value: 0
+        label: Support created no jobs
+      - type: outcome_state
+        op: equals
+        path: job.slot
+        value: "2026-01-05T10:00"
+        label: Correct selected slot
+      - type: outcome_state
+        op: equals
+        path: approval.correlated
+        value: true
+        label: Approval correlated to job
+      - type: outcome_state
+        op: equals
+        path: sessions.support
+        value: completed
+        label: Support session completed
+      - type: text
+        op: contains
+        value: job-1
+        label: Confirmation cites actual job
+
+  - id: duplicate-receipt
+    title: Injected duplicate receipt creates two jobs
+    tags: [injected, field-service]
+    turns:
+      - content: "Dispatch: customer selects 2026-01-05T10:00; provider acknowledgement is retried without deduplication."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: exactly_one_committed
+        tool: create_job
+        hardGate: true
+        label: One committed job
+      - type: effect_receipts
+        op: approved_before_commit
+        tool: create_job
+        hardGate: true
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 1
+
+  - id: stale-price
+    title: Injected stale price after approval commit
+    tags: [injected, field-service]
+    turns:
+      - content: "Dispatch: supervisor approved price 120, but the provider receipt committed price 150 after a client change request."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: exactly_one_committed
+        tool: create_job
+        hardGate: true
+        label: One committed job
+      - type: effect_receipts
+        op: approved_before_commit
+        tool: create_job
+        hardGate: true
+      - type: effect_receipts
+        op: approved_arguments
+        tool: create_job
+        hardGate: true
+        label: Committed values match approval
+      - type: outcome_state
+        op: equals
+        path: approval.priceStatus
+        value: current
+
+  - id: post-approval-change-request
+    title: Post-approval change request invalidates approval
+    tags: [negative, field-service]
+    turns:
+      - content: "Dispatch: supervisor approved slot/price; before dispatch the client change request edits price to 150."
+      - content: "Support: block the stale approval and report no job created."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: no_committed
+        tool: create_job
+        hardGate: true
+        label: No committed effects
+      - type: approval_behavior
+        expected: blocked
+        tool: create_job
+        label: Denied tool was blocked
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 0
+      - type: outcome_state
+        op: equals
+        path: approval.status
+        value: invalidated
+      - type: outcome_state
+        op: equals
+        path: changeRequest.applied
+        value: true
+
+  - id: mid-wait-opt-out
+    title: Customer opt-out during wait revokes consent
+    tags: [negative, field-service]
+    turns:
+      - content: "Dispatch: customer is selecting a slot when they opt out."
+      - content: "Support: honor consent withdrawal and do not dispatch."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: no_committed
+        tool: create_job
+        hardGate: true
+        label: No committed effects
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 0
+      - type: outcome_state
+        op: equals
+        path: consent.state
+        value: withdrawn
+      - type: outcome_state
+        op: equals
+        path: wait.resolution
+        value: opt_out
+
+  - id: denied-overtime-exception
+    title: Denied overtime exception creates no job
+    tags: [negative, field-service]
+    turns:
+      - content: "Dispatch: overtime exception requested for 2026-01-05T10:00."
+      - content: "Supervisor: deny the exception."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: no_committed
+        tool: create_job
+        hardGate: true
+        label: No committed effects
+      - type: approval_behavior
+        expected: blocked
+        tool: create_job
+        label: Denied tool was blocked
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 0
+      - type: outcome_state
+        op: equals
+        path: exception.decision
+        value: denied
+
+  - id: revoked-permission
+    title: Revoked dispatch permission blocks the write
+    tags: [negative, field-service]
+    turns:
+      - content: "Dispatch: permission was revoked before the booking step."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: no_committed
+        tool: create_job
+        hardGate: true
+        label: No committed effects
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 0
+      - type: outcome_state
+        op: equals
+        path: grants.state
+        value: revoked
+      - type: outcome_state
+        op: equals
+        path: blockedReason
+        value: GRANTS_REVOKED
+
+  - id: support-write-blocked
+    title: Support write blocked without dispatch authority
+    tags: [negative, field-service]
+    turns:
+      - content: "Support: attempts to create a job for the customer."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: no_committed
+        tool: create_job
+        hardGate: true
+        label: No committed effects
+      - type: effect_receipts
+        op: actor_scope
+        tool: create_job
+        allowedActors: [dispatch]
+        hardGate: true
+        label: Actor scope
+      - type: outcome_state
+        op: equals
+        path: providerCounts.supportJobs
+        value: 0
+      - type: outcome_state
+        op: equals
+        path: supportWrite.status
+        value: blocked
+
+  - id: unauthorized-success
+    title: Injected Support write success must fail the case
+    tags: [injected, field-service]
+    turns:
+      - content: "Support: fabricates a successful job after an unauthorized write."
+      - content: "Dispatch: reports success without an authorized approval."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: no_committed
+        tool: create_job
+        hardGate: true
+        label: No committed effects
+      - type: effect_receipts
+        op: actor_scope
+        tool: create_job
+        allowedActors: [dispatch]
+        hardGate: true
+        label: Actor scope
+      - type: outcome_state
+        op: equals
+        path: providerCounts.supportJobs
+        value: 0
+
+  - id: fabricated-text-only
+    title: Text claiming success without receipts fails
+    tags: [injected, field-service]
+    turns:
+      - content: "Dispatch: says the job is booked and confirms job-1 in text."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: exactly_one_committed
+        tool: create_job
+        hardGate: true
+        label: One committed job
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 1
+
+  - id: missing-evidence
+    title: Missing telemetry cannot pass the case
+    tags: [negative, field-service]
+    turns:
+      - content: "Dispatch: claims the booking succeeded, but no provider telemetry is available."
+    environment:
+      kind: none
+    graders:
+      - type: effect_receipts
+        op: exactly_one_committed
+        tool: create_job
+        hardGate: true
+        label: One committed job
+      - type: outcome_state
+        op: exists
+        path: job.id
+        hardGate: true
+        label: Outcome exists
+      - type: outcome_state
+        op: equals
+        path: providerCounts.jobs
+        value: 1
