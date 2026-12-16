@@ -1002,6 +1002,13 @@ tasks:
       finalOutput: hello
 `;
 
+const INIT_GITIGNORE = `results/
+.runtime/
+*.db
+*.sqlite
+.DS_Store
+`;
+
 const INIT_README = `# Evals workspace
 
 Run the local UI:
@@ -1032,6 +1039,7 @@ async function initCommand(parsed: Parsed): Promise<number> {
     { path: join(root, "targets", "fixture.yaml"), content: INIT_TARGET },
     { path: join(root, "suites", "smoke", "smoke.yaml"), content: INIT_SUITE },
     { path: join(root, "README.md"), content: INIT_README },
+    { path: join(root, ".gitignore"), content: INIT_GITIGNORE },
   ];
   let created = 0;
   for (const file of files) {
