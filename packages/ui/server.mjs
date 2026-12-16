@@ -584,7 +584,45 @@ export function createUiServer(options = {}) {
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
+      if (url.pathname === "/api/setup/status" && request.method === "GET") {
+        const [suites, targets] = await Promise.all([listSuitesFor(root), listTargetsFor(root)]);
+        const store = await getStore();
+        const [datasets, recentRuns] = await Promise.all([
+          store.listDatasets().catch(() => []),
+          store.listRuns({ limit: 1 }).catch(() => []),
+        ]);
+        const hasRuns = recentRuns.length > 0;
+        const steps = [
+          { id: "suite", label: "Add a suite", done: suites.length > 0, detail: suites.length ? `${suites.length} suite(s) in this workspace` : "Create or copy a suite into the suites directory" },
+          { id: "target", label: "Add a target", done: targets.length > 0, detail: targets.length ? `${targets.length} target(s) available` : "Add a target file under targets/" },
+          { id: "dataset", label: "Add a dataset (optional)", done: datasets.length > 0, detail: datasets.length ? `${datasets.length} dataset revision(s)` : "Optional: register a dataset revision" },
+          { id: "run", label: "Run your first suite", done: hasRuns, detail: hasRuns ? `latest run ${recentRuns[0].runId}` : "Run a suite from the cockpit" },
+          { id: "cli", label: "Open the same result in the CLI", done: hasRuns, detail: hasRuns ? `evals report ${recentRuns[0].runId}` : "After a run, reopen it with: evals report <bundleDir>" },
+        ];
+        return send(response, 200, { ready: suites.length > 0 && targets.length > 0 && hasRuns, steps });
+      }
+
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
+      if (url.pathname.startsWith("/api/suites/") && url.pathname.endsWith("/revisions") && request.method === "GET") {
+        const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length, -"/revisions".length));
+        const store = await getStore();
+        const runs = (await store.listRuns({ limit: 500 })).filter((run) => run.suiteId === suiteId);
+        const byHash = new Map();
+        for (const run of runs) {
+          const hash = run.suiteHash ?? "(unhashed)";
+          const existing = byHash.get(hash);
+          if (!existing) {
+            byHash.set(hash, { suiteHash: hash, firstRunAt: run.startedAt, lastRunAt: run.startedAt, runCount: 1 });
+          } else {
+            existing.runCount += 1;
+            if (run.startedAt < existing.firstRunAt) existing.firstRunAt = run.startedAt;
+            if (run.startedAt > existing.lastRunAt) existing.lastRunAt = run.startedAt;
+          }
+        }
+        const revisions = [...byHash.values()].sort((a, b) => a.firstRunAt.localeCompare(b.firstRunAt));
+        return send(response, 200, { suiteId, revisions });
+      }
+
       if (url.pathname.startsWith("/api/suites/") && request.method === "GET") {
         const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length));
         const entry = (await listSuitesFor(root)).find((suite) => suite.id === suiteId);
@@ -1054,6 +1092,37 @@ export function createUiServer(options = {}) {
       }
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
 
+      if (url.pathname === "/api/targets/preview" && request.method === "POST") {
+        const input = await body(request);
+        const suitePath = String(input.suitePath ?? "");
+        const suiteAbs = resolve(root, suitePath);
+        if (!suitePath || !inside(root, suiteAbs)) return send(response, 400, { error: "suitePath must stay inside the workspace" });
+        const targets = await listTargetsFor(root);
+        const entry = targets.find((item) => item.id === input.targetId || item.path === input.targetPath) ?? targets[0];
+        if (!entry) return send(response, 404, { error: "target not found" });
+        let capabilities = input.capabilities && typeof input.capabilities === "object" ? input.capabilities : undefined;
+        if (!capabilities) {
+          try {
+            const data = parseData(await readFile(join(root, entry.path), "utf8"), extname(entry.path));
+            if (data.capabilities && typeof data.capabilities === "object") capabilities = data.capabilities;
+          } catch { /* fall through to defaults */ }
+        }
+        capabilities ??= entry.adapter === "fixture"
+          ? { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true }
+          : {};
+        const result = await core.planSuiteFile(suiteAbs, { capabilities, targetId: entry.id });
+        const blockers = result.blockers ?? [];
+        return send(response, 200, {
+          ok: result.ok,
+          ready: result.ok === true,
+          target: { id: entry.id, title: entry.title, adapter: entry.adapter, path: entry.path },
+          capabilities,
+          blockers,
+          warnings: result.warnings ?? [],
+          toolAssertionBlockers: blockers.filter((b) => /tool/i.test(`${b.code} ${b.message} ${b.capability ?? ""}`)),
+        });
+      }
+
       if (url.pathname.startsWith("/api/profiles/") && url.pathname.endsWith("/baseline")) {
         const profileId = decodeURIComponent(url.pathname.slice("/api/profiles/".length, -"/baseline".length));
         const store = await getStore();
@@ -1299,6 +1368,29 @@ export function createUiServer(options = {}) {
         response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
         response.end(Buffer.from(bytes));
         return;
+      }
+
+      if (url.pathname === "/api/datasets/revisions" && request.method === "GET") {
+        const store = await getStore();
+        const records = await store.listDatasets();
+        const byName = new Map();
+        for (const record of records) {
+          const name = record.name ?? record.id;
+          if (!byName.has(name)) byName.set(name, []);
+          byName.get(name).push({
+            id: record.id,
+            version: record.version ?? null,
+            createdAt: record.createdAt ?? record.importedAt ?? null,
+            digest: record.digest ?? record.rowsDigest ?? null,
+          });
+        }
+        const datasets = [...byName.entries()]
+          .map(([name, versions]) => ({
+            name,
+            versions: versions.sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""))),
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return send(response, 200, { datasets });
       }
 
       if (url.pathname === "/api/datasets" && request.method === "GET") {
@@ -2195,6 +2287,24 @@ export function createUiServer(options = {}) {
         } catch (error) {
           return send(response, 502, { error: error instanceof Error ? error.message : String(error) });
         }
+      }
+
+      if (url.pathname === "/api/captures/review" && request.method === "GET") {
+        const runId = url.searchParams.get("runId") ?? "";
+        const taskId = url.searchParams.get("taskId") ?? "";
+        const trialNumber = Number(url.searchParams.get("trial") ?? 1);
+        if (!runId || !taskId) return send(response, 400, { error: "runId and taskId are required" });
+        const store = await getStore();
+        const trials = await store.listTrials(runId);
+        const trial = trials.find((item) => item.taskId === taskId && item.trial === trialNumber);
+        if (!trial) return send(response, 404, { error: "trial not found" });
+        const sanitized = core.sanitizeCaptureValueWithReport(trial.execution);
+        return send(response, 200, {
+          trialId: trial.trialId,
+          execution: sanitized.value,
+          redactions: sanitized.redactions,
+          report: sanitized.report,
+        });
       }
 
       if (url.pathname === "/api/captures/session" && request.method === "POST") {

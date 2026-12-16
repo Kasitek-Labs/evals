@@ -1669,3 +1669,159 @@ describe("EVL-08 standalone authoring API", () => {
     expect(planned.body.experiment.arms[0].digest).not.toBe(planned.body.experiment.arms[1].digest);
   });
 });
+
+describe("EVL-26 standalone cockpit completion", () => {
+  it("reports guided setup status for an offline workspace", async () => {
+    const status = await json("/api/setup/status");
+    expect(status.response.status).toBe(200);
+    expect(status.body.steps.map((s) => s.id)).toEqual(["suite", "target", "dataset", "run", "cli"]);
+    expect(typeof status.body.ready).toBe("boolean");
+    const cliStep = status.body.steps.find((s) => s.id === "cli");
+    expect(cliStep.detail).toContain("evals report");
+  });
+
+  it("previews target capabilities and blocks required tool assertions the target cannot satisfy", async () => {
+    const blocked = await json("/api/targets/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        suitePath: "suites/smoke/smoke.yaml",
+        capabilities: { transcript: true, toolCalls: false, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true },
+      }),
+    });
+    expect(blocked.response.status).toBe(200);
+    expect(blocked.body.ready).toBe(false);
+    expect(blocked.body.toolAssertionBlockers.length).toBeGreaterThan(0);
+    expect(blocked.body.toolAssertionBlockers.every((b) => b.code === "UNSUPPORTED_CAPABILITY")).toBe(true);
+
+    const ready = await json("/api/targets/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        suitePath: "suites/smoke/smoke.yaml",
+        capabilities: { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true, judge: true, outcomeState: true },
+      }),
+    });
+    expect(ready.body.ready).toBe(true);
+    expect(ready.body.toolAssertionBlockers).toEqual([]);
+  });
+
+  it("lists dataset revision history grouped by name", async () => {
+    const row = (id, content) => JSON.stringify({ id, input: { content }, expected: [{ kind: "text", contains: ["ok"] }] });
+    for (const version of ["1", "2"]) {
+      const published = await json("/api/datasets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "evl26 faq",
+          version,
+          format: "jsonl",
+          mode: "versioned",
+          content: `${row("q1", "hello ok")}\n${row("q2", "refund ok")}`,
+        }),
+      });
+      expect(published.response.status).toBe(201);
+    }
+    const revisions = await json("/api/datasets/revisions");
+    expect(revisions.response.status).toBe(200);
+    const entry = revisions.body.datasets.find((d) => d.name === "evl26 faq");
+    expect(entry.versions.map((v) => v.version)).toEqual(["1", "2"]);
+  });
+
+  it("lists suite revision history from recorded runs", async () => {
+    await startRun();
+    const revisions = await json("/api/suites/smoke/revisions");
+    expect(revisions.response.status).toBe(200);
+    expect(revisions.body.suiteId).toBe("smoke");
+    expect(revisions.body.revisions.length).toBeGreaterThanOrEqual(1);
+    expect(revisions.body.revisions[0].suiteHash).toBeTruthy();
+    expect(revisions.body.revisions[0].runCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it("serves a redacted capture review for a trial", async () => {
+    const run = await startRun();
+    const review = await json(
+      `/api/captures/review?runId=${encodeURIComponent(run.summary.runId)}&taskId=text-exact&trial=1`,
+    );
+    expect(review.response.status).toBe(200);
+    expect(review.body.trialId).toBe("text-exact:1");
+    expect(typeof review.body.redactions).toBe("number");
+    expect(Array.isArray(review.body.report)).toBe(true);
+    expect(review.body.execution).toBeTruthy();
+  });
+
+  it("does not retain a baseline across workspaces", async () => {
+    const makeWorkspace = async () => {
+      const root = await mkdtemp(join(tmpdir(), "evl26-workspace-"));
+      await mkdir(join(root, "suites", "smoke"), { recursive: true });
+      await mkdir(join(root, "targets"), { recursive: true });
+      await writeFile(join(root, "suites", "smoke", "smoke.yaml"), await readFile("suites/smoke/smoke.yaml", "utf8"));
+      await writeFile(join(root, "targets", "fixture.yaml"), await readFile("targets/fixture.yaml", "utf8"));
+      return root;
+    };
+    const rootA = await makeWorkspace();
+    const rootB = await makeWorkspace();
+    const cliPath = join(process.cwd(), "packages/cli/dist/cli.js");
+    const serverA = createUiServer({ root: rootA, cliPath });
+    const serverB = createUiServer({ root: rootB, cliPath });
+    try {
+      await Promise.all([
+        new Promise((resolve) => serverA.listen(0, "127.0.0.1", resolve)),
+        new Promise((resolve) => serverB.listen(0, "127.0.0.1", resolve)),
+      ]);
+      const urlA = `http://127.0.0.1:${serverA.address().port}`;
+      const urlB = `http://127.0.0.1:${serverB.address().port}`;
+      const call = async (base, path, init) => {
+        const response = await fetch(`${base}${path}`, init);
+        return { response, body: await response.json() };
+      };
+      const created = await call(urlA, "/api/runs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ target: "targets/fixture.yaml", suite: "suites/smoke/smoke.yaml", trials: 1, concurrency: 1 }),
+      });
+      expect(created.response.status).toBe(202);
+      const deadline = Date.now() + 30_000;
+      let summary;
+      while (Date.now() < deadline) {
+        const status = await call(urlA, `/api/runs/${created.body.id}`);
+        if (status.body.summary) {
+          summary = status.body.summary;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      expect(summary).toBeTruthy();
+      const promoted = await call(urlA, "/api/profiles/evl26-profile/baseline?suite=smoke", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runId: summary.runId, label: "workspace-a-baseline" }),
+      });
+      expect(promoted.response.status).toBe(201);
+      const inA = await call(urlA, "/api/profiles/evl26-profile/baseline?suite=smoke");
+      expect(inA.body.baseline?.runId).toBe(summary.runId);
+      const inB = await call(urlB, "/api/profiles/evl26-profile/baseline?suite=smoke");
+      expect(inB.body.baseline).toBeNull();
+    } finally {
+      await Promise.all([
+        new Promise((resolve) => serverA.close(() => resolve())),
+        new Promise((resolve) => serverB.close(() => resolve())),
+      ]);
+      await rm(rootA, { recursive: true, force: true });
+      await rm(rootB, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("renders setup, capability preview and revision history controls in the local UI", async () => {
+    const page = await fetch(`${baseUrl}/`);
+    const html = await page.text();
+    expect(html).toContain('id="setup-panel"');
+    expect(html).toContain('id="capability-preview-button"');
+    expect(html).toContain('id="revision-history-button"');
+    const appJs = await (await fetch(`${baseUrl}/app.js`)).text();
+    expect(appJs).toContain("/api/setup/status");
+    expect(appJs).toContain("/api/targets/preview");
+    expect(appJs).toContain("/api/datasets/revisions");
+    expect(appJs).toContain("/api/captures/review");
+  });
+});

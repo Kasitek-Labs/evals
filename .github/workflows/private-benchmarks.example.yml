@@ -1,0 +1,72 @@
+# Example only — rename to .yml inside the PRIVATE corpus repository.
+# The public repository's ci.yml runs synthetic corpora without secrets;
+# private benchmarks require an explicit scoped identity and emit only a
+# sanitized summary (see docs/trust-domains.md).
+name: Private benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_identity:
+        description: "Scoped job identity (required, never 'public' or 'anonymous')"
+        required: true
+        type: string
+
+jobs:
+  private-benchmarks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a scoped job identity
+        env:
+          EVALS_JOB_IDENTITY: ${{ inputs.job_identity }}
+        run: |
+          if [ -z "$EVALS_JOB_IDENTITY" ] || [ "$EVALS_JOB_IDENTITY" = "public" ] || [ "$EVALS_JOB_IDENTITY" = "anonymous" ]; then
+            echo "explicit scoped identity required" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: your-org/private-evals-corpus
+          token: ${{ secrets.PRIVATE_CORPUS_READ_TOKEN }}
+          path: private-corpus
+      - uses: actions/checkout@v4
+        with:
+          path: evals
+      - uses: pnpm/action-setup@v4
+        with:
+          path: evals
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: evals/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: evals
+      - name: Run private corpus under the scoped mount
+        working-directory: evals
+        env:
+          EVALS_TRUST_DOMAIN: private
+          EVALS_JOB_IDENTITY: ${{ inputs.job_identity }}
+          EVALS_CORPUS_PREFIX: private-corpus
+        run: |
+          # Resolve the mount (fails closed without EVALS_JOB_IDENTITY) and
+          # run the pinned suite from the private checkout.
+          node -e "import('@kasitek/evals-core').then((c) => { const m = c.resolveCorpusMount({ domain: 'private', prefixRoot: process.env.EVALS_CORPUS_PREFIX, identity: process.env.EVALS_JOB_IDENTITY }); console.log('mount:', m.prefix, m.baselineScope); })"
+          pnpm exec evals run "$GITHUB_WORKSPACE/private-corpus/suite.yaml" --target "$GITHUB_WORKSPACE/private-corpus/target.yaml" --out "$GITHUB_WORKSPACE/out"
+      - name: Emit sanitized summary only
+        working-directory: evals
+        env:
+          EVALS_JOB_IDENTITY: ${{ inputs.job_identity }}
+        run: |
+          node --input-type=module -e "
+            import { resolveCorpusMount, sanitizeSummaryForExport } from '@kasitek/evals-core';
+            import { readFileSync, writeFileSync } from 'node:fs';
+            const mount = resolveCorpusMount({ domain: 'private', prefixRoot: 'private-corpus', identity: process.env.EVALS_JOB_IDENTITY });
+            const summary = JSON.parse(readFileSync(process.env.GITHUB_WORKSPACE + '/out/summary.json', 'utf8'));
+            const exported = sanitizeSummaryForExport(summary, mount);
+            writeFileSync(process.env.GITHUB_WORKSPACE + '/sanitized-summary.json', JSON.stringify(exported, null, 2));
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sanitized-summary
+          path: sanitized-summary.json

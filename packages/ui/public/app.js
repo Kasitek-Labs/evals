@@ -952,7 +952,109 @@ async function loadProfileOverview(detail) {
   }
 }
 
+
+async function renderSetupStatus() {
+  const panel = $("setup-panel");
+  if (!panel) return;
+  try {
+    const status = await api("/api/setup/status");
+    panel.hidden = Boolean(status.ready);
+    $("setup-status-meta").textContent = status.ready ? "complete" : "offline workspace setup";
+    const host = $("setup-steps");
+    host.replaceChildren();
+    for (const step of status.steps || []) {
+      const row = el("div", "setup-step");
+      row.appendChild(el("span", step.done ? "pill completed" : "pill", step.done ? "done" : "todo"));
+      row.appendChild(el("span", "", step.label));
+      row.appendChild(el("span", "meta", step.detail));
+      host.appendChild(row);
+    }
+  } catch {
+    panel.hidden = true;
+  }
+}
+
+async function previewCapabilities() {
+  const output = $("capability-preview-output");
+  const suitePath = state.profile?.suite?.path || state.profile?.settings?.suitePath;
+  if (!suitePath) {
+    toast("Bind a scenario suite before previewing capabilities.");
+    return;
+  }
+  const targetId = $("capability-target-select")?.value || undefined;
+  output.hidden = false;
+  output.textContent = "Negotiating capabilities…";
+  try {
+    const payload = await api("/api/targets/preview", {
+      method: "POST",
+      body: JSON.stringify({ suitePath, targetId }),
+    });
+    const lines = [
+      payload.ready ? "ready: yes" : "ready: NO — blockers below",
+      `target: ${payload.target?.id ?? "?"} (${payload.target?.adapter ?? "?"})`,
+      `capabilities: ${JSON.stringify(payload.capabilities)}`,
+    ];
+    for (const blocker of payload.blockers || []) {
+      lines.push(`BLOCKER ${blocker.path} [${blocker.code}] ${blocker.message}${blocker.remedy ? ` — ${blocker.remedy}` : ""}`);
+    }
+    for (const warning of payload.warnings || []) {
+      lines.push(`warning ${warning.path} [${warning.code}] ${warning.message}`);
+    }
+    if (!payload.blockers?.length) lines.push("No blockers.");
+    output.textContent = lines.join("\n");
+  } catch (error) {
+    output.textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadRevisionHistory() {
+  const output = $("revision-history-output");
+  output.hidden = false;
+  output.textContent = "Loading revision history…";
+  try {
+    const suiteId = state.profile?.suite?.id || state.profile?.settings?.suiteId;
+    const [datasets, suites] = await Promise.all([
+      api("/api/datasets/revisions"),
+      suiteId ? api(`/api/suites/${encodeURIComponent(suiteId)}/revisions`) : Promise.resolve(null),
+    ]);
+    const lines = [];
+    lines.push("datasets:");
+    for (const dataset of datasets.datasets || []) {
+      lines.push(`- ${dataset.name}: ${(dataset.versions || []).map((v) => v.version).join(", ")}`);
+    }
+    if ((datasets.datasets || []).length === 0) lines.push("- (none published yet)");
+    lines.push("", `suite revisions${suiteId ? ` for ${suiteId}` : ""}:`);
+    for (const revision of suites?.revisions || []) {
+      lines.push(`- ${String(revision.suiteHash).slice(0, 12)}… · ${revision.runCount} run(s) · first ${revision.firstRunAt}`);
+    }
+    if (!suites || (suites.revisions || []).length === 0) lines.push("- (no runs recorded for this suite yet)");
+    output.textContent = lines.join("\n");
+  } catch (error) {
+    output.textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadCapabilityTargets() {
+  const select = $("capability-target-select");
+  if (!select) return;
+  try {
+    const payload = await api("/api/targets");
+    select.replaceChildren();
+    for (const entry of payload.targets || []) {
+      if (!entry.id) continue;
+      const option = document.createElement("option");
+      option.value = entry.id;
+      option.textContent = entry.title || entry.id;
+      select.append(option);
+    }
+  } catch {
+    // Preview button surfaces the error when used.
+  }
+}
+
 function renderOverview() {
+  void renderSetupStatus();
+  void loadCapabilityTargets();
   const host = $("agent-overview");
   if (!host) return;
   const data = state.overview;
@@ -3334,6 +3436,19 @@ function renderTrialDetail(trial) {
   saveNote.type = "button";
   saveNote.addEventListener("click", () => void saveAnnotation(trial, existingAnnotation?.label || "pass", note.value));
   review.appendChild(saveNote);
+  const captureReview = el("button", "button secondary", "Review redacted capture");
+  captureReview.type = "button";
+  captureReview.addEventListener("click", async () => {
+    const pre = el("pre", "log", "");
+    try {
+      const payload = await api(`/api/captures/review?runId=${encodeURIComponent(trial.runId)}&taskId=${encodeURIComponent(trial.taskId)}&trial=${trial.trial}`);
+      pre.textContent = `redactions: ${payload.redactions}\n\n${JSON.stringify(payload.execution, null, 2)}`;
+    } catch (error) {
+      pre.textContent = `error: ${error.message}`;
+    }
+    host.appendChild(pre);
+  });
+  review.appendChild(captureReview);
   if (!trial.passed) {
     const capture = el("button", "button secondary", "Save as regression case");
     capture.type = "button";
@@ -5767,6 +5882,8 @@ function bind() {
     $("authoring-suite").value = JSON.stringify(AUTHORING_STARTER_SUITE, null, 2);
   });
   $("authoring-plan")?.addEventListener("click", () => void previewAuthoringPlan());
+  $("capability-preview-button")?.addEventListener("click", () => void previewCapabilities());
+  $("revision-history-button")?.addEventListener("click", () => void loadRevisionHistory());
   $("authoring-save")?.addEventListener("click", () => void saveAuthoringSuite());
   $("connect-open").addEventListener("click", () => void openConnect());
   $("agent-connect").addEventListener("click", () => void openConnect());
