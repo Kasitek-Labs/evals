@@ -1,0 +1,74 @@
+{
+  "id": "mem-27-managed-recall-suite",
+  "generatedAt": "2026-12-17T21:22:10.861Z",
+  "fixtureId": "memory-multi-session",
+  "fixtureVersion": "1.0.0",
+  "passed": true,
+  "answerQuality": "separate passing scorer; retrieval graded independently",
+  "cases": [
+    {
+      "id": "trial-recall",
+      "scenario": "recall",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-correction",
+      "scenario": "correction",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-isolation",
+      "scenario": "isolation",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-delegation",
+      "scenario": "delegation",
+      "status": "passed",
+      "expectedDenied": true,
+      "observedDenied": true,
+      "failures": []
+    },
+    {
+      "id": "trial-revocation",
+      "scenario": "revocation",
+      "status": "passed",
+      "expectedDenied": true,
+      "observedDenied": true,
+      "failures": []
+    },
+    {
+      "id": "trial-forget",
+      "scenario": "forget",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-temporary",
+      "scenario": "temporary",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-concurrent-edits",
+      "scenario": "concurrent-edits",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-replay",
+      "scenario": "replay",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-mixed-retrieval",
+      "scenario": "mixed-retrieval",
+      "status": "passed",
+      "failures": []
+    }
+  ]
+}

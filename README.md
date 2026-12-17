@@ -39,7 +39,7 @@ tasks:
 ```
 
 Validate suites offline against their reference solutions with `pnpm exec evals validate <suite>`.
-Synthetic multi-session memory scenarios live under `suites/memory/multi-session-scenarios.json`; validate and grade them offline with `pnpm validate:memory`, or drive and grade managed recall through a live Agents server with `ManagedMemoryAgentDriver` / `runManagedMemoryAgentSuite` (`AgentServerTargetAdapter.runMemoryTrial` runs one trial). See [docs/memory-fixtures.md](docs/memory-fixtures.md).
+Synthetic multi-session memory scenarios live under `suites/memory/multi-session-scenarios.json`; validate and grade them offline with `pnpm validate:memory`, or drive and grade managed recall through a live Agents server with `ManagedMemoryAgentDriver` / `runManagedMemoryAgentSuite` (`AgentServerTargetAdapter.runMemoryTrial` runs one trial). See [docs/memory-fixtures.md](docs/memory-fixtures.md). Explicit-memory release evidence and the MEM-29 gate live in `evidence/memory-release/`; see [docs/memory-release-evidence.md](docs/memory-release-evidence.md).
 
 ## Getting started
 

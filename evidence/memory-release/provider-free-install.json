@@ -1,0 +1,54 @@
+{
+  "id": "provider-free-install",
+  "executedAt": "2026-12-17T21:21:40.708Z",
+  "command": "pnpm --dir memory pack; npm install --offline --no-audit --no-fund --ignore-scripts --no-save <archive>; run reference, sqlite, postgres and pgvector examples in clean consumer",
+  "version": "0.1.0",
+  "archivePath": "kasitek-memory-0.1.0.tgz (tested archive; sha256 recorded)",
+  "archiveName": "kasitek-memory-0.1.0.tgz",
+  "archiveSha256": "97da8854df611edae5ab7a47c60a59840c0cbd8a9fb200462cc26d89177ef2aa",
+  "archiveIntegrity": "sha512-wqfKYJB8FmI8Qg1p7hrzUDg/TpKlGDpOklQCfxfIaN+LQpDXVjQBIZPfdrXhzfteFy3u72vdSKw7GPSkLsZkag==",
+  "archiveBytes": 113193,
+  "archiveFileCount": 127,
+  "archiveHasRuntimeDependencies": false,
+  "consumerKasitekPackages": [
+    "memory"
+  ],
+  "noRuntimeOrAgentsDependency": true,
+  "checks": [
+    {
+      "id": "reference",
+      "passed": true,
+      "command": "node scheduling.mjs",
+      "executedAt": "2026-12-17T21:21:39.841Z",
+      "output": "Memory scheduling preference example: OK"
+    },
+    {
+      "id": "memory-example",
+      "passed": true,
+      "command": "node persistence.mjs --adapter memory",
+      "executedAt": "2026-12-17T21:21:39.949Z",
+      "output": "Memory persistence example (memory): OK"
+    },
+    {
+      "id": "sqlite",
+      "passed": true,
+      "command": "node persistence.mjs --adapter sqlite",
+      "executedAt": "2026-12-17T21:21:40.054Z",
+      "output": "Memory persistence example (sqlite): OK"
+    },
+    {
+      "id": "postgres",
+      "passed": true,
+      "command": "node persistence.mjs --adapter postgres --url postgres://<local-test-database> --schema mem29_install_example_mxs2e5xk",
+      "executedAt": "2026-12-17T21:21:40.232Z",
+      "output": "Memory persistence example (postgres): OK"
+    },
+    {
+      "id": "pgvector",
+      "passed": true,
+      "command": "node retrieval.mjs --url postgres://<local-test-database> --schema mem29_install_retrieval_mxs2e63m",
+      "executedAt": "2026-12-17T21:21:40.450Z",
+      "output": "Memory pgvector retrieval example: OK"
+    }
+  ]
+}
