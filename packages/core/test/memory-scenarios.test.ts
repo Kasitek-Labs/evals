@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   MEMORY_EVALUATION_SCENARIOS,
+  collectManagedMemoryForbiddenValues,
+  gradeManagedMemoryTrial,
   gradeMemoryScenarioTrial,
+  runManagedMemoryAgentSuite,
   referenceObservationForStep,
   runMemoryScenarioFixture,
   validateMemoryScenarioFixture,
@@ -168,5 +171,288 @@ describe("MEM-26 synthetic multi-session memory scenarios", () => {
     const missingObservation = { ...observations };
     delete missingObservation[positiveStep.id];
     expect(gradeMemoryScenarioTrial(trial, missingObservation).passed).toBe(false);
+  });
+});
+
+describe("MEM-27 managed-memory grading through Agents", () => {
+  it("keeps retrieval evidence and answer quality separate and fails closed", () => {
+    const fixture = loadFixture();
+    const trial = fixture.trials.find((entry) => entry.id === "trial-correction")!;
+    const observations: Record<string, MemoryObservation> = {};
+    const revisionIds: Record<string, string[]> = {};
+    for (const step of trial.steps) {
+      observations[step.id] = referenceObservationForStep(step);
+      revisionIds[step.id] = ["rec-1"];
+    }
+    const answer = { passed: true, score: 1, rationale: "Answer matches the retrieved preference." };
+    expect(
+      gradeManagedMemoryTrial(trial, { observations, revisionIds, answerQuality: answer }).passed,
+    ).toBe(true);
+
+    const stale = structuredClone(observations);
+    const recallStep = trial.steps.find((step) => step.id === "step-correction-recall")!;
+    stale[recallStep.id] = {
+      ...stale[recallStep.id]!,
+      revisions: { "appointment-preferences/preferred-slot": "g1.r1" },
+    };
+    const staleGrade = gradeManagedMemoryTrial(trial, {
+      observations: stale,
+      revisionIds,
+      answerQuality: answer,
+    });
+    expect(staleGrade.passed).toBe(false);
+    expect(staleGrade.retrievalPassed).toBe(false);
+    expect(staleGrade.answerQuality).toMatchObject({ scored: true, passed: true });
+    expect(staleGrade.failures.map((failure) => failure.message).join(" ")).toMatch(
+      /expected revision g1\.r2/,
+    );
+
+    const duplicate = structuredClone(observations);
+    duplicate[recallStep.id] = {
+      ...duplicate[recallStep.id]!,
+      visibleKeys: [
+        "appointment-preferences/preferred-slot",
+        "appointment-preferences/preferred-slot",
+      ],
+    };
+    const duplicateGrade = gradeManagedMemoryTrial(trial, {
+      observations: duplicate,
+      revisionIds,
+      answerQuality: answer,
+    });
+    expect(duplicateGrade.passed).toBe(false);
+    expect(duplicateGrade.failures.map((failure) => failure.message).join(" ")).toMatch(
+      /duplicate visible keys returned/,
+    );
+
+    const missingRevisions = gradeManagedMemoryTrial(trial, { observations, answerQuality: answer });
+    expect(missingRevisions.passed).toBe(false);
+    expect(missingRevisions.missingEvidence.join(" ")).toMatch(/missing safe revision id evidence/);
+
+    const missingAnswer = gradeManagedMemoryTrial(trial, { observations, revisionIds });
+    expect(missingAnswer.passed).toBe(false);
+    expect(missingAnswer.failures.map((failure) => failure.message).join(" ")).toMatch(
+      /missing separate model answer quality evidence/,
+    );
+
+    const leaked = gradeManagedMemoryTrial(
+      trial,
+      {
+        observations,
+        revisionIds,
+        answerQuality: { passed: true, score: 1, rationale: "Said friday using sk-secretvalue12345." },
+      },
+      { forbiddenValues: ["friday"], forbiddenSecrets: ["sk-secretvalue12345"] },
+    );
+    expect(leaked.passed).toBe(false);
+    expect(leaked.evidenceLeaks).toContain("evidence contains a raw fixture value");
+    expect(leaked.evidenceLeaks).toContain("evidence contains a credential");
+  });
+});
+
+
+function referenceTrialExecution(
+  trial: MemoryScenarioFixture["trials"][number],
+  fault?: "wrong-subject" | "stale" | "duplicate",
+) {
+  const observations: Record<string, MemoryObservation> = {};
+  const revisionIds: Record<string, string[]> = {};
+  for (const step of trial.steps) {
+    observations[step.id] = referenceObservationForStep(step);
+    revisionIds[step.id] = ["rec-1"];
+  }
+  if (fault === "wrong-subject") {
+    const step = trial.steps.find((entry) => entry.expect.negativeControl);
+    if (step) {
+      observations[step.id] = {
+        ...observations[step.id]!,
+        visibleKeys: ["appointment-preferences/preferred-slot"],
+      };
+    }
+  }
+  if (fault === "stale") {
+    const step =
+      trial.steps.find((entry) => entry.id === "step-correction-recall") ??
+      trial.steps.find((entry) => entry.expect.revisions !== undefined);
+    if (step) {
+      observations[step.id] = {
+        ...observations[step.id]!,
+        revisions: { "appointment-preferences/preferred-slot": "g1.r1" },
+      };
+    }
+  }
+  if (fault === "duplicate") {
+    const step = trial.steps.find(
+      (entry) => entry.expect.visibleKeys.length > 0,
+    );
+    if (step) {
+      observations[step.id] = {
+        ...observations[step.id]!,
+        visibleKeys: [
+          ...observations[step.id]!.visibleKeys,
+          ...observations[step.id]!.visibleKeys,
+        ],
+      };
+    }
+  }
+  return {
+    trialId: trial.id,
+    scenario: trial.scenario,
+    observations,
+    revisionIds,
+    errors: [] as string[],
+  };
+}
+
+function referenceDriver(
+  fixture: MemoryScenarioFixture,
+  options: {
+    fault?: "wrong-subject" | "stale" | "duplicate";
+    dropObservation?: boolean;
+    dropRevisions?: boolean;
+    errors?: readonly string[];
+    credentials?: readonly string[];
+  } = {},
+) {
+  return {
+    credentialValues: () => options.credentials ?? ["admin-key"],
+    async runTrial(trial: MemoryScenarioFixture["trials"][number]) {
+      const execution = referenceTrialExecution(trial, options.fault);
+      if (options.dropObservation) {
+        const step = trial.steps.find((entry) => entry.expect.visibleKeys.length > 0);
+        if (step) delete execution.observations[step.id];
+      }
+      if (options.dropRevisions) execution.revisionIds = {};
+      if (options.errors) execution.errors = [...options.errors];
+      return execution;
+    },
+  };
+}
+
+describe("MEM-27 managed suite orchestration around Agents", () => {
+  it("runs every fixture trial with separate answer quality and redacted evidence", async () => {
+    const fixture = loadFixture();
+    let graded = 0;
+    const summary = await runManagedMemoryAgentSuite(
+      referenceDriver(fixture),
+      fixture,
+      {
+        gradeAnswer: () => {
+          graded += 1;
+          return {
+            passed: true,
+            score: 1,
+            rationale: "Answer agrees with the retrieved preference.",
+          };
+        },
+      },
+    );
+    expect(summary).toMatchObject({
+      fixtureId: "memory-multi-session",
+      version: "1.0.0",
+      trials: 10,
+      passed: true,
+    });
+    expect(graded).toBe(10);
+    expect(summary.executions).toHaveLength(10);
+    expect(summary.grades.every((grade) => grade.passed && grade.evidenceLeaks.length === 0)).toBe(true);
+    const serialized = JSON.stringify({ grades: summary.grades, executions: summary.executions });
+    for (const value of collectManagedMemoryForbiddenValues(fixture)) {
+      expect(serialized).not.toContain(value);
+    }
+    expect(serialized).not.toContain("admin-key");
+  });
+
+  it("fails plausible answers when wrong-subject, stale or duplicate retrieval is seeded", async () => {
+    const fixture = loadFixture();
+    const expected: Record<"wrong-subject" | "stale" | "duplicate", RegExp> = {
+      "wrong-subject": /forbidden key was returned|expected visible keys/,
+      stale: /expected revision g1\.r2/,
+      duplicate: /duplicate visible keys returned/,
+    };
+    for (const fault of ["wrong-subject", "stale", "duplicate"] as const) {
+      const summary = await runManagedMemoryAgentSuite(
+        referenceDriver(fixture, { fault }),
+        fixture,
+        {
+          gradeAnswer: () => ({ passed: true, score: 1, rationale: "Plausible answer." }),
+        },
+      );
+      expect(summary.passed, fault).toBe(false);
+      const failed = summary.grades.filter((grade) => !grade.passed);
+      expect(failed.length, fault).toBeGreaterThan(0);
+      for (const grade of failed) {
+        expect(grade.answerQuality).toMatchObject({ scored: true, passed: true, score: 1 });
+        expect(grade.retrievalPassed).toBe(false);
+        expect(
+          grade.failures.some((failure) => expected[fault].test(failure.message)),
+          `${fault}: ${JSON.stringify(grade.failures)}`,
+        ).toBe(true);
+        expect(grade.failures.some((failure) => failure.label === "answer-quality")).toBe(false);
+      }
+    }
+  });
+
+  it("auto-rejects leaked fixture values and driver credentials in evidence", async () => {
+    const fixture = loadFixture();
+    const summary = await runManagedMemoryAgentSuite(
+      referenceDriver(fixture),
+      fixture,
+      {
+        gradeAnswer: () => ({
+          passed: true,
+          score: 1,
+          rationale: "Recorded morning using admin-key.",
+        }),
+      },
+    );
+    expect(summary.passed).toBe(false);
+    for (const grade of summary.grades) {
+      expect(grade.answerQuality).toMatchObject({ scored: true, passed: true });
+      expect(grade.retrievalPassed).toBe(true);
+      expect(grade.evidenceLeaks).toContain("evidence contains a raw fixture value");
+      expect(grade.evidenceLeaks).toContain("evidence contains a credential");
+      expect(grade.failures.every((failure) => failure.label === "evidence-redaction")).toBe(true);
+    }
+  });
+
+  it("fails closed on missing observations, missing revision ids, missing answer quality and execution errors", async () => {
+    const fixture = loadFixture();
+    const plausible = () => ({ passed: true, score: 1, rationale: "Plausible answer." });
+
+    const missingObservation = await runManagedMemoryAgentSuite(
+      referenceDriver(fixture, { dropObservation: true }),
+      fixture,
+      { gradeAnswer: plausible },
+    );
+    expect(missingObservation.passed).toBe(false);
+    expect(missingObservation.grades[0]!.missingEvidence.length).toBeGreaterThan(0);
+
+    const missingRevisions = await runManagedMemoryAgentSuite(
+      referenceDriver(fixture, { dropRevisions: true }),
+      fixture,
+      { gradeAnswer: plausible },
+    );
+    expect(missingRevisions.passed).toBe(false);
+    expect(missingRevisions.grades[0]!.missingEvidence.join(" ")).toMatch(
+      /missing safe revision id evidence/,
+    );
+
+    const missingAnswer = await runManagedMemoryAgentSuite(
+      referenceDriver(fixture),
+      fixture,
+    );
+    expect(missingAnswer.passed).toBe(false);
+    expect(missingAnswer.grades[0]!.failures.map((failure) => failure.message).join(" ")).toMatch(
+      /missing separate model answer quality evidence/,
+    );
+
+    const executionErrors = await runManagedMemoryAgentSuite(
+      referenceDriver(fixture, { errors: ["step-recall-query: recall returned HTTP 500"] }),
+      fixture,
+      { gradeAnswer: plausible },
+    );
+    expect(executionErrors.passed).toBe(false);
+    expect(executionErrors.grades[0]!.failures.some((failure) => failure.label === "execution")).toBe(true);
   });
 });

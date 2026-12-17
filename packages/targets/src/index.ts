@@ -9,6 +9,7 @@ export * from "./config.js";
 export * from "./fixture.js";
 export * from "./http-json.js";
 export * from "./agent-server.js";
+export * from "./agent-memory.js";
 export * from "./cli-process.js";
 export * from "./model-direct.js";
 export * from "./judge.js";
