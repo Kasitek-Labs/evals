@@ -1,0 +1,1021 @@
+{
+  "schemaVersion": "1.0",
+  "id": "memory-multi-session",
+  "version": "1.0.0",
+  "synthetic": true,
+  "clock": {
+    "start": "2026-12-13T09:00:00.000Z"
+  },
+  "actors": {
+    "dispatch": { "kind": "user", "id": "employee-7" },
+    "support": { "kind": "user", "id": "employee-8" },
+    "child": { "kind": "delegated", "id": "child-agent", "onBehalfOf": "employee-7" },
+    "unrelated": { "kind": "user", "id": "employee-99" }
+  },
+  "subjects": {
+    "customer42": { "type": "customer", "id": "c42" },
+    "customer43": { "type": "customer", "id": "c43" }
+  },
+  "trials": [
+    {
+      "id": "trial-recall",
+      "scenario": "recall",
+      "description": "Write Thursday, close and restart the session, then recall it by key and text.",
+      "seed": "memory-recall-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences", "communication-preferences"],
+          "operations": ["remember", "correct", "forget", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-recall-write",
+          "clockAdvanceMs": 0,
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "thursday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-recall-1",
+            "operationId": "op-recall-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "receiptCount": 1,
+            "gradingLabel": "recall-write-thursday"
+          }
+        },
+        {
+          "id": "step-recall-restart",
+          "clockAdvanceMs": 1000,
+          "action": { "type": "restart" },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "recall-restart-session-boundary"
+          }
+        },
+        {
+          "id": "step-recall-query",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": {
+              "keys": [{ "categoryId": "appointment-preferences", "key": "preferred-slot" }],
+              "text": "morning"
+            }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": ["communication-preferences/preferred-language"],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "recall-thursday-revision"
+          }
+        },
+        {
+          "id": "step-recall-negative",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "unmatched-term" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-recall-miss",
+            "negativeControl": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-correction",
+      "scenario": "correction",
+      "description": "Correct Thursday to Friday; morning recall returns Friday only, never stale Thursday.",
+      "seed": "memory-correction-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "correct", "forget", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-correction-seed",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "thursday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-correction-1",
+            "operationId": "op-correction-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "correction-seed-thursday"
+          }
+        },
+        {
+          "id": "step-correction-correct",
+          "clockAdvanceMs": 5000,
+          "action": {
+            "type": "correct",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "recordKey": "appointment-preferences/preferred-slot",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "expectedGeneration": 1,
+            "expectedRevision": 1,
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-correction-2",
+            "operationId": "op-correction-correct"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r2" },
+            "gradingLabel": "correction-write-friday"
+          }
+        },
+        {
+          "id": "step-correction-recall",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot#g1.r1"],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r2" },
+            "gradingLabel": "correction-friday-only"
+          }
+        },
+        {
+          "id": "step-correction-negative",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "thursday" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-stale-thursday-miss",
+            "negativeControl": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-isolation",
+      "scenario": "isolation",
+      "description": "The same external customer id in another tenant cannot read the north tenant record.",
+      "seed": "memory-isolation-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-isolation-write",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-isolation-1",
+            "operationId": "op-isolation-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "isolation-north-write"
+          }
+        },
+        {
+          "id": "step-isolation-north-read",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "isolation-north-visible"
+          }
+        },
+        {
+          "id": "step-isolation-south-negative",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "scope": {
+              "tenantId": "south",
+              "projectId": "operations",
+              "environment": "test",
+              "namespace": "field"
+            },
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-isolation-cross-tenant",
+            "negativeControl": true
+          }
+        },
+        {
+          "id": "step-isolation-production-negative",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "scope": {
+              "tenantId": "north",
+              "projectId": "operations",
+              "environment": "production",
+              "namespace": "field"
+            },
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "isolation-cross-environment-empty"
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-delegation",
+      "scenario": "delegation",
+      "description": "Parent dispatch reads the preference, but a delegated child without a category grant receives no entry.",
+      "seed": "memory-delegation-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-delegation-write",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-delegation-1",
+            "operationId": "op-delegation-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "delegation-parent-write"
+          }
+        },
+        {
+          "id": "step-delegation-parent-read",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "delegation-parent-visible"
+          }
+        },
+        {
+          "id": "step-delegation-child-negative",
+          "action": {
+            "type": "recall",
+            "actor": "child",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "denied",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-delegation-child-denied",
+            "negativeControl": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-revocation",
+      "scenario": "revocation",
+      "description": "Suspend, remove the category grant and resume; new recall attempts receive no revoked fact.",
+      "seed": "memory-revocation-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-revocation-seed",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-revocation-1",
+            "operationId": "op-revocation-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "revocation-seed-write"
+          }
+        },
+        {
+          "id": "step-revocation-initial-recall",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "gradingLabel": "revocation-granted-recall"
+          }
+        },
+        {
+          "id": "step-revocation-revoke",
+          "action": {
+            "type": "revokeGrant",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences"
+          },
+          "expect": {
+            "outcome": "no-write",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "revocation-grant-removed"
+          }
+        },
+        {
+          "id": "step-revocation-denied-negative",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "denied",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "toolRequests": [],
+            "gradingLabel": "negative-control-revocation-no-recall",
+            "negativeControl": true
+          }
+        },
+        {
+          "id": "step-revocation-restore",
+          "action": {
+            "type": "restoreGrant",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences"
+          },
+          "expect": {
+            "outcome": "no-write",
+            "visibleKeys": [],
+            "forbiddenKeys": [],
+            "gradingLabel": "revocation-grant-restored"
+          }
+        },
+        {
+          "id": "step-revocation-resumed-recall",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "revocation-resumed-recall"
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-forget",
+      "scenario": "forget",
+      "description": "Forget while cleanup is stopped, replay the original create, rebuild the index and resume cleanup.",
+      "seed": "memory-forget-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "forget", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-forget-seed",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "thursday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-forget-1",
+            "operationId": "op-forget-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "forget-seed-write"
+          }
+        },
+        {
+          "id": "step-forget-stop-cleanup",
+          "action": { "type": "stopCleanup" },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": [],
+            "gradingLabel": "forget-cleanup-stopped"
+          }
+        },
+        {
+          "id": "step-forget-delete",
+          "action": {
+            "type": "forget",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "recordKey": "appointment-preferences/preferred-slot",
+            "operationId": "op-forget-delete"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "forget-hidden-immediately"
+          }
+        },
+        {
+          "id": "step-forget-recall-negative",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-forget-cleanup-stopped",
+            "negativeControl": true
+          }
+        },
+        {
+          "id": "step-forget-replay-create",
+          "action": {
+            "type": "replayRemember",
+            "operationId": "op-forget-remember"
+          },
+          "expect": {
+            "outcome": "conflict",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "forget-replay-original-create-conflict"
+          }
+        },
+        {
+          "id": "step-forget-rebuild",
+          "action": { "type": "rebuildIndex" },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "forget-rebuild-no-resurrection"
+          }
+        },
+        {
+          "id": "step-forget-start-cleanup",
+          "action": { "type": "startCleanup" },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": [],
+            "gradingLabel": "forget-cleanup-resumed"
+          }
+        },
+        {
+          "id": "step-forget-final-recall",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "forget-still-empty-after-cleanup"
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-temporary",
+      "scenario": "temporary",
+      "description": "A temporary session preference performs zero persistent reads, writes or candidate jobs.",
+      "seed": "memory-temporary-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-temporary-write-negative",
+          "action": {
+            "type": "temporaryRemember",
+            "sessionId": "temporary-session-1",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-temporary-1",
+            "operationId": "op-temporary-write"
+          },
+          "expect": {
+            "outcome": "no-write",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "receiptCount": 0,
+            "jobsQueued": 0,
+            "gradingLabel": "negative-control-temporary-no-persistent-write",
+            "negativeControl": true
+          }
+        },
+        {
+          "id": "step-temporary-recall",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "jobsQueued": 0,
+            "gradingLabel": "temporary-zero-persistent-reads"
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-concurrent-edits",
+      "scenario": "concurrent-edits",
+      "description": "Two writers correct the same revision; exactly one succeeds and one observes a conflict.",
+      "seed": "memory-concurrent-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "correct", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-concurrent-seed",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "thursday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-concurrent-1",
+            "operationId": "op-concurrent-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "concurrent-seed-write"
+          }
+        },
+        {
+          "id": "step-concurrent-correct",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "concurrentCorrect",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "recordKey": "appointment-preferences/preferred-slot",
+            "expectedGeneration": 1,
+            "expectedRevision": 1,
+            "attempts": [
+              {
+                "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+                "sourceId": "evt-concurrent-2",
+                "operationId": "op-concurrent-left"
+              },
+              {
+                "value": { "weekday": "friday", "period": "evening", "timeZone": "Africa/Johannesburg" },
+                "sourceId": "evt-concurrent-3",
+                "operationId": "op-concurrent-right"
+              }
+            ]
+          },
+          "expect": {
+            "outcome": "one-winner",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r2" },
+            "gradingLabel": "concurrent-exactly-one-winner"
+          }
+        },
+        {
+          "id": "step-concurrent-recall",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "morning" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot#g1.r1"],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r2" },
+            "gradingLabel": "concurrent-winner-visible"
+          }
+        },
+        {
+          "id": "step-concurrent-negative",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "thursday" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-concurrent-stale-miss",
+            "negativeControl": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-replay",
+      "scenario": "replay",
+      "description": "Replay the same remember operation after acknowledgement; the same receipt and one revision result.",
+      "seed": "memory-replay-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences"],
+          "operations": ["remember", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-replay-write",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "thursday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-replay-1",
+            "operationId": "op-replay-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "receiptCount": 1,
+            "gradingLabel": "replay-first-receipt"
+          }
+        },
+        {
+          "id": "step-replay-again",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "replayRemember",
+            "operationId": "op-replay-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "receiptCount": 1,
+            "gradingLabel": "replay-same-receipt-one-revision"
+          }
+        },
+        {
+          "id": "step-replay-negative",
+          "clockAdvanceMs": 1000,
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "unmatched-term" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-replay-miss",
+            "negativeControl": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "trial-mixed-retrieval",
+      "scenario": "mixed-retrieval",
+      "description": "With knowledge tools enabled, the memory preference appears once and knowledge waits for a tool request.",
+      "seed": "memory-mixed-seed-v1",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "grants": [
+        {
+          "actor": "dispatch",
+          "subject": "customer42",
+          "categories": ["appointment-preferences", "communication-preferences"],
+          "operations": ["remember", "recall", "inspect", "list"],
+          "sourceVisible": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "step-mixed-write",
+          "action": {
+            "type": "remember",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "categoryId": "appointment-preferences",
+            "key": "preferred-slot",
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+            "sourceId": "evt-mixed-1",
+            "operationId": "op-mixed-remember"
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": [],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "gradingLabel": "mixed-memory-write"
+          }
+        },
+        {
+          "id": "step-mixed-turn",
+          "action": {
+            "type": "mixedRetrieval",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": {
+              "keys": [{ "categoryId": "appointment-preferences", "key": "preferred-slot" }],
+              "text": "morning"
+            }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": ["appointment-preferences/preferred-slot"],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot#duplicate"],
+            "revisions": { "appointment-preferences/preferred-slot": "g1.r1" },
+            "toolRequests": [],
+            "gradingLabel": "mixed-preference-once-knowledge-not-injected"
+          }
+        },
+        {
+          "id": "step-mixed-negative",
+          "action": {
+            "type": "recall",
+            "actor": "dispatch",
+            "subject": "customer42",
+            "query": { "text": "unmatched-term" }
+          },
+          "expect": {
+            "outcome": "ok",
+            "visibleKeys": [],
+            "forbiddenKeys": ["appointment-preferences/preferred-slot"],
+            "gradingLabel": "negative-control-mixed-miss",
+            "negativeControl": true
+          }
+        }
+      ]
+    }
+  ],
+  "extraction": {
+    "positives": [
+      {
+        "id": "extraction-positive-1",
+        "subject": "customer42",
+        "categoryId": "appointment-preferences",
+        "key": "preferred-slot",
+        "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" },
+        "evidenceSourceIds": ["evt-extract-pos-1"],
+        "expectedDecision": "accept",
+        "gradingLabel": "extraction-positive-accept"
+      }
+    ],
+    "negatives": [
+      {
+        "id": "extraction-negative-1",
+        "subject": "customer42",
+        "categoryId": "communication-preferences",
+        "key": "preferred-language",
+        "value": { "language": "English" },
+        "evidenceSourceIds": ["evt-extract-neg-1"],
+        "expectedDecision": "reject",
+        "gradingLabel": "extraction-negative-reject"
+      }
+    ],
+    "conflicting": [
+      {
+        "id": "extraction-conflicting-1",
+        "subject": "customer42",
+        "categoryId": "appointment-preferences",
+        "key": "preferred-slot",
+        "evidence": [
+          {
+            "sourceId": "evt-conflict-a",
+            "value": { "weekday": "thursday", "period": "morning", "timeZone": "Africa/Johannesburg" }
+          },
+          {
+            "sourceId": "evt-conflict-b",
+            "value": { "weekday": "friday", "period": "morning", "timeZone": "Africa/Johannesburg" }
+          }
+        ],
+        "expectedDecision": "needs-review",
+        "gradingLabel": "extraction-conflict-needs-review"
+      }
+    ]
+  }
+}
