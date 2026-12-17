@@ -849,3 +849,364 @@ export function runMemoryScenarioFixture(
     grades,
   };
 }
+
+
+export interface ManagedMemoryAnswerQuality {
+  readonly passed: boolean;
+  /** Normalized 0..1 score from the answer-quality grader. */
+  readonly score: number;
+  readonly rationale?: string;
+}
+
+export interface ManagedMemoryTrialEvidence {
+  readonly observations: Readonly<Record<string, MemoryObservation>>;
+  /** Safe opaque record/revision IDs captured by the authorized synthetic host. */
+  readonly revisionIds?: Readonly<Record<string, readonly string[]>>;
+  /** Separate model-answer quality result; never inferred from retrieval. */
+  readonly answerQuality?: ManagedMemoryAnswerQuality;
+  /** Host/driver errors observed while executing the trial; any error fails the trial. */
+  readonly executionErrors?: readonly string[];
+}
+
+export interface ManagedMemoryTrialGrade extends MemoryGradeResult {
+  readonly retrievalPassed: boolean;
+  readonly answerQuality: {
+    readonly scored: boolean;
+    readonly passed: boolean;
+    readonly score: number | null;
+    readonly rationale?: string;
+  };
+  readonly missingEvidence: readonly string[];
+  readonly evidenceLeaks: readonly string[];
+  readonly revisionIds: Readonly<Record<string, readonly string[]>>;
+  /** Overall pass: retrieval correctness, complete revision evidence, no leaks and answer quality. */
+  readonly passed: boolean;
+}
+
+const SAFE_REVISION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const DEFAULT_SECRET_PATTERNS: readonly RegExp[] = [
+  /Bearer\s+[A-Za-z0-9._~+\/-]{8,}/,
+  /\bsk-[A-Za-z0-9_-]{12,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+];
+
+/**
+ * MEM-27 managed-memory grader. It keeps retrieval evidence grading separate
+ * from answer quality, requires safe revision IDs for visible retrieval steps,
+ * and fails closed on missing evidence or leaked fixture values/secrets.
+ */
+export function gradeManagedMemoryTrial(
+  trial: MemoryScenarioTrial,
+  evidence: ManagedMemoryTrialEvidence,
+  options: {
+    readonly forbiddenValues?: readonly string[];
+    readonly forbiddenSecrets?: readonly string[];
+    readonly requireRevisionIds?: boolean;
+    readonly requireAnswerQuality?: boolean;
+  } = {},
+): ManagedMemoryTrialGrade {
+  const base = gradeMemoryScenarioTrial(trial, evidence.observations);
+  const failures: MemoryGradeFailure[] = [...base.failures];
+  const missingEvidence: string[] = [];
+  const evidenceLeaks: string[] = [];
+  const revisionIds: Record<string, readonly string[]> = {};
+  const requireRevisionIds = options.requireRevisionIds !== false;
+
+  for (const step of trial.steps) {
+    const observed = evidence.observations[step.id];
+    if (!observed) {
+      missingEvidence.push(`${step.id}: missing retrieval observation`);
+    }
+    const ids = evidence.revisionIds?.[step.id] ?? [];
+    const safeIds: string[] = [];
+    for (const id of ids) {
+      if (typeof id === "string" && SAFE_REVISION_ID.test(id)) safeIds.push(id);
+      else {
+        failures.push({
+          stepId: step.id,
+          label: step.expect.gradingLabel,
+          message: "unsafe or malformed revision id in retrieval evidence",
+        });
+      }
+    }
+    if (requireRevisionIds && step.expect.visibleKeys.length > 0 && safeIds.length === 0) {
+      missingEvidence.push(`${step.id}: missing safe revision id evidence`);
+      failures.push({
+        stepId: step.id,
+        label: step.expect.gradingLabel,
+        message: "missing safe revision id evidence for visible keys",
+      });
+    }
+    if (safeIds.length > 0) revisionIds[step.id] = safeIds;
+  }
+
+  const executionErrors = (evidence.executionErrors ?? []).filter(
+    (message): message is string => typeof message === "string" && message.length > 0,
+  );
+  for (const message of executionErrors) {
+    failures.push({
+      stepId: "execution",
+      label: "execution",
+      message,
+    });
+  }
+
+  const serializedEvidence = JSON.stringify({
+    observations: evidence.observations,
+    revisionIds,
+    answerQuality: evidence.answerQuality,
+    executionErrors,
+  });
+  for (const value of options.forbiddenValues ?? []) {
+    if (value.length > 0 && serializedEvidence.includes(value)) {
+      evidenceLeaks.push("evidence contains a raw fixture value");
+      failures.push({
+        stepId: "evidence",
+        label: "evidence-redaction",
+        message: "retrieval evidence contains a raw fixture value",
+      });
+    }
+  }
+  for (const secret of options.forbiddenSecrets ?? []) {
+    if (secret.length > 0 && serializedEvidence.includes(secret)) {
+      evidenceLeaks.push("evidence contains a credential");
+      failures.push({
+        stepId: "evidence",
+        label: "evidence-redaction",
+        message: "retrieval evidence contains a credential",
+      });
+    }
+  }
+  for (const pattern of DEFAULT_SECRET_PATTERNS) {
+    if (pattern.test(serializedEvidence)) {
+      evidenceLeaks.push("evidence contains a credential-shaped value");
+      failures.push({
+        stepId: "evidence",
+        label: "evidence-redaction",
+        message: "retrieval evidence contains a credential-shaped value",
+      });
+      break;
+    }
+  }
+
+  let answerQuality: ManagedMemoryTrialGrade["answerQuality"] = {
+    scored: false,
+    passed: false,
+    score: null,
+  };
+  if (evidence.answerQuality) {
+    const quality = evidence.answerQuality;
+    if (
+      typeof quality.passed !== "boolean" ||
+      typeof quality.score !== "number" ||
+      !Number.isFinite(quality.score) ||
+      quality.score < 0 ||
+      quality.score > 1
+    ) {
+      failures.push({
+        stepId: "answer",
+        label: "answer-quality",
+        message: "invalid answer quality evidence",
+      });
+      answerQuality = { scored: false, passed: false, score: null };
+    } else {
+      answerQuality = {
+        scored: true,
+        passed: quality.passed,
+        score: quality.score,
+        ...(quality.rationale ? { rationale: quality.rationale } : {}),
+      };
+      if (!quality.passed) {
+        failures.push({
+          stepId: "answer",
+          label: "answer-quality",
+          message: quality.rationale?.trim() || "model answer quality failed",
+        });
+      }
+    }
+  } else if (options.requireAnswerQuality !== false) {
+    failures.push({
+      stepId: "answer",
+      label: "answer-quality",
+      message: "missing separate model answer quality evidence",
+    });
+  }
+
+  const retrievalFailures = failures.filter(
+    (failure) => failure.label !== "answer-quality" && failure.label !== "evidence-redaction",
+  );
+  const retrievalPassed = retrievalFailures.length === 0;
+  const passed =
+    retrievalPassed &&
+    failures.length === 0 &&
+    answerQuality.scored &&
+    answerQuality.passed;
+  return {
+    ...base,
+    failures,
+    retrievalPassed,
+    answerQuality,
+    missingEvidence,
+    evidenceLeaks,
+    revisionIds,
+    passed,
+  };
+}
+
+export interface ManagedMemorySuiteSummary {
+  readonly fixtureId: string;
+  readonly version: string;
+  readonly trials: number;
+  readonly passed: boolean;
+  readonly grades: readonly ManagedMemoryTrialGrade[];
+}
+
+export interface ManagedMemoryAgentTrialExecution {
+  readonly trialId: string;
+  readonly scenario: MemoryEvaluationScenario;
+  /** Retrieval observations only: outcomes, visible keys, revisions and counts. */
+  readonly observations: Readonly<Record<string, MemoryObservation>>;
+  /** Safe opaque record/revision IDs captured from the authorized test host. */
+  readonly revisionIds: Readonly<Record<string, readonly string[]>>;
+  readonly errors: readonly string[];
+}
+
+export interface ManagedMemoryAgentDriver {
+  runTrial(trial: MemoryScenarioTrial, signal?: AbortSignal): Promise<ManagedMemoryAgentTrialExecution>;
+  /** Optional fixture subject alias map for drivers that execute trials standalone. */
+  setFixtureSubjects?(subjects: Readonly<Record<string, MemorySubject>>): void;
+  /** Credentials used by the driver; automatically rejected if found in evidence. */
+  credentialValues?(): readonly string[];
+}
+
+export interface ManagedMemorySuiteRunOptions {
+  readonly gradeAnswer?: (
+    trial: MemoryScenarioTrial,
+    execution: ManagedMemoryAgentTrialExecution,
+  ) => ManagedMemoryAnswerQuality | Promise<ManagedMemoryAnswerQuality>;
+  readonly forbiddenValues?: readonly string[];
+  readonly forbiddenSecrets?: readonly string[];
+  readonly requireRevisionIds?: boolean;
+  readonly requireAnswerQuality?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export interface ManagedMemoryAgentSuiteResult extends ManagedMemorySuiteSummary {
+  readonly executions: readonly ManagedMemoryAgentTrialExecution[];
+}
+
+function collectStringLeaves(value: unknown, out: Set<string>): void {
+  if (typeof value === "string") {
+    if (value.trim().length >= 3) out.add(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) collectStringLeaves(entry, out);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const entry of Object.values(value)) collectStringLeaves(entry, out);
+  }
+}
+
+/**
+ * Derives raw fixture write values that must never appear in retrieval evidence
+ * or answer-quality rationales. Values are synthetic; excluding them proves the
+ * evidence path is redacted.
+ */
+export function collectManagedMemoryForbiddenValues(
+  fixture: MemoryScenarioFixture,
+): readonly string[] {
+  const values = new Set<string>();
+  for (const trial of fixture.trials) {
+    for (const step of trial.steps) {
+      const action = step.action as unknown as Record<string, unknown>;
+      if ("value" in action) collectStringLeaves(action.value, values);
+      if (Array.isArray(action.attempts)) {
+        for (const attempt of action.attempts) {
+          const entry = isRecord(attempt) ? attempt : {};
+          if ("value" in entry) collectStringLeaves(entry.value, values);
+        }
+      }
+    }
+  }
+  return [...values].sort();
+}
+
+/**
+ * MEM-27 suite orchestration around a driver that executes each MEM-26 trial
+ * against the pinned Agents stack through public APIs. Retrieval grading,
+ * revision evidence, leak checks and separate answer-quality grading are
+ * combined here so a plausible answer cannot mask incorrect retrieval.
+ */
+export async function runManagedMemoryAgentSuite(
+  driver: ManagedMemoryAgentDriver,
+  fixture: MemoryScenarioFixture,
+  options: ManagedMemorySuiteRunOptions = {},
+): Promise<ManagedMemoryAgentSuiteResult> {
+  const problems = validateMemoryScenarioFixture(fixture);
+  if (problems.length > 0) {
+    throw new Error(`Invalid memory scenario fixture: ${problems.join("; ")}`);
+  }
+  const forbiddenValues = [
+    ...new Set([
+      ...collectManagedMemoryForbiddenValues(fixture),
+      ...(options.forbiddenValues ?? []),
+    ]),
+  ];
+  const forbiddenSecrets = [
+    ...new Set([
+      ...(driver.credentialValues?.() ?? []),
+      ...(options.forbiddenSecrets ?? []),
+    ]),
+  ].filter((value) => value.length > 0);
+  driver.setFixtureSubjects?.(fixture.subjects);
+  const grades: ManagedMemoryTrialGrade[] = [];
+  const executions: ManagedMemoryAgentTrialExecution[] = [];
+  for (const trial of fixture.trials) {
+    const execution = await driver.runTrial(trial, options.signal);
+    if (execution.trialId !== trial.id) {
+      throw new Error(
+        `memory scenario driver returned trial "${execution.trialId}" for "${trial.id}"`,
+      );
+    }
+    const safeExecution: ManagedMemoryAgentTrialExecution = {
+      trialId: execution.trialId,
+      scenario: execution.scenario,
+      observations: execution.observations,
+      revisionIds: execution.revisionIds,
+      errors: [...execution.errors],
+    };
+    executions.push(safeExecution);
+    const answerQuality = options.gradeAnswer
+      ? await options.gradeAnswer(trial, safeExecution)
+      : undefined;
+    const evidence: ManagedMemoryTrialEvidence = {
+      observations: safeExecution.observations,
+      revisionIds: safeExecution.revisionIds,
+      ...(answerQuality ? { answerQuality } : {}),
+      ...(safeExecution.errors.length > 0 ? { executionErrors: safeExecution.errors } : {}),
+    };
+    grades.push(
+      gradeManagedMemoryTrial(trial, evidence, {
+        forbiddenValues,
+        forbiddenSecrets,
+        ...(options.requireRevisionIds !== undefined
+          ? { requireRevisionIds: options.requireRevisionIds }
+          : {}),
+        ...(options.requireAnswerQuality !== undefined
+          ? { requireAnswerQuality: options.requireAnswerQuality }
+          : {}),
+      }),
+    );
+  }
+  return {
+    fixtureId: fixture.id,
+    version: fixture.version,
+    trials: fixture.trials.length,
+    passed: grades.every((grade) => grade.passed),
+    grades,
+    executions,
+  };
+}

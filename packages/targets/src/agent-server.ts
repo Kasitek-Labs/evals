@@ -19,6 +19,12 @@ import {
   type TrialExecution,
 } from "@kasitek/evals-contracts";
 import { asString, getPath, jsonObject } from "./template.js";
+import {
+  ManagedMemoryAgentDriver,
+  type ManagedMemoryAgentDriverOptions,
+  type ManagedMemoryScenarioTrial,
+  type ManagedMemoryTrialExecution,
+} from "./agent-memory.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -189,6 +195,32 @@ export class AgentServerTargetAdapter implements TargetAdapter {
     }
     return { response, payload };
   }
+
+  /**
+   * MEM-27: execute one synthetic memory scenario trial through the public
+   * Agents HTTP API using this target's server base URL, credentials and
+   * headers. The optional driver options supply store/temporary-agent hooks.
+   */
+  private memoryDriver(
+    options: Omit<ManagedMemoryAgentDriverOptions, "baseUrl" | "apiKey" | "headers" | "timeoutMs"> = {},
+  ): ManagedMemoryAgentDriver {
+    return new ManagedMemoryAgentDriver({
+      baseUrl: this.config.baseUrl ?? "",
+      apiKey: this.config.apiKey ?? "",
+      ...(this.config.headers ? { headers: this.config.headers } : {}),
+      ...(this.config.timeoutMs !== undefined ? { timeoutMs: this.config.timeoutMs } : {}),
+      ...options,
+    });
+  }
+
+  async runMemoryTrial(
+    trial: ManagedMemoryScenarioTrial,
+    options: Omit<ManagedMemoryAgentDriverOptions, "baseUrl" | "apiKey" | "headers" | "timeoutMs"> = {},
+    signal?: AbortSignal,
+  ): Promise<ManagedMemoryTrialExecution> {
+    return await this.memoryDriver(options).runTrial(trial, signal);
+  }
+
 
   async healthCheck(): Promise<HealthCheckResult> {
     try {
