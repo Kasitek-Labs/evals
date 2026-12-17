@@ -460,8 +460,8 @@ describe("MEM-29 explicit-memory release evidence gate", () => {
 });
 
 
-describe("MEM-29 committed draft release evidence", () => {
-  it("validates the checked-in bundle and blocks only on real-provider model quality", () => {
+describe("MEM-29 committed release evidence", () => {
+  it("validates the checked-in bundle and passes both deterministic and model-quality gates", () => {
     const evidence = JSON.parse(
       readFileSync(
         new URL("../../../evidence/memory-release/evidence.json", import.meta.url),
@@ -470,13 +470,17 @@ describe("MEM-29 committed draft release evidence", () => {
     ) as MemoryReleaseEvidence;
     expect(validateMemoryReleaseEvidence(evidence)).toEqual([]);
     const gate = evaluateMemoryReleaseGate(evidence);
-    expect(gate.passed).toBe(false);
+    expect(gate.passed).toBe(true);
+    expect(gate.decision).toBe("pass");
+    expect(gate.blockers).toEqual([]);
     expect(gate.deterministic.passed).toBe(true);
     expect(gate.deterministic.passedCases).toBe(MEMORY_RELEASE_REQUIRED_CASES.length);
-    expect(gate.modelQuality.passed).toBe(false);
-    expect(gate.blockers.map((blocker) => blocker.code)).toEqual([
-      "REAL_PROVIDER_EVIDENCE_BLOCKED",
-    ]);
+    expect(gate.modelQuality).toMatchObject({
+      passed: true,
+      realProviderStatus: "passed",
+      blockers: [],
+    });
+    expect(gate.checks.every((check) => check.status === "passed")).toBe(true);
     expect(gate.checks.find((check) => check.id === "restore-drills")?.status).toBe("passed");
     expect(gate.checks.find((check) => check.id === "provider-free-install")?.status).toBe("passed");
     expect(gate.checks.find((check) => check.id === "deterministic-cases")?.status).toBe("passed");
@@ -489,9 +493,10 @@ describe("MEM-29 committed draft release evidence", () => {
         "utf8",
       ),
     );
-    expect(summary.decision).toBe("fail");
+    expect(summary.decision).toBe("pass");
     expect(summary.deterministic.passed).toBe(true);
-    expect(summary.modelQuality.blockers).toEqual(["REAL_PROVIDER_EVIDENCE_BLOCKED"]);
+    expect(summary.modelQuality.passed).toBe(true);
+    expect(summary.modelQuality.blockers).toEqual([]);
 
     for (const manifest of evidence.benchmark.manifests) {
       const manifestPath = new URL(`../../../${manifest.path}`, import.meta.url);
