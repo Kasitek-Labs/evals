@@ -1,0 +1,62 @@
+{
+  "id": "mem-29-cross-surface-trace",
+  "generatedAt": "2026-12-17T21:23:32.445Z",
+  "surfaces": [
+    "agents-api",
+    "agents-sdk"
+  ],
+  "events": [
+    {
+      "id": "evt-remember-api",
+      "surface": "agents-api",
+      "operation": "remember",
+      "outcome": "committed",
+      "visibleKey": "appointment-preferences/preferred-slot",
+      "revision": "g1.r1"
+    },
+    {
+      "id": "evt-correct-sdk",
+      "surface": "agents-sdk",
+      "operation": "correct",
+      "outcome": "committed",
+      "visibleKey": "appointment-preferences/preferred-slot",
+      "revision": "g1.r2"
+    },
+    {
+      "id": "evt-stale-correct-sdk",
+      "surface": "agents-sdk",
+      "operation": "correct",
+      "outcome": "conflict",
+      "visibleKey": "appointment-preferences/preferred-slot"
+    },
+    {
+      "id": "evt-recall-sdk",
+      "surface": "agents-sdk",
+      "operation": "recall",
+      "outcome": "visible",
+      "visibleKey": "appointment-preferences/preferred-slot",
+      "revision": "g1.r2"
+    },
+    {
+      "id": "evt-forget-api",
+      "surface": "agents-api",
+      "operation": "forget",
+      "outcome": "committed",
+      "visibleKey": "appointment-preferences/preferred-slot"
+    },
+    {
+      "id": "evt-recall-after-forget-sdk",
+      "surface": "agents-sdk",
+      "operation": "recall",
+      "outcome": "empty"
+    },
+    {
+      "id": "evt-replay-after-forget-api",
+      "surface": "agents-api",
+      "operation": "replay",
+      "outcome": "conflict"
+    }
+  ],
+  "correctionVerified": true,
+  "forgetVerified": true
+}

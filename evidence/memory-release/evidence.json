@@ -1,0 +1,516 @@
+{
+  "schemaVersion": "1.0",
+  "release": {
+    "packageName": "@kasitek/memory",
+    "version": "0.1.0",
+    "generatedAt": "2026-12-17T21:26:50.212427Z",
+    "releaseNotes": "Initial explicit-memory release of @kasitek/memory 0.1.0: scoped explicit memory, in-memory/SQLite/PostgreSQL/pgvector adapters, deterministic/OpenAI-compatible/Gemini/Ollama embeddings, lexical/semantic/hybrid retrieval, erasure-journal restore verification and offline legacy import snapshot hook, with Agents managed recall and Evals release evidence.",
+    "lastCompatibleVersion": "none (first release)"
+  },
+  "pinnedVersions": {
+    "memory": "0.1.0",
+    "agents": "0.1.0",
+    "agentsCommit": "2211369f54f9b8cf24211d1cfd3c663a72451508",
+    "runtime": "0.1.0",
+    "execution": "0.1.0",
+    "node": "v26.8.1",
+    "postgres": "18.7 (Ubuntu 18.7-1.pgdg24.04+5)",
+    "pgvector": "0.8.7"
+  },
+  "schemaMigrationLevel": "0065_memory_session_subjects",
+  "fixtureVersions": {
+    "memoryScenarios": "1.0.0",
+    "retrievalQuality": "memory-retrieval-paraphrase-v1",
+    "benchmark": "memory-retrieval-benchmark-v1:memory-retrieval-paraphrase-v1"
+  },
+  "grantMatrix": [
+    {
+      "actor": "dispatch",
+      "subject": "customer42",
+      "categories": [
+        "appointment-preferences",
+        "communication-preferences"
+      ],
+      "operations": [
+        "remember",
+        "correct",
+        "forget",
+        "recall",
+        "inspect",
+        "list"
+      ],
+      "sourceVisible": true,
+      "effective": "allowed"
+    },
+    {
+      "actor": "child (delegated onBehalfOf employee-7)",
+      "subject": "customer42",
+      "categories": [
+        "appointment-preferences"
+      ],
+      "operations": [
+        "remember",
+        "correct",
+        "forget",
+        "recall",
+        "inspect",
+        "list"
+      ],
+      "sourceVisible": false,
+      "effective": "denied"
+    },
+    {
+      "actor": "dispatch (scope tenant south)",
+      "subject": "customer42",
+      "categories": [
+        "appointment-preferences"
+      ],
+      "operations": [
+        "recall",
+        "list",
+        "inspect"
+      ],
+      "sourceVisible": false,
+      "effective": "denied"
+    },
+    {
+      "actor": "dispatch (scope environment production)",
+      "subject": "customer42",
+      "categories": [
+        "appointment-preferences"
+      ],
+      "operations": [
+        "recall",
+        "list",
+        "inspect"
+      ],
+      "sourceVisible": false,
+      "effective": "denied"
+    }
+  ],
+  "artifactIntegrity": {
+    "agentsPinnedArtifact": {
+      "packageName": "@kasitek/memory",
+      "version": "0.1.0",
+      "path": "agents/vendor/kasitek-memory-0.1.0.tgz",
+      "sha256": "97da8854df611edae5ab7a47c60a59840c0cbd8a9fb200462cc26d89177ef2aa"
+    },
+    "releaseArchive": {
+      "version": "0.1.0",
+      "sha256": "97da8854df611edae5ab7a47c60a59840c0cbd8a9fb200462cc26d89177ef2aa",
+      "integrity": "sha512-wqfKYJB8FmI8Qg1p7hrzUDg/TpKlGDpOklQCfxfIaN+LQpDXVjQBIZPfdrXhzfteFy3u72vdSKw7GPSkLsZkag==",
+      "fileCount": 127,
+      "bytes": 113193
+    }
+  },
+  "migrationBoundary": {
+    "migration": "0064_memory_record_refs",
+    "libraryBackedRecords": true,
+    "boundaryCheckPassed": true,
+    "legacyDirectTableAccessForbidden": true,
+    "offlineImporterIdempotent": true,
+    "evidence": [
+      {
+        "id": "agents-memory-boundary-check",
+        "command": "pnpm --dir agents check:memory-boundaries",
+        "passed": true
+      },
+      {
+        "id": "agents-memory-api-library-import-tests",
+        "command": "DATABASE_URL=... pnpm --dir agents exec vitest run test/memory-control-plane.test.ts test/memory-records.test.ts test/memory-library-integration.test.ts test/memory-host-example.test.ts test/memory-runtime-integration.test.ts",
+        "passed": true
+      },
+      {
+        "id": "memory-boundary-check",
+        "command": "pnpm --dir memory check:boundaries",
+        "passed": true
+      }
+    ]
+  },
+  "crossSurfaceTrace": {
+    "id": "mem-29-cross-surface-trace",
+    "generatedAt": "2026-12-17T21:23:32.445Z",
+    "surfaces": [
+      "agents-api",
+      "agents-sdk"
+    ],
+    "events": [
+      {
+        "id": "evt-remember-api",
+        "surface": "agents-api",
+        "operation": "remember",
+        "outcome": "committed",
+        "visibleKey": "appointment-preferences/preferred-slot",
+        "revision": "g1.r1"
+      },
+      {
+        "id": "evt-correct-sdk",
+        "surface": "agents-sdk",
+        "operation": "correct",
+        "outcome": "committed",
+        "visibleKey": "appointment-preferences/preferred-slot",
+        "revision": "g1.r2"
+      },
+      {
+        "id": "evt-stale-correct-sdk",
+        "surface": "agents-sdk",
+        "operation": "correct",
+        "outcome": "conflict",
+        "visibleKey": "appointment-preferences/preferred-slot"
+      },
+      {
+        "id": "evt-recall-sdk",
+        "surface": "agents-sdk",
+        "operation": "recall",
+        "outcome": "visible",
+        "visibleKey": "appointment-preferences/preferred-slot",
+        "revision": "g1.r2"
+      },
+      {
+        "id": "evt-forget-api",
+        "surface": "agents-api",
+        "operation": "forget",
+        "outcome": "committed",
+        "visibleKey": "appointment-preferences/preferred-slot"
+      },
+      {
+        "id": "evt-recall-after-forget-sdk",
+        "surface": "agents-sdk",
+        "operation": "recall",
+        "outcome": "empty"
+      },
+      {
+        "id": "evt-replay-after-forget-api",
+        "surface": "agents-api",
+        "operation": "replay",
+        "outcome": "conflict"
+      }
+    ],
+    "correctionVerified": true,
+    "forgetVerified": true
+  },
+  "restoreDrills": [
+    {
+      "id": "restore-sqlite",
+      "adapter": "sqlite",
+      "executedAt": "2026-12-17T21:21:13.326Z",
+      "backupTimestamp": "2026-12-17T21:21:13.367Z",
+      "journalCheckpoint": 1,
+      "markerCount": 1,
+      "appliedMarkerCount": 1,
+      "replayedIdempotently": true,
+      "verified": true,
+      "remainingValues": 0,
+      "canaryScanClean": true,
+      "operator": "enoch",
+      "artifact": "evidence/memory-release/restore-sqlite.json"
+    },
+    {
+      "id": "restore-postgres",
+      "adapter": "postgres",
+      "executedAt": "2026-12-17T21:21:13.411Z",
+      "backupTimestamp": "2026-12-17T21:21:13.477Z",
+      "journalCheckpoint": 1,
+      "markerCount": 1,
+      "appliedMarkerCount": 1,
+      "replayedIdempotently": true,
+      "verified": true,
+      "remainingValues": 0,
+      "canaryScanClean": true,
+      "operator": "enoch",
+      "artifact": "evidence/memory-release/restore-postgres.json"
+    },
+    {
+      "id": "restore-pgvector",
+      "adapter": "pgvector",
+      "executedAt": "2026-12-17T21:25:49.514Z",
+      "backupTimestamp": "2026-12-17T21:25:49.570Z",
+      "journalCheckpoint": 1,
+      "markerCount": 1,
+      "appliedMarkerCount": 1,
+      "replayedIdempotently": true,
+      "verified": true,
+      "remainingValues": 0,
+      "canaryScanClean": true,
+      "operator": "enoch",
+      "artifact": "evidence/memory-release/restore-pgvector.json",
+      "remainingVectors": 0
+    }
+  ],
+  "providerFreeInstall": {
+    "command": "pnpm --dir memory pack; npm install --offline --no-audit --no-fund --ignore-scripts --no-save <archive>; run reference, sqlite, postgres and pgvector examples in clean consumer",
+    "version": "0.1.0",
+    "archiveSha256": "97da8854df611edae5ab7a47c60a59840c0cbd8a9fb200462cc26d89177ef2aa",
+    "noRuntimeOrAgentsDependency": true,
+    "checks": [
+      {
+        "id": "reference",
+        "passed": true,
+        "command": "node scheduling.mjs",
+        "output": "Memory scheduling preference example: OK; Memory persistence example (memory): OK"
+      },
+      {
+        "id": "sqlite",
+        "passed": true,
+        "command": "node persistence.mjs --adapter sqlite",
+        "output": "Memory persistence example (sqlite): OK"
+      },
+      {
+        "id": "postgres",
+        "passed": true,
+        "command": "node persistence.mjs --adapter postgres --url postgres://<local-test-database> --schema mem29_install_example_mxs2e5xk",
+        "output": "Memory persistence example (postgres): OK"
+      },
+      {
+        "id": "pgvector",
+        "passed": true,
+        "command": "node retrieval.mjs --url postgres://<local-test-database> --schema mem29_install_retrieval_mxs2e63m",
+        "output": "Memory pgvector retrieval example: OK"
+      }
+    ]
+  },
+  "pgvectorQuality": {
+    "deterministic": {
+      "fixtureVersion": "memory-retrieval-paraphrase-v1",
+      "lexical": {
+        "paraphraseRecall": 0,
+        "noMatchFalsePositives": 0,
+        "unauthorizedInclusions": 0,
+        "embeddingCalls": 0
+      },
+      "semantic": {
+        "paraphraseRecall": 1,
+        "noMatchFalsePositives": 0,
+        "unauthorizedInclusions": 0,
+        "embeddingCalls": 11
+      },
+      "hybrid": {
+        "paraphraseRecall": 1,
+        "noMatchFalsePositives": 0,
+        "unauthorizedInclusions": 0,
+        "embeddingCalls": 11
+      }
+    },
+    "realProvider": {
+      "status": "blocked",
+      "blocker": "Pending MEM-38: no embedding-provider credential or pinned provider/model was supplied, so real-provider recall@k, precision@k, no-match false positives, p95 latency, embedding cost and degraded-read evidence cannot be produced yet."
+    }
+  },
+  "deterministicCases": [
+    {
+      "id": "trial-recall",
+      "scenario": "recall",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-correction",
+      "scenario": "correction",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-isolation",
+      "scenario": "isolation",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-delegation",
+      "scenario": "delegation",
+      "status": "passed",
+      "expectedDenied": true,
+      "observedDenied": true,
+      "failures": []
+    },
+    {
+      "id": "trial-revocation",
+      "scenario": "revocation",
+      "status": "passed",
+      "expectedDenied": true,
+      "observedDenied": true,
+      "failures": []
+    },
+    {
+      "id": "trial-forget",
+      "scenario": "forget",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-temporary",
+      "scenario": "temporary",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-concurrent-edits",
+      "scenario": "concurrent-edits",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-replay",
+      "scenario": "replay",
+      "status": "passed",
+      "failures": []
+    },
+    {
+      "id": "trial-mixed-retrieval",
+      "scenario": "mixed-retrieval",
+      "status": "passed",
+      "failures": []
+    }
+  ],
+  "failureMatrix": [
+    {
+      "id": "unauthorized-access",
+      "category": "deterministic-store",
+      "scenario": "delegated/revoked/cross-tenant access to a memory subject",
+      "expected": "denied or absent; never disclosed",
+      "observed": "MEM-27 delegation/revocation/isolation cases passed; MEM-38 fixture unauthorizedIds empty; Agents read/write/forget permission tests passed",
+      "passed": true
+    },
+    {
+      "id": "stale-recall",
+      "category": "deterministic-store",
+      "scenario": "correction to new revision, then recall",
+      "expected": "only current revision is returned; stale write returns conflict",
+      "observed": "MEM-27 correction returns g1.r2 only and stale query misses; cross-surface SDK trace stale correct returned 412; cross-surface trace recall after correction returned g1.r2",
+      "passed": true
+    },
+    {
+      "id": "duplicate-active-value",
+      "category": "deterministic-store",
+      "scenario": "concurrent correction on the same revision and replay",
+      "expected": "exactly one winner; one active head; same receipt",
+      "observed": "MEM-27 concurrent correction produced exactly one winner; replay returns same receipt and one revision",
+      "passed": true
+    },
+    {
+      "id": "forgotten-value",
+      "category": "deterministic-store",
+      "scenario": "forget while cleanup is stopped, replay create, rebuild index and resume cleanup",
+      "expected": "hidden immediately and after cleanup; no duplicate active head; no resurrection",
+      "observed": "MEM-27 forget trial returned empty recall throughout and replay create conflicted; restore drills removed canary values; cross-surface trace recall after forget empty",
+      "passed": true
+    },
+    {
+      "id": "provider-unavailable",
+      "category": "model-quality",
+      "scenario": "semantic recall with unavailable embedding provider",
+      "expected": "typed provider_unavailable error; fallback reported as degraded",
+      "observed": "memory retrieval-quality failure-mode test passed",
+      "passed": true
+    },
+    {
+      "id": "revoked-permission",
+      "category": "deterministic-store",
+      "scenario": "category permission revoked before recall",
+      "expected": "empty results with zero provider calls",
+      "observed": "memory retrieval-quality failure-mode test passed; MEM-27 revocation denied case passed",
+      "passed": true
+    },
+    {
+      "id": "delayed-index-update",
+      "category": "model-quality",
+      "scenario": "live record not yet vector-indexed",
+      "expected": "lexical sees live record; semantic waits without stale or unauthorized data",
+      "observed": "memory retrieval-quality failure-mode test passed",
+      "passed": true
+    },
+    {
+      "id": "cross-tenant-isolation",
+      "category": "deterministic-store",
+      "scenario": "same external subject in another tenant/environment",
+      "expected": "no matching record, summary or source",
+      "observed": "MEM-27 isolation trial passed; Agents control-plane tenant isolation tests passed",
+      "passed": true
+    }
+  ],
+  "sdkUiParity": {
+    "status": "passed",
+    "checks": [
+      {
+        "id": "api-memory-lifecycle",
+        "surface": "agents-api",
+        "passed": true
+      },
+      {
+        "id": "sdk-memory-records",
+        "surface": "sdk",
+        "passed": true
+      },
+      {
+        "id": "sdk-cross-surface-correction-forget",
+        "surface": "sdk",
+        "passed": true
+      },
+      {
+        "id": "ui-memory-explorer",
+        "surface": "console-ui",
+        "passed": true
+      },
+      {
+        "id": "ui-memory-configuration",
+        "surface": "console-ui",
+        "passed": true
+      }
+    ]
+  },
+  "benchmark": {
+    "manifests": [
+      {
+        "scale": 1000,
+        "path": "evidence/memory-release/benchmarks/baseline-1000.json",
+        "sha256": "a69b903c0af36f01471349e1fa433c78060f8d2828463d069985e763e546757f",
+        "generatedAt": "2026-12-17T19:56:26.140Z",
+        "seed": 20261217,
+        "totalMeasuredAttempts": 66000,
+        "failedQueries": 0,
+        "emptyExpectedFalsePositives": 0
+      },
+      {
+        "scale": 10000,
+        "path": "evidence/memory-release/benchmarks/baseline-10000.json",
+        "sha256": "e560f47e138aa5537b89f34f7a54167c5e0a8da75d361ec3d5eb5915042e95aa",
+        "generatedAt": "2026-12-17T19:57:37.483Z",
+        "seed": 20261217,
+        "totalMeasuredAttempts": 66000,
+        "failedQueries": 0,
+        "emptyExpectedFalsePositives": 0
+      },
+      {
+        "scale": 100000,
+        "path": "evidence/memory-release/benchmarks/baseline-100000.json",
+        "sha256": "03b73f734e653eb4c60db3c98239934eaf61d01154a816b15347420653761476",
+        "generatedAt": "2026-12-17T20:03:18.737Z",
+        "seed": 20261217,
+        "totalMeasuredAttempts": 66000,
+        "failedQueries": 0,
+        "emptyExpectedFalsePositives": 0
+      }
+    ],
+    "summary": "Full baseline matrix at 1k/10k/100k, concurrency 1/16, 100 warmup and 1,000 measured queries per cell, three repeats, seed 20261217: 198,000 measured attempts across three manifests, 0 failed queries, 0 timeouts, 0 duplicate returned keys and 0 empty-expected false positives. Lexical/hybrid recall 1.0; semantic micro-recall 0.7608/0.7724/0.7610 at 1k/10k/100k. Observed 100k concurrency-16 warm p95: SQLite lexical 3.515ms, PostgreSQL lexical 9.0484ms, pgvector lexical 9.3831ms, pgvector semantic 564.2486ms, pgvector hybrid 677.7148ms. Latency is descriptive only; no production SLO is committed.",
+    "annEvaluation": "No ANN index was added for v1. pgvector semantic/hybrid at 100k used a sequential scan over 100k vectors, which is acceptable without an SLO but is the first follow-up (evaluate HNSW/IVFFlat per dimension/build) before any latency-sensitive production commitment."
+  },
+  "latencyCommitment": {
+    "commitment": "none",
+    "note": "No production latency SLO is committed. Benchmark p50/p95 values at 1k/10k/100k are descriptive observations on the recorded hardware and seed; semantic/hybrid pgvector latency depends on sequential scan at 100k."
+  },
+  "knownLimitations": [
+    "MEM-38 real-provider paraphrase quality evaluation is blocked pending provider/model selection and credentials; only deterministic fixture quality is recorded.",
+    "No production latency SLO is committed; benchmark p50/p95 observations are descriptive and hardware-specific.",
+    "pgvector semantic/hybrid retrieval at 100k used sequential scan (observed warm p95 about 564ms/678ms at concurrency 16); ANN index evaluation remains a post-release follow-up.",
+    "Extraction and reviewed candidate capture (MEM-32/33) are out of scope for this explicit-memory v1 release."
+  ],
+  "rollbackInstructions": {
+    "document": "evals/docs/memory-release-rollback.md",
+    "disablePath": [
+      "Remove memoryBindingId from the affected agent version config or use an optional outage:omit binding; start temporary sessions (memoryTemporary:true) for immediate bypass.",
+      "Revoke memory:write and memory:forget grants/API keys to stop new writes while preserving stores, categories, bindings, receipts and erasure markers.",
+      "Keep the Memory SQLite file/PostgreSQL/pgvector schema intact; stop vector index jobs/rebuilds for pgvector; never drop tables or restore a stale backup over live writes."
+    ],
+    "preservesData": true
+  }
+}

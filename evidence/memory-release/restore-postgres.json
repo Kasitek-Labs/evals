@@ -1,0 +1,28 @@
+{
+  "id": "restore-postgres",
+  "adapter": "postgres",
+  "executedAt": "2026-12-17T21:21:13.411Z",
+  "finishedAt": "2026-12-17T21:21:13.558Z",
+  "backupTimestamp": "2026-12-17T21:21:13.477Z",
+  "journalCheckpoint": 1,
+  "markerCount": 1,
+  "appliedMarkerCount": 1,
+  "secondReplayApplied": 0,
+  "replayedIdempotently": true,
+  "beforeApplyVerified": false,
+  "verified": true,
+  "remainingValues": 0,
+  "canaryScanClean": true,
+  "sweepCompleted": 1,
+  "operator": "enoch",
+  "canaryTokenCount": 0,
+  "problems": {
+    "before": [
+      "erasure marker 1 for mem_04114a8a1edecb255bb5e0fbc489a96c is not applied",
+      "erased value copies remain for mem_04114a8a1edecb255bb5e0fbc489a96c generation 1",
+      "erased generation is still active for mem_04114a8a1edecb255bb5e0fbc489a96c generation 1"
+    ],
+    "after": []
+  },
+  "artifact": "evidence/memory-release/restore-postgres.json"
+}

@@ -1,0 +1,49 @@
+{
+  "id": "retrieval-quality-deterministic",
+  "executedAt": "2026-12-17T21:26:50.211170Z",
+  "command": "pnpm --dir memory exec vitest run test/retrieval-quality.test.ts --reporter=verbose --silent=false",
+  "fixtureVersion": "memory-retrieval-paraphrase-v1",
+  "provider": {
+    "provider": "deterministic",
+    "model": "deterministic-v1",
+    "modelVersion": "1",
+    "dimensions": 64
+  },
+  "k": 3,
+  "tests": {
+    "passed": 4,
+    "failed": 0
+  },
+  "modes": {
+    "lexical": {
+      "paraphraseRecall": 0,
+      "noMatchFalsePositives": 0,
+      "unauthorizedInclusions": 0,
+      "embeddingCalls": 0,
+      "microPrecision": 1,
+      "microRecall": 0.5,
+      "p95LatencyMs": 1.091915
+    },
+    "semantic": {
+      "paraphraseRecall": 1,
+      "noMatchFalsePositives": 0,
+      "unauthorizedInclusions": 0,
+      "embeddingCalls": 11,
+      "microPrecision": 1,
+      "microRecall": 1,
+      "p95LatencyMs": 0.8162849999999935
+    },
+    "hybrid": {
+      "paraphraseRecall": 1,
+      "noMatchFalsePositives": 0,
+      "unauthorizedInclusions": 0,
+      "embeddingCalls": 11,
+      "microPrecision": 1,
+      "microRecall": 1,
+      "p95LatencyMs": 0.42656299999998737
+    }
+  },
+  "failureModes": [
+    "unavailable provider -> typed provider_unavailable; revoked category permission -> empty with zero provider calls; forgotten record -> hidden from semantic recall; delayed index update -> lexical visible while semantic empty until indexed"
+  ]
+}

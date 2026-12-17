@@ -1,0 +1,128 @@
+{
+  "schemaVersion": "1.0",
+  "packageName": "@kasitek/memory",
+  "version": "0.1.0",
+  "decision": "fail",
+  "passed": false,
+  "blockers": [
+    {
+      "code": "REAL_PROVIDER_EVIDENCE_BLOCKED",
+      "category": "model-quality",
+      "message": "real embedding-provider quality evidence is blocked: Pending MEM-38: no embedding-provider credential or pinned provider/model was supplied, so real-provider recall@k, precision@k, no-match false positives, p95 latency, embedding cost and degraded-read evidence cannot be produced yet."
+    }
+  ],
+  "checks": [
+    {
+      "id": "deterministic-cases",
+      "category": "deterministic-store",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "failure-matrix",
+      "category": "deterministic-store",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "restore-drills",
+      "category": "restore",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "artifact-integrity",
+      "category": "artifact",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "migration-boundary",
+      "category": "migration",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "cross-surface-trace",
+      "category": "cross-surface",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "provider-free-install",
+      "category": "install",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "pgvector-deterministic-quality",
+      "category": "model-quality",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "real-provider-quality",
+      "category": "model-quality",
+      "status": "failed",
+      "detail": "REAL_PROVIDER_EVIDENCE_BLOCKED"
+    },
+    {
+      "id": "sdk-ui-parity",
+      "category": "parity",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "benchmark-manifests",
+      "category": "benchmark",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "latency-commitment",
+      "category": "latency",
+      "status": "passed",
+      "detail": "check passed"
+    },
+    {
+      "id": "known-limitations-rollback",
+      "category": "rollback",
+      "status": "passed",
+      "detail": "check passed"
+    }
+  ],
+  "deterministic": {
+    "passed": true,
+    "requiredCases": 10,
+    "presentCases": 10,
+    "passedCases": 10,
+    "failedCases": 0,
+    "missingCases": [],
+    "securityViolations": []
+  },
+  "modelQuality": {
+    "passed": false,
+    "realProviderStatus": "blocked",
+    "blockers": [
+      "REAL_PROVIDER_EVIDENCE_BLOCKED"
+    ]
+  },
+  "evidenceSummary": {
+    "fixtureVersions": {
+      "memoryScenarios": "1.0.0",
+      "retrievalQuality": "memory-retrieval-paraphrase-v1",
+      "benchmark": "memory-retrieval-benchmark-v1:memory-retrieval-paraphrase-v1"
+    },
+    "restoreDrills": [
+      "sqlite",
+      "postgres",
+      "pgvector"
+    ],
+    "benchmarkScales": [
+      1000,
+      10000,
+      100000
+    ],
+    "rollbackDocument": "evals/docs/memory-release-rollback.md"
+  }
+}
