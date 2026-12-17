@@ -1,4 +1,5 @@
-FROM node:24-alpine AS build
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -6,7 +7,7 @@ COPY packages ./packages
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
 
-FROM node:24-alpine
+FROM ${NODE_IMAGE}
 WORKDIR /app
 ENV NODE_ENV=production
 ENV EVALS_DATA_DIR=/data
