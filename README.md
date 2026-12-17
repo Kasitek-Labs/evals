@@ -39,6 +39,7 @@ tasks:
 ```
 
 Validate suites offline against their reference solutions with `pnpm exec evals validate <suite>`.
+Synthetic multi-session memory scenarios live under `suites/memory/multi-session-scenarios.json`; validate and grade them offline with `pnpm validate:memory`. See [docs/memory-fixtures.md](docs/memory-fixtures.md).
 
 ## Getting started
 

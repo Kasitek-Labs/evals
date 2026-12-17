@@ -15,12 +15,13 @@
     "test": "pnpm -r build && vitest run",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "check:engine-consumer": "node scripts/check-engine-consumer.mjs",
-    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test && pnpm check:engine-consumer && pnpm validate:smoke && pnpm validate:templates && pnpm validate:regression",
+    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test && pnpm check:engine-consumer && pnpm validate:smoke && pnpm validate:templates && pnpm validate:regression && pnpm validate:memory",
     "ui": "pnpm build && node packages/ui/server.mjs",
     "clean": "rm -rf packages/*/dist coverage",
     "validate:smoke": "node packages/cli/dist/cli.js validate suites/smoke/smoke.yaml",
     "validate:templates": "node packages/cli/dist/cli.js validate suites/templates/templates.yaml",
-    "validate:regression": "node packages/cli/dist/cli.js validate suites/kasitek-regression/kasitek-regression.yaml"
+    "validate:regression": "node packages/cli/dist/cli.js validate suites/kasitek-regression/kasitek-regression.yaml",
+    "validate:memory": "node scripts/validate-memory-scenarios.mjs suites/memory/multi-session-scenarios.json"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

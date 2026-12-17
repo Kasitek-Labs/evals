@@ -40,3 +40,4 @@ export * from "./isolation.js";
 export * from "./lineage.js";
 export * from "./report.js";
 export * from "./host/standalone.js";
+export * from "./memory-scenarios.js";
