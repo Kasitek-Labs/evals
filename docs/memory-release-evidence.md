@@ -13,7 +13,9 @@ node scripts/validate-memory-release-evidence.mjs \
   --summary-out evidence/memory-release/gate-summary.json
 ```
 
-The validator always exits non-zero when the release gate fails. The current checked-in bundle is a **draft blocked only on MEM-38 real-provider model-quality evidence**: deterministic checks pass, while the real embedding-provider section is explicitly `blocked` because no provider/model/credential was available. Once real-provider evidence is supplied and the `pgvectorQuality.realProvider` section is updated to `status: "passed"` with the pinned provider/model and report metrics, the same gate can pass.
+The validator exits non-zero when the release gate fails. The current checked-in bundle includes the MEM-38 real-provider evaluation report and **passes the gate**: deterministic checks and model-quality checks both pass, including all predeclared real-provider gates and failure-mode replays. Registry publication (MEM-39) remains an external gate pending explicit approval and npm authentication.
+
+The real-provider report (`provider-quality-openrouter.json`) was produced through OpenRouter's embeddings endpoint with `openai/text-embedding-3-small` (1536 dimensions, $0.02/M tokens): semantic/hybrid paraphrase recall 0.25 versus lexical 0, micro-recall 0.625 versus 0.5, precision 1.0, zero no-match false positives, zero unauthorized/stale/forgotten inclusions, zero failures/degraded reads, and all six failure-mode replays passed. DeepSeek V4.1 Flash is a chat-only model on OpenRouter and does not support the embeddings endpoint, so it cannot serve as an embedding provider.
 
 ## Gate behavior (fail-closed)
 
@@ -26,15 +28,16 @@ The gate blocks release when any required result or evidence item is missing, ma
 - missing MEM-21A migration/boundary evidence, mismatched agents pinned artifact or release archive integrity, or a missing/incomplete cross-surface correction/forget trace;
 - a missing provider-free clean-install check (reference, SQLite, PostgreSQL; pgvector if provided) or a dependency on Runtime/Agents;
 - lexical embedding calls, semantic/hybrid paraphrase recall not beating lexical, no-match false positives at k=3, or unauthorized semantic/hybrid inclusions;
-- missing real-provider quality evidence (currently the only blocker in the draft);
+- missing real-provider quality evidence or a real-provider report with no-match false positives, unauthorized/stale/forgotten inclusions;
 - missing SDK/UI parity checks, missing benchmark scale (1k/10k/100k) or query failures/false positives, an unsupported latency commitment without a baseline reference, missing known limitations or rollback instructions that drop data.
 
-The gate summary keeps **deterministic** results and **model quality** separate: the draft summary reports `deterministic.passed: true` and `modelQuality.passed: false` with only `REAL_PROVIDER_EVIDENCE_BLOCKED`. Removing any deterministic case or injecting a denial failure blocks the deterministic section as verified in `packages/core/test/memory-release-evidence.test.ts`.
+The gate summary keeps **deterministic** results and **model quality** separate: the checked-in summary reports both `deterministic.passed: true` and `modelQuality.passed: true`. Synthetic tests verify that a blocked real-provider section fails model quality while leaving deterministic checks passing, and that removing any deterministic case or injecting a denial failure blocks the deterministic section (`packages/core/test/memory-release-evidence.test.ts`).
 
 ## Bundle contents
 
 - `evidence.json` — structured evidence (versions, migration level, fixture versions, grant matrix, artifact digests, migration/boundary checks, cross-surface trace, restore drills, provider-free install, pgvector quality, deterministic cases, failure matrix, SDK/UI parity, benchmark summary, latency policy, known limitations, rollback reference).
-- `gate-summary.json` — machine-readable gate result (`decision: "fail"` while MEM-38 is pending).
+- `gate-summary.json` — machine-readable gate result (`decision: "pass"`; regenerate after any evidence change).
+- `provider-quality-openrouter.json` — MEM-38 real-provider retrieval-quality report through OpenRouter `openai/text-embedding-3-small`, including per-case revision IDs, gates, failures/degraded-read separation, embedding cost and failure-mode replays.
 - `benchmarks/baseline-{1000,10000,100000}.json` — archived MEM-28 benchmark manifests; their SHA-256 digests are recorded in `evidence.json`. The full matrix has 198,000 measured attempts, zero failures/timeouts/duplicates/empty-expected false positives, and descriptive (not SLO-committed) latency observations.
 - `mem27-cases.json` — MEM-27 ten-trial managed-recall result from the public-API Agents driver + `runManagedMemoryAgentSuite`.
 - `cross-surface-trace.json` — sanitized Agents API + SDK remember/correct/stale-conflict/recall/forget/replay-after-forget trace.

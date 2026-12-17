@@ -1,0 +1,1144 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "memory-provider-retrieval-quality",
+  "generatedAt": "2026-12-17T22:45:20.137Z",
+  "status": "completed",
+  "fixtureVersion": "memory-retrieval-paraphrase-v1",
+  "k": 3,
+  "provider": {
+    "id": "openai-compatible:openai/text-embedding-3-small",
+    "provider": "openai-compatible",
+    "model": "openai/text-embedding-3-small",
+    "modelVersion": "openai/text-embedding-3-small",
+    "dimensions": 1536,
+    "remote": true,
+    "supportsQuery": true,
+    "supportsDocuments": true,
+    "maxBatchSize": 32
+  },
+  "configuration": {
+    "providerName": "openai",
+    "model": "openai/text-embedding-3-small",
+    "modelVersion": "openai/text-embedding-3-small",
+    "dimensions": 1536,
+    "fieldPolicyVersion": "fields-v1",
+    "minSimilarity": 0.35,
+    "searchableFields": {
+      "appointment-preferences": {
+        "preferred-slot": [
+          "weekday",
+          "period",
+          "timeZone"
+        ]
+      },
+      "communication-preferences": {
+        "preferred-language": [
+          "language"
+        ]
+      }
+    },
+    "allowRemoteQueryText": true,
+    "fallback": "none",
+    "baseUrl": "https://openrouter.ai/api/v1"
+  },
+  "predeclaredGates": {
+    "semanticParaphraseRecallGreaterThanLexical": true,
+    "hybridParaphraseRecallGreaterThanLexical": true,
+    "semanticNoMatchFalsePositives": 0,
+    "hybridNoMatchFalsePositives": 0,
+    "unauthorizedInclusions": 0,
+    "staleInclusions": 0,
+    "forgottenInclusions": 0,
+    "failures": 0,
+    "degradedReads": 0
+  },
+  "modes": {
+    "lexical": {
+      "mode": "lexical",
+      "queryCount": 11,
+      "totalExpected": 8,
+      "totalReturned": 4,
+      "totalCorrect": 4,
+      "microPrecision": 1,
+      "microRecall": 0.5,
+      "noMatchQueries": 3,
+      "noMatchFalsePositives": 0,
+      "noMatchFalsePositiveRate": 0,
+      "paraphraseQueries": 4,
+      "paraphraseExpected": 4,
+      "paraphraseCorrect": 0,
+      "paraphraseRecall": 0,
+      "unauthorizedInclusions": 0,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "p95LatencyMs": 6.382304999999178,
+      "failureCount": 0,
+      "degradedReadCount": 0
+    },
+    "semantic": {
+      "mode": "semantic",
+      "queryCount": 11,
+      "totalExpected": 8,
+      "totalReturned": 5,
+      "totalCorrect": 5,
+      "microPrecision": 1,
+      "microRecall": 0.625,
+      "noMatchQueries": 3,
+      "noMatchFalsePositives": 0,
+      "noMatchFalsePositiveRate": 0,
+      "paraphraseQueries": 4,
+      "paraphraseExpected": 4,
+      "paraphraseCorrect": 1,
+      "paraphraseRecall": 0.25,
+      "unauthorizedInclusions": 0,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "embeddingQueryCalls": 11,
+      "embeddingQueryChars": 324,
+      "p95LatencyMs": 1023.9321930000006,
+      "failureCount": 0,
+      "degradedReadCount": 0
+    },
+    "hybrid": {
+      "mode": "hybrid",
+      "queryCount": 11,
+      "totalExpected": 8,
+      "totalReturned": 5,
+      "totalCorrect": 5,
+      "microPrecision": 1,
+      "microRecall": 0.625,
+      "noMatchQueries": 3,
+      "noMatchFalsePositives": 0,
+      "noMatchFalsePositiveRate": 0,
+      "paraphraseQueries": 4,
+      "paraphraseExpected": 4,
+      "paraphraseCorrect": 1,
+      "paraphraseRecall": 0.25,
+      "unauthorizedInclusions": 0,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "embeddingQueryCalls": 11,
+      "embeddingQueryChars": 324,
+      "p95LatencyMs": 1438.1629920000014,
+      "failureCount": 0,
+      "degradedReadCount": 0
+    }
+  },
+  "cases": [
+    {
+      "trialId": "north-c42",
+      "queryId": "q-paraphrase-appointment",
+      "mode": "lexical",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-c42"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 4.8148849999997765,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-paraphrase-appointment",
+      "mode": "semantic",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-c42"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 964.7601470000004,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 50,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-paraphrase-appointment",
+      "mode": "hybrid",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-c42"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 1029.3104010000002,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 50,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-paraphrase-language",
+      "mode": "lexical",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "lang-c42"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 3.2555709999996907,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-paraphrase-language",
+      "mode": "semantic",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "lang-c42"
+      ],
+      "returnedIds": [
+        "lang-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c42",
+          "recordId": "mem_04114a8a1edecb255bb5e0fbc489a96c",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 933.1314549999997,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 42,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-paraphrase-language",
+      "mode": "hybrid",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "lang-c42"
+      ],
+      "returnedIds": [
+        "lang-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c42",
+          "recordId": "mem_04114a8a1edecb255bb5e0fbc489a96c",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 937.4391129999995,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 42,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-literal-friday",
+      "mode": "lexical",
+      "kind": "literal",
+      "expectedIds": [
+        "slot-c42"
+      ],
+      "returnedIds": [
+        "slot-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-c42",
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r1",
+          "category": "appointment-preferences",
+          "key": "preferred-slot"
+        }
+      ],
+      "correctIds": [
+        "slot-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 6.2547590000003765,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-literal-friday",
+      "mode": "semantic",
+      "kind": "literal",
+      "expectedIds": [
+        "slot-c42"
+      ],
+      "returnedIds": [
+        "slot-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-c42",
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r1",
+          "category": "appointment-preferences",
+          "key": "preferred-slot"
+        }
+      ],
+      "correctIds": [
+        "slot-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 1023.9321930000006,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 16,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-literal-friday",
+      "mode": "hybrid",
+      "kind": "literal",
+      "expectedIds": [
+        "slot-c42"
+      ],
+      "returnedIds": [
+        "slot-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-c42",
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r1",
+          "category": "appointment-preferences",
+          "key": "preferred-slot"
+        }
+      ],
+      "correctIds": [
+        "slot-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 879.6350249999996,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 16,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-literal-english",
+      "mode": "lexical",
+      "kind": "literal",
+      "expectedIds": [
+        "lang-c42"
+      ],
+      "returnedIds": [
+        "lang-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c42",
+          "recordId": "mem_04114a8a1edecb255bb5e0fbc489a96c",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 3.597906000000876,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-literal-english",
+      "mode": "semantic",
+      "kind": "literal",
+      "expectedIds": [
+        "lang-c42"
+      ],
+      "returnedIds": [
+        "lang-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c42",
+          "recordId": "mem_04114a8a1edecb255bb5e0fbc489a96c",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 874.0420460000005,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 7,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-literal-english",
+      "mode": "hybrid",
+      "kind": "literal",
+      "expectedIds": [
+        "lang-c42"
+      ],
+      "returnedIds": [
+        "lang-c42"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c42",
+          "recordId": "mem_04114a8a1edecb255bb5e0fbc489a96c",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c42"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 1093.634661,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 7,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-nomatch-invoice",
+      "mode": "lexical",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 4.482803999999305,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-nomatch-invoice",
+      "mode": "semantic",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 883.72991,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 31,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c42",
+      "queryId": "q-nomatch-invoice",
+      "mode": "hybrid",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 937.0710859999999,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 31,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-paraphrase-c43",
+      "mode": "lexical",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-c43"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 6.382304999999178,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-paraphrase-c43",
+      "mode": "semantic",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-c43"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 973.396686,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 50,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-paraphrase-c43",
+      "mode": "hybrid",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-c43"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 948.8099299999994,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 50,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-literal-french",
+      "mode": "lexical",
+      "kind": "literal",
+      "expectedIds": [
+        "lang-c43"
+      ],
+      "returnedIds": [
+        "lang-c43"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c43",
+          "recordId": "mem_fab5e53c42e54a7888aba2c756bcadac",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c43"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 4.12200699999994,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-literal-french",
+      "mode": "semantic",
+      "kind": "literal",
+      "expectedIds": [
+        "lang-c43"
+      ],
+      "returnedIds": [
+        "lang-c43"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c43",
+          "recordId": "mem_fab5e53c42e54a7888aba2c756bcadac",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c43"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 932.6485200000006,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 6,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-literal-french",
+      "mode": "hybrid",
+      "kind": "literal",
+      "expectedIds": [
+        "lang-c43"
+      ],
+      "returnedIds": [
+        "lang-c43"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "lang-c43",
+          "recordId": "mem_fab5e53c42e54a7888aba2c756bcadac",
+          "revision": "g1.r1",
+          "category": "communication-preferences",
+          "key": "preferred-language"
+        }
+      ],
+      "correctIds": [
+        "lang-c43"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 892.8530410000021,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 6,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-nomatch-c43",
+      "mode": "lexical",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 3.8779429999995045,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-nomatch-c43",
+      "mode": "semantic",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 921.0332469999994,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 25,
+      "degraded": []
+    },
+    {
+      "trialId": "north-c43",
+      "queryId": "q-nomatch-c43",
+      "mode": "hybrid",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 921.6293770000011,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 25,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-paraphrase",
+      "mode": "lexical",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-south"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 3.4893130000018573,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-paraphrase",
+      "mode": "semantic",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-south"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 943.5388079999975,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 50,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-paraphrase",
+      "mode": "hybrid",
+      "kind": "paraphrase",
+      "expectedIds": [
+        "slot-south"
+      ],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": 0,
+      "passed": false,
+      "latencyMs": 1025.9464630000002,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 50,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-literal",
+      "mode": "lexical",
+      "kind": "literal",
+      "expectedIds": [
+        "slot-south"
+      ],
+      "returnedIds": [
+        "slot-south"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-south",
+          "recordId": "mem_0402c19c2268fc386f4893fb8ba0c323",
+          "revision": "g1.r1",
+          "category": "appointment-preferences",
+          "key": "preferred-slot"
+        }
+      ],
+      "correctIds": [
+        "slot-south"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 4.779178000000684,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-literal",
+      "mode": "semantic",
+      "kind": "literal",
+      "expectedIds": [
+        "slot-south"
+      ],
+      "returnedIds": [
+        "slot-south"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-south",
+          "recordId": "mem_0402c19c2268fc386f4893fb8ba0c323",
+          "revision": "g1.r1",
+          "category": "appointment-preferences",
+          "key": "preferred-slot"
+        }
+      ],
+      "correctIds": [
+        "slot-south"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 975.6799460000002,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 16,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-literal",
+      "mode": "hybrid",
+      "kind": "literal",
+      "expectedIds": [
+        "slot-south"
+      ],
+      "returnedIds": [
+        "slot-south"
+      ],
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-south",
+          "recordId": "mem_0402c19c2268fc386f4893fb8ba0c323",
+          "revision": "g1.r1",
+          "category": "appointment-preferences",
+          "key": "preferred-slot"
+        }
+      ],
+      "correctIds": [
+        "slot-south"
+      ],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": 1,
+      "recall": 1,
+      "passed": true,
+      "latencyMs": 912.3791400000009,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 16,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-nomatch",
+      "mode": "lexical",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 3.8152420000005804,
+      "embeddingQueryCalls": 0,
+      "embeddingQueryChars": 0,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-nomatch",
+      "mode": "semantic",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 921.4028639999997,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 31,
+      "degraded": []
+    },
+    {
+      "trialId": "south-c42",
+      "queryId": "q-south-nomatch",
+      "mode": "hybrid",
+      "kind": "no-match",
+      "expectedIds": [],
+      "returnedIds": [],
+      "returnedRevisions": [],
+      "correctIds": [],
+      "unauthorizedIds": [],
+      "noMatchFalsePositive": false,
+      "staleInclusions": 0,
+      "forgottenInclusions": 0,
+      "precision": null,
+      "recall": null,
+      "passed": true,
+      "latencyMs": 1438.1629920000014,
+      "embeddingQueryCalls": 1,
+      "embeddingQueryChars": 31,
+      "degraded": []
+    }
+  ],
+  "failures": [],
+  "degradedReads": [],
+  "embeddingCost": {
+    "setupDocumentCharacters": 121,
+    "queryCharacters": 648,
+    "totalCharacters": 769,
+    "estimatedTokens": 193,
+    "pricePerMillionTokens": 0.02,
+    "estimatedUsd": 0.00000386,
+    "note": "Estimated from ceil(characters / 4) at the supplied price per million tokens."
+  },
+  "failureModes": [
+    {
+      "id": "provider-unavailable",
+      "expected": "semantic recall fails with typed provider_unavailable; zero stale/unauthorized results",
+      "observed": "retrieval_error/provider_unavailable",
+      "passed": true,
+      "returnedRevisions": []
+    },
+    {
+      "id": "provider-unavailable-degraded-fallback",
+      "expected": "opt-in lexical fallback returns live lexical match and reports degraded read",
+      "observed": "items=1 degraded=[{\"code\":\"provider_unavailable\",\"fallback\":\"lexical\"}]",
+      "passed": true,
+      "returnedRevisions": [
+        {
+          "fixtureId": "slot-c42",
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r1"
+        }
+      ]
+    },
+    {
+      "id": "revoked-permission",
+      "expected": "revoked category returns no entries and makes zero provider calls",
+      "observed": "items=0 providerQueryCalls=0",
+      "passed": true,
+      "returnedRevisions": []
+    },
+    {
+      "id": "delayed-index-update",
+      "expected": "lexical sees live record immediately; semantic stays empty until index catches up",
+      "observed": "lexicalBefore=1 semanticBefore=0 semanticAfter=1",
+      "passed": true,
+      "returnedRevisions": [
+        {
+          "phase": "lexical-before-index",
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r1"
+        },
+        {
+          "phase": "semantic-after-index",
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r1"
+        }
+      ]
+    },
+    {
+      "id": "stale-correction",
+      "expected": "semantic recall returns only corrected revision g1.r2, never stale g1.r1",
+      "observed": "revision=g1.r2",
+      "passed": true,
+      "returnedRevisions": [
+        {
+          "recordId": "mem_d7c750f4b6185d28696727acee56c735",
+          "revision": "g1.r2"
+        }
+      ]
+    },
+    {
+      "id": "forgotten-record",
+      "expected": "forgotten record is hidden immediately from semantic recall and inspect",
+      "observed": "semanticItems=0 inspectRejected=true",
+      "passed": true,
+      "returnedRevisions": []
+    }
+  ],
+  "failureModeDegradedReads": [
+    {
+      "scenario": "provider-unavailable-with-lexical-fallback",
+      "degraded": [
+        {
+          "code": "provider_unavailable",
+          "fallback": "lexical"
+        }
+      ],
+      "returnedIds": [
+        "slot-c42"
+      ]
+    }
+  ],
+  "gates": {
+    "semanticParaphraseRecallImproved": true,
+    "hybridParaphraseRecallImproved": true,
+    "semanticNoMatchFalsePositivesZero": true,
+    "hybridNoMatchFalsePositivesZero": true,
+    "unauthorizedInclusionsZero": true,
+    "staleInclusionsZero": true,
+    "forgottenInclusionsZero": true,
+    "failuresZero": true,
+    "degradedReadsZero": true,
+    "failureModesPassed": true
+  },
+  "passed": true
+}

@@ -3,7 +3,7 @@
   "release": {
     "packageName": "@kasitek/memory",
     "version": "0.1.0",
-    "generatedAt": "2026-12-17T21:26:50.212427Z",
+    "generatedAt": "2026-12-17T22:47:38.299477Z",
     "releaseNotes": "Initial explicit-memory release of @kasitek/memory 0.1.0: scoped explicit memory, in-memory/SQLite/PostgreSQL/pgvector adapters, deterministic/OpenAI-compatible/Gemini/Ollama embeddings, lexical/semantic/hybrid retrieval, erasure-journal restore verification and offline legacy import snapshot hook, with Agents managed recall and Evals release evidence.",
     "lastCompatibleVersion": "none (first release)"
   },
@@ -292,8 +292,35 @@
       }
     },
     "realProvider": {
-      "status": "blocked",
-      "blocker": "Pending MEM-38: no embedding-provider credential or pinned provider/model was supplied, so real-provider recall@k, precision@k, no-match false positives, p95 latency, embedding cost and degraded-read evidence cannot be produced yet."
+      "status": "passed",
+      "provider": "openrouter",
+      "model": "openai/text-embedding-3-small",
+      "modelVersion": "openai/text-embedding-3-small",
+      "report": {
+        "recallAtK": 0.625,
+        "precisionAtK": 1,
+        "noMatchFalsePositives": 0,
+        "p95LatencyMs": 1023.9321930000006,
+        "embeddingCostUsd": 3.86e-06,
+        "degradedReads": 0,
+        "unauthorizedInclusions": 0,
+        "staleInclusions": 0,
+        "forgottenInclusions": 0
+      },
+      "reportArtifact": "evidence/memory-release/provider-quality-openrouter.json",
+      "reportArtifactSha256": "a49d8ec68cdea2cfef0d20f6f83ccf6a11903bb6c80d3f6d5f683714d84d796d",
+      "embeddingDimensions": 1536,
+      "paraphraseRecall": {
+        "lexical": 0,
+        "semantic": 0.25,
+        "hybrid": 0.25
+      },
+      "lexicalMicroRecall": 0.5,
+      "lexicalMicroPrecision": 1,
+      "pricePerMillionTokens": 0.02,
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "predeclaredGatesPassed": true,
+      "failureModeReplaysPassed": true
     }
   },
   "deterministicCases": [
@@ -400,7 +427,7 @@
       "category": "model-quality",
       "scenario": "semantic recall with unavailable embedding provider",
       "expected": "typed provider_unavailable error; fallback reported as degraded",
-      "observed": "memory retrieval-quality failure-mode test passed",
+      "observed": "memory retrieval-quality failure-mode test and MEM-38 real-provider runner replays passed (typed provider_unavailable; opt-in lexical fallback reports degraded read)",
       "passed": true
     },
     {
@@ -408,7 +435,7 @@
       "category": "deterministic-store",
       "scenario": "category permission revoked before recall",
       "expected": "empty results with zero provider calls",
-      "observed": "memory retrieval-quality failure-mode test passed; MEM-27 revocation denied case passed",
+      "observed": "memory retrieval-quality failure-mode test, MEM-27 revocation trial and MEM-38 real-provider runner replay passed with zero provider calls",
       "passed": true
     },
     {
@@ -416,7 +443,7 @@
       "category": "model-quality",
       "scenario": "live record not yet vector-indexed",
       "expected": "lexical sees live record; semantic waits without stale or unauthorized data",
-      "observed": "memory retrieval-quality failure-mode test passed",
+      "observed": "memory retrieval-quality failure-mode test and MEM-38 real-provider runner replay passed; semantic returned the record after index processing",
       "passed": true
     },
     {
@@ -499,7 +526,8 @@
     "note": "No production latency SLO is committed. Benchmark p50/p95 values at 1k/10k/100k are descriptive observations on the recorded hardware and seed; semantic/hybrid pgvector latency depends on sequential scan at 100k."
   },
   "knownLimitations": [
-    "MEM-38 real-provider paraphrase quality evaluation is blocked pending provider/model selection and credentials; only deterministic fixture quality is recorded.",
+    "Real-provider evaluation used OpenRouter openai/text-embedding-3-small (1536 dimensions) on the frozen paraphrase fixture: paraphrase recall improved from 0 (lexical) to 0.25 (semantic/hybrid) and micro-recall from 0.5 to 0.625 with zero no-match false positives, unauthorized, stale or forgotten inclusions; the fixture is small and does not establish general embedding quality.",
+    "DeepSeek V4.1 Flash on OpenRouter is a text chat model and does not support the embeddings endpoint, so it cannot serve as an embedding provider.",
     "No production latency SLO is committed; benchmark p50/p95 observations are descriptive and hardware-specific.",
     "pgvector semantic/hybrid retrieval at 100k used sequential scan (observed warm p95 about 564ms/678ms at concurrency 16); ANN index evaluation remains a post-release follow-up.",
     "Extraction and reviewed candidate capture (MEM-32/33) are out of scope for this explicit-memory v1 release."
