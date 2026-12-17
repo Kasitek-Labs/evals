@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: mirror.gcr.io/library/postgres:17-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -35,7 +35,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       seaweedfs:
-        image: chrislusf/seaweedfs:latest
+        image: mirror.gcr.io/chrislusf/seaweedfs:latest
         env:
           AWS_ACCESS_KEY_ID: test
           AWS_SECRET_ACCESS_KEY: test
@@ -74,6 +74,9 @@ jobs:
       - name: Start the hosted stack
         env:
           EVALS_UI_TOKEN: ci-token
+          POSTGRES_IMAGE: mirror.gcr.io/library/postgres:17-alpine
+          SEAWEEDFS_IMAGE: mirror.gcr.io/chrislusf/seaweedfs:latest
+          NODE_IMAGE: mirror.gcr.io/library/node:24-alpine
         run: docker compose up -d --build
       - name: Smoke test the hosted stack
         env:

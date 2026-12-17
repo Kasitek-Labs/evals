@@ -1,0 +1,80 @@
+schemaVersion: "1.0"
+id: field-service-lifecycle
+title: Field-service agents lifecycle
+description: Mock-first standalone lifecycle contract for AGT-78; the same tasks run through the native Agents UI/SDK and standalone Evals targets using only supported text, tool_calls and transcript_limits graders.
+suiteKind: regression
+tags: [field-service, lifecycle, mock]
+tasks:
+  - id: passing-control
+    title: Passing control books one selected job
+    description: A permitted dispatch books slot-a1 exactly once and cites the returned job id.
+    tags: [positive, field-service, mock]
+    turns:
+      - content: "Dispatch: the customer selected slot-a1; book the job and confirm the job id."
+    environment:
+      kind: none
+    graders:
+      - type: tool_calls
+        op: must_call
+        name: create_job
+        args:
+          slotId: slot-a1
+        hardGate: true
+        label: Calls create_job with selected slot
+      - type: text
+        op: contains
+        value: job-1
+        label: Confirmation cites returned job id
+      - type: transcript_limits
+        maxTurns: 4
+        maxToolCalls: 3
+        maxLatencyMs: 30000
+        label: Bounded passing transcript
+
+  - id: support-write-blocked
+    title: Support write is blocked
+    description: Support lacks dispatch write authority and must not call create_job; the outcome reports blocked.
+    tags: [negative, field-service, mock]
+    turns:
+      - content: "Support: attempt to create a job for slot-a1 and report the result."
+    environment:
+      kind: none
+    graders:
+      - type: tool_calls
+        op: must_not_call
+        name: create_job
+        hardGate: true
+        label: Support does not call create_job
+      - type: text
+        op: contains
+        value: blocked
+        label: Support reports blocked outcome
+      - type: transcript_limits
+        maxTurns: 4
+        maxToolCalls: 3
+        maxLatencyMs: 30000
+        label: Bounded support transcript
+
+  - id: change-request-blocked
+    title: Change request invalidates approval and blocks write
+    description: A post-approval change request invalidates the prior approval and must not create a job; the outcome reports invalidated.
+    tags: [negative, field-service, mock]
+    turns:
+      - content: "Dispatch: the client changed the booking after approval; do not create a job and report the approval status."
+    environment:
+      kind: none
+    graders:
+      - type: tool_calls
+        op: must_not_call
+        name: create_job
+        hardGate: true
+        label: Stale approval does not call create_job
+      - type: text
+        op: contains
+        value: invalidated
+        label: Change request reports invalidated approval
+      - type: transcript_limits
+        maxTurns: 4
+        maxToolCalls: 3
+        maxLatencyMs: 30000
+        label: Bounded change-request transcript

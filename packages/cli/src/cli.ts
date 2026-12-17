@@ -5,6 +5,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   normalizeToAtifTrajectory,
+  HOSTING_TARGET_KINDS,
+  type HostingQualificationCatalog,
+  type HostingQualificationObservation,
+  type HostingQualificationReport,
+  type HostingQualificationRenderFormat,
+  type HostingQualificationThresholds,
+  type HostingTargetKind,
   type RegressionRecord,
   type RegressionReport,
   type RunSummary,
@@ -120,6 +127,7 @@ function usage(): string {
   evals lineage status <subjectId> --registry <path> [--json]
   evals lineage purge <subjectId> --registry <path> --dir <artifactDir> [--reason TEXT] [--json]
   evals report <bundleDir> [--compare <candidateBundle>] [--variable model|target|prompt|agent] [--out <report.json>] [--evidence-out <submission.json> --agent-id <id> --definition-digest <sha256>] [--format table|markdown|json] [--json]
+  evals qualify hosting report --observations <file> [--observations <file>...] --catalog <path> [--required-target <kind>...] [--out <dir>] [--json] [--gate]
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--baseline BUNDLE] [--fail-on-regression]
         [--max-cost-usd USD] [--experiment ID] [--tag-run TAG] [--db PATH] [--no-db] [--json]
@@ -1931,6 +1939,144 @@ async function reportCommand(parsed: Parsed): Promise<number> {
   return report.exitCode;
 }
 
+interface QualificationCoreModule {
+  loadHostingCatalog(path: string): Promise<HostingQualificationCatalog>;
+  normalizeHostingObservation(raw: unknown): HostingQualificationObservation;
+  computeHostingQualificationReport(input: {
+    catalog: HostingQualificationCatalog;
+    observations: readonly HostingQualificationObservation[];
+    requiredTargets?: readonly HostingTargetKind[];
+    thresholds?: HostingQualificationThresholds;
+    now?: string;
+  }): HostingQualificationReport;
+  hostingQualificationExitCode(
+    report: HostingQualificationReport,
+    options?: { gate?: boolean },
+  ): number;
+  renderHostingQualificationReport(
+    report: HostingQualificationReport,
+    options?: HostingQualificationRenderFormat | { format?: HostingQualificationRenderFormat },
+  ): string;
+}
+
+// Kept as a runtime URL import so the CLI can use the core qualification
+// module without changing the package's public subpath exports.
+async function loadQualificationCore(): Promise<QualificationCoreModule> {
+  const moduleUrl = new URL("../../core/dist/qualification.js", import.meta.url).href;
+  return (await import(moduleUrl)) as QualificationCoreModule;
+}
+
+function parseObservationFileContent(text: string, path: string): unknown[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    throw new CliError(`qualification observation file is not valid JSON: ${path} (${error instanceof Error ? error.message : String(error)})`, 2);
+  }
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && typeof parsed === "object" && Array.isArray((parsed as { observations?: unknown }).observations)) {
+    return (parsed as { observations: unknown[] }).observations;
+  }
+  return [parsed];
+}
+
+async function qualifyCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  const subject = parsed.positionals[1];
+  if (action !== "hosting" || subject !== "report") {
+    throw new CliError(
+      `unknown qualify command: ${[action, subject].filter(Boolean).join(" ") || ""} (expected: qualify hosting report)`,
+      2,
+    );
+  }
+  const observationFiles = [
+    ...flagAll(parsed.flags, "observations"),
+    ...parsed.positionals.slice(2),
+  ];
+  if (observationFiles.length === 0) {
+    throw new CliError("qualify hosting report requires at least one --observations <file>", 2);
+  }
+  let catalogPath = flag(parsed.flags, "catalog");
+  if (!catalogPath) {
+    const fallback = resolve(process.cwd(), "suites/qualification/hosting-qualification.yaml");
+    const exists = await stat(fallback).then((info) => info.isFile()).catch(() => false);
+    if (!exists) throw new CliError("qualify hosting report requires --catalog <path>", 2);
+    catalogPath = fallback;
+  }
+  const requiredTargets = flagAll(parsed.flags, "required-target")
+    .flatMap((entry) => entry.split(","))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  for (const target of requiredTargets) {
+    if (!(HOSTING_TARGET_KINDS as readonly string[]).includes(target)) {
+      throw new CliError(
+        `invalid --required-target "${target}" (expected one of ${HOSTING_TARGET_KINDS.join(", ")})`,
+        2,
+      );
+    }
+  }
+  const qualification = await loadQualificationCore();
+  let catalog: HostingQualificationCatalog;
+  try {
+    catalog = await qualification.loadHostingCatalog(resolve(catalogPath));
+  } catch (error) {
+    if (error instanceof Error && error.name === "HostingQualificationValidationError") {
+      throw new CliError(error.message, 2);
+    }
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new CliError(`qualification catalog not found: ${catalogPath}`, 2);
+    }
+    throw error;
+  }
+  const observations: unknown[] = [];
+  for (const file of observationFiles) {
+    if (file === "true") throw new CliError("--observations requires a file path", 2);
+    let text: string;
+    try {
+      text = await readFile(resolve(file), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        throw new CliError(`qualification observation file not found: ${file}`, 2);
+      }
+      throw error;
+    }
+    observations.push(...parseObservationFileContent(text, file));
+  }
+  let report: HostingQualificationReport;
+  try {
+    report = qualification.computeHostingQualificationReport({
+      catalog,
+      observations: observations.map((observation) => qualification.normalizeHostingObservation(observation)),
+      ...(requiredTargets.length > 0 ? { requiredTargets: requiredTargets as HostingTargetKind[] } : {}),
+      ...(flag(parsed.flags, "now") ? { now: flag(parsed.flags, "now")! } : {}),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "HostingQualificationValidationError") {
+      throw new CliError(error.message, 2);
+    }
+    throw error;
+  }
+  const gate = has(parsed.flags, "gate");
+  const exitCode = qualification.hostingQualificationExitCode(report, { gate });
+  const out = flag(parsed.flags, "out");
+  if (out && out !== "false") {
+    const outDir = resolve(out === "true" ? join("results", "qualification") : out);
+    await mkdir(outDir, { recursive: true });
+    await writeFile(join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+    await writeFile(
+      join(outDir, "summary.md"),
+      `${qualification.renderHostingQualificationReport(report, { format: "markdown" })}\n`,
+      "utf8",
+    );
+  }
+  if (jsonMode(parsed.flags)) {
+    console.log(JSON.stringify({ ok: exitCode === 0, data: report }));
+  } else {
+    console.log(qualification.renderHostingQualificationReport(report, { format: "markdown" }));
+  }
+  return exitCode;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const parsed = parse(argv);
   if (parsed.command === "help" || has(parsed.flags, "help")) {
@@ -1960,6 +2106,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return lineageCommand(parsed);
     case "report":
       return reportCommand(parsed);
+    case "qualify":
+      return qualifyCommand(parsed);
     case "experiment":
       return experimentCommand(parsed);
     case "validate":

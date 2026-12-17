@@ -1,0 +1,49 @@
+schemaVersion: "1.0"
+catalogVersion: "2026-12-16.1"
+title: Community and hosted deployment qualification catalog
+description: Identical public-client and console scenarios run on isolated self-hosted and hosted targets; missing access is untested and blocks a parity claim.
+requiredTargets:
+  - community-self-hosted
+  - hosted
+requiredChecks:
+  - first-run-time
+  - second-agent-creation
+  - verified-domain-write
+  - grant-isolation
+  - denial
+  - rollback-guard
+  - crash-fixture
+  - console-mirror
+scenarios:
+  - first-run-time
+  - second-agent-creation
+  - verified-domain-write
+  - grant-isolation
+  - denial
+  - rollback-guard
+  - crash-fixture
+  - console-mirror
+requiredModes:
+  execution:
+    - inline
+  evaluation:
+    - mock
+# Component revision names or expected values can be required here per target.
+requiredRevisions: []
+thresholds:
+  timeToFirstRunMs:
+    max: 300000
+  secondAgentCreationMs:
+    max: 120000
+  latency:
+    samples:
+      min: 1
+  grantIsolation:
+    supportWriteDenied: true
+    supportProviderWrites: 0
+    crossTenantDenied: true
+    builderWriteDenied: true
+  verifiedDomainWrites:
+    committedJobs: 1
+    idempotencyKeys: 1
+    providerReceipts: 1
