@@ -1,0 +1,179 @@
+{
+  "schemaVersion": "1.0",
+  "generatedAt": "2026-12-18T22:50:00.480Z",
+  "description": "Real isolated Agents-build and profile-version rehearsal for issue #131, plus a faulty-build demo.",
+  "environment": {
+    "evalsWorkspace": "temporary local workspace under /tmp (not checked in)",
+    "agentsSource": {
+      "repo": "Kasitek-Labs/agents",
+      "commit": "9752b8a5d9c8e81bc18b60f52520d7b5e6040435"
+    },
+    "databases": "two isolated PostgreSQL 18 instances databases (agents_eval_a, agents_eval_b) with pgvector 0.8.7",
+    "modelEndpoint": "local OpenAI-compatible mock test double returning status: ok for REHEARSAL_PROFILE=good, status: broken for REHEARSAL_PROFILE=bad, and echo otherwise",
+    "buildA": {
+      "buildId": "agents-build-a",
+      "components": {
+        "agents": "9752b8a5d9c8e81bc18b60f52520d7b5e6040435"
+      },
+      "serverPort": 4401,
+      "connectionId": "8760b696-a4db-4d10-92c1-b4cfda9aa642"
+    },
+    "buildB": {
+      "buildId": "agents-build-b-faulty",
+      "components": {
+        "agents": "9752b8a5d9c8e81bc18b60f52520d7b5e6040435-faulty-instructions-dropped"
+      },
+      "serverPort": 4402,
+      "connectionId": "11dcba71-21f1-45b6-987d-bc54415b5ef0",
+      "injectedFault": "isolated dist/packages/core/src/runtime.js drops config.instructions when building the runtime agent definition"
+    }
+  },
+  "profileVersions": {
+    "revision1": {
+      "contentHash": "1f11bfafe004c4364d3075aebb80183afa51d585bccc63f3d60b3762a47f59de",
+      "instructions": "REHEARSAL_PROFILE=good"
+    },
+    "revision2": {
+      "revision": 2,
+      "contentHash": "3e4e49a2442c92bccbd809217152d4818adddb8c42e0a13de60f3cae6adc669a",
+      "instructions": "You are the Rehearsal Smoke Agent. REHEARSAL_PROFILE=bad. Report status concisely."
+    }
+  },
+  "commands": [
+    "evals connect http://127.0.0.1:4401 --api-key <redacted> --label build-a",
+    "evals connect http://127.0.0.1:4402 --api-key <redacted> --label build-b",
+    "evals profile apply rehearsal-good --connection <build-a> --preflight-only",
+    "evals profile apply rehearsal-good --connection <build-a>",
+    "evals profile apply rehearsal-good --connection <build-b>",
+    "evals plan save plan-platform.json --actor rehearsal",
+    "evals plan baseline agents-rehearsal-platform --connection <build-a> --agent <build-a-agent> --build-id agents-build-a --build-component agents=9752b8a5d9c8e81bc18b60f52520d7b5e6040435 --actor rehearsal",
+    "evals baseline approve <platform-baseline-run> --actor rehearsal --reason 'initial known-good Agents build A baseline' --label agents-build-a",
+    "evals plan run agents-rehearsal-platform --connection <build-b> --agent <build-b-agent> --build-id agents-build-b-faulty --build-component agents=9752b8a5d9c8e81bc18b60f52520d7b5e6040435-faulty-instructions-dropped --actor rehearsal",
+    "evals plan save plan-agent.json --actor rehearsal",
+    "evals plan baseline agents-rehearsal-agent --connection <build-a> --agent <build-a-agent> --build-id agents-build-a --actor rehearsal",
+    "evals baseline approve <agent-baseline-run> --actor rehearsal --reason 'initial profile revision 1 baseline on Agents build A' --label profile-r1-build-a",
+    "evals profile draft rehearsal-good rehearsal-good-v2.json --base-revision 1 --actor rehearsal",
+    "evals profile publish rehearsal-good --note 'regressed instructions for rehearsal' --actor rehearsal",
+    "evals profile apply rehearsal-good --connection <build-a>",
+    "evals plan run agents-rehearsal-agent --connection <build-a> --agent <build-a-agent> --build-id agents-build-a --actor rehearsal",
+    "evals plan baseline agents-rehearsal-compare --connection <build-b> --agent <build-b-agent> --build-id agents-build-b-faulty --actor rehearsal",
+    "node packages/ui/server.mjs  # console against the rehearsal workspace"
+  ],
+  "results": {
+    "platformBaselineA": {
+      "runId": "d6d84cc6-46b7-41b7-9e8c-1a1d1088b4bb",
+      "scopeKey": "ws:local::subject:agents-platform::axis:platform::suite:rehearsal-smoke::fp:cbf305e44270154cd6c790b9e99b04afd9998694d67490bbd8680d620cbbb6ee",
+      "passAt1": 1,
+      "build": {
+        "buildId": "agents-build-a",
+        "components": {
+          "agents": "9752b8a5d9c8e81bc18b60f52520d7b5e6040435"
+        }
+      }
+    },
+    "platformCandidateB": {
+      "executionId": "7e6e7207-5f33-4e9f-b502-1aa3d35b90f4",
+      "verdict": "fail",
+      "exitCode": 1,
+      "reasons": [
+        {
+          "code": "behavioral_regression",
+          "message": "case status-detail regressed (1/1 -> 0/1)",
+          "severity": "blocker"
+        },
+        {
+          "code": "critical_regression",
+          "message": "case status-report regressed (1/1 -> 0/1)",
+          "severity": "blocker"
+        },
+        {
+          "code": "score_drop",
+          "message": "candidate mean score dropped 1.000 (max 0.05)",
+          "severity": "blocker"
+        }
+      ],
+      "jobRunIds": [
+        "f92305b6-38b8-4890-b9b3-d5aa78b75eee",
+        "2afd0328-68f9-4256-8f42-d614da2ddc28"
+      ],
+      "fullSuiteCandidateRunId": "5fbaa848-384d-41b1-b7de-3961be330733",
+      "fullSuiteCandidatePassAt1": 0
+    },
+    "agentBaselineR1": {
+      "runId": "c6db7fc2-2b02-407b-81c2-c2a03bdc6172",
+      "scopeKey": "ws:local::subject:rehearsal-good::axis:agent::suite:rehearsal-smoke::fp:4d2aee816f5e392224d7e5a3e29eb8873be85f3fa5248852e4b2cf99fbf7dffd",
+      "passAt1": 1,
+      "build": {
+        "buildId": "agents-build-a",
+        "components": {
+          "agents": "9752b8a5d9c8e81bc18b60f52520d7b5e6040435"
+        }
+      }
+    },
+    "profilePublishV2": {
+      "revision": 2,
+      "contentHash": "3e4e49a2442c92bccbd809217152d4818adddb8c42e0a13de60f3cae6adc669a",
+      "source": "manual"
+    },
+    "profileApplyV2ToBuildA": {
+      "revision": 2,
+      "version": 2,
+      "versionId": "3ce6d432-6237-4f4d-9a6a-9b304120772f",
+      "agentId": "7bd0fc5a-6e1d-4872-9786-5ff448372a9d",
+      "createdVersion": true,
+      "status": "deployed"
+    },
+    "agentCandidateV2": {
+      "executionId": "3c8e7351-f281-48c2-bacf-c8667a16aa8f",
+      "verdict": "fail",
+      "exitCode": 1,
+      "reasons": [
+        {
+          "code": "behavioral_regression",
+          "message": "case status-detail regressed (1/1 -> 0/1)",
+          "severity": "blocker"
+        },
+        {
+          "code": "critical_regression",
+          "message": "case status-report regressed (1/1 -> 0/1)",
+          "severity": "blocker"
+        },
+        {
+          "code": "score_drop",
+          "message": "candidate mean score dropped 1.000 (max 0.05)",
+          "severity": "blocker"
+        }
+      ],
+      "jobRunIds": [
+        "084f03b3-d4a1-4343-bef9-a2e0eb4eb1a7",
+        "d24d66a6-963a-478c-84b7-937bd8330f0a"
+      ]
+    },
+    "baselinesUnchanged": {
+      "platformHistoryEvents": 1,
+      "agentHistoryEvents": 1
+    },
+    "modelLogEvidence": {
+      "buildBCallsWithEmptySystemPrompt": 10,
+      "buildAProfileV2CallsWithBadInstructions": 2
+    },
+    "consoleBrowserCheck": {
+      "profiles": "search/filter works; profile modal lists r1/r2 history, attached suites, run action and preflight",
+      "plans": "platform and agent-change plans render with persisted fail gate verdicts and isolated job runs",
+      "compare": "controlled pair baseline agents-build-a -> candidate agents-build-b-faulty shows 100% -> 0%, gate fail, coverage 2/2, 0 missing pairs",
+      "errors": {
+        "console": 0,
+        "page": 0,
+        "failedRequests": 0
+      }
+    }
+  },
+  "screenshots": [
+    "screenshots/profiles-modal.png",
+    "screenshots/plans.png",
+    "screenshots/plans-execution-modal.png",
+    "screenshots/compare.png",
+    "screenshots/runs.png"
+  ],
+  "deterministicRehearsal": "evidence/issue-131/deterministic-rehearsal.json"
+}

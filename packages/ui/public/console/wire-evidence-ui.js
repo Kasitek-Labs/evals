@@ -38,33 +38,40 @@ function capturesHTML(run) {
   return '<section class="panel"><div class="panel-head"><div><h2>Sanitized capture review</h2><div class="cell-sub">Redaction runs before storage. Captures enter shared reports only after explicit approval.</div></div>' + gap + '<span class="badge ' + (pending ? "warn" : "good") + '">' + (pending ? pending + " pending review" : caps.length + " reviewed") + '</span></div><div class="panel-body stack">' + body + "</div></section>";
 }
 function promotionHTML(run) {
-  const bl = wireBaselinesFor(run.suiteId), active = bl.active, history = bl.history || [];
+  const scoped = wireScopedBaselinesForRun(run);
+  const bl = scoped || wireBaselinesFor(run.suiteId);
+  const active = bl.active, history = bl.history || [];
   const isActive = !!(active && active.runId === run.runId);
   const open = wireOpenIssuesForRun(run);
   const running = run.status === "running";
+  const scopeLabel = scoped ? scoped.scopeKey : `suite:${run.suiteId}`;
+  const scopeDescription = scoped
+    ? "Baseline resolves per workspace, subject, axis, suite and controlled-input fingerprint."
+    : "Legacy suite-only scope. Uncontrolled runs cannot be used for release decisions; add a controlled manifest via a regression plan.";
   let controls;
   if (isActive) {
     const prev = history.find((b) => b.id !== active.id);
     const timeline = history.map((b) => {
       const rr = runs.find((x) => x.runId === b.runId);
-      return '<div class="timeline-item ' + (b.isActive ? "active" : "") + '"><div class="t">' + esc(b.label || String(b.runId).slice(0, 8)) + " " + (b.isActive ? '<span class="badge good">Active</span>' : '<span class="badge">Superseded</span>') + '</div><div class="d">' + esc(rr ? rr.id : String(b.runId).slice(0, 18)) + " · " + esc(wireDate(b.createdAt || b.updatedAt)) + (b.note ? " · " + esc(b.note) : "") + "</div></div>";
+      return '<div class="timeline-item ' + (b.isActive ? "active" : "") + '"><div class="t">' + esc(b.label || String(b.runId).slice(0, 8)) + " " + (b.isActive ? '<span class="badge good">Active</span>' : '<span class="badge">Superseded</span>') + '</div><div class="d">' + esc(rr ? rr.id : String(b.runId).slice(0, 18)) + " · " + esc(wireDate(b.createdAt || b.updatedAt)) + (b.approvedBy ? " · by " + esc(b.approvedBy) : "") + (b.note ? " · " + esc(b.note) : "") + "</div></div>";
     }).join("");
-    controls = '<div class="callout good" style="margin-bottom:13px">' + i("ShieldCheck") + "<div><strong>Suite baseline active.</strong><br>" + esc(active.label || active.runId) + ' · scope <span class="mono">suite:' + esc(run.suiteId) + "</span> · promoted " + esc(wireDate(active.createdAt || active.updatedAt)) + "</div></div>" + '<div class="timeline">' + timeline + '</div><div class="rowflex" style="margin-top:13px">' + (prev ? btn("Roll back to previous baseline", "rollbackBaseline()", "btn sm danger") : "") + btn("Open compare", "go('compare')", "btn sm") + "</div>";
+    controls = '<div class="callout good" style="margin-bottom:13px">' + i("ShieldCheck") + "<div><strong>" + (scoped ? "Controlled-input baseline active." : "Legacy suite baseline active.") + "</strong><br>" + esc(active.label || active.runId) + ' · scope <span class="mono" style="word-break:break-all">' + esc(scopeLabel) + "</span> · promoted " + esc(wireDate(active.createdAt || active.updatedAt)) + "</div></div>" + '<div class="timeline">' + timeline + '</div><div class="rowflex" style="margin-top:13px">' + (prev ? btn("Roll back to previous baseline", "rollbackBaseline()", "btn sm danger") : "") + btn("Open compare", "go('compare')", "btn sm") + "</div>";
   } else {
     const checks = [
       { ok: !running, label: running ? "Run still in progress" : "Run bundle finalized", sub: running ? "Wait for the worker to finish writing evidence." : run.total + " trials · bundle " + run.id },
       { ok: open.length === 0, label: "No open regressions linked to this run", sub: open.length ? open.map((x) => x.id.slice(0, 8) + " " + x.title).join(" · ") : "Candidate has no unresolved regression records." },
-      { ok: true, label: "Suite scope", sub: "Baseline applies to suite " + run.suite + " (" + run.suiteId + ") only." },
+      { ok: true, label: scoped ? "Controlled-input scope" : "Legacy suite scope", sub: scoped ? scopeLabel : "Applies to suite " + run.suite + " (" + run.suiteId + ") only; uncontrolled." },
       { ok: true, label: "Historical baselines preserved", sub: "Promotion inserts a new active snapshot; old snapshots stay read-only." }
     ];
     const blocked = running || open.length > 0;
-    controls = (active ? '<div class="rowflex" style="margin-bottom:12px"><div class="grow"><div class="tiny muted">Current baseline</div><div class="cell-main">' + esc(active.label || String(active.runId).slice(0, 8)) + '</div></div>' + i("ChevronRight") + '<div class="grow"><div class="tiny muted">Candidate</div><div class="cell-main">' + esc(run.id) + "</div></div></div>" : '<div class="callout info tiny" style="margin-bottom:12px">' + i("Info") + "<div>No active baseline exists for suite <span class=\"mono\">" + esc(run.suiteId) + "</span> yet.</div></div>") +
+    controls = (active ? '<div class="rowflex" style="margin-bottom:12px"><div class="grow"><div class="tiny muted">Current baseline</div><div class="cell-main">' + esc(active.label || String(active.runId).slice(0, 8)) + '</div></div>' + i("ChevronRight") + '<div class="grow"><div class="tiny muted">Candidate</div><div class="cell-main">' + esc(run.id) + "</div></div></div>" : '<div class="callout info tiny" style="margin-bottom:12px">' + i("Info") + "<div>No active baseline exists for scope <span class=\"mono\" style=\"word-break:break-all\">" + esc(scopeLabel) + "</span> yet.</div></div>") +
       '<div class="checklist" style="margin-bottom:13px">' + checks.map((c) => '<div class="check' + (c.ok ? "" : " bad") + '">' + i(c.ok ? "CircleCheck" : "CircleX") + "<span><strong>" + c.label + '</strong><span class="sub">' + esc(c.sub) + "</span></span></div>").join("") + "</div>" +
       (blocked ? '<div class="callout warn tiny" style="margin-bottom:12px">' + i("AlertTriangle") + "<div><strong>Promotion blocked.</strong> " + (running ? "The run is still running." : "Resolve linked regressions or choose a different candidate run.") + "</div></div>" : "") +
-      '<div class="rowflex"><button class="btn sm primary" onclick="confirmPromoteModal()"' + (blocked ? " disabled" : "") + ">" + i("ShieldCheck") + "Promote suite baseline…</button>" + (open.length ? btn("Open " + open[0].id.slice(0, 8), "openIssue('" + open[0].id + "')", "btn sm danger") : "") + "</div>";
+      (!scoped ? '<div class="callout warn tiny" style="margin-bottom:12px">' + i("AlertTriangle") + "<div>This run has no controlled manifest. Promote it only as a legacy suite baseline; release plans resolve baselines by controlled-input fingerprint.</div></div>" : "") +
+      '<div class="rowflex"><button class="btn sm primary" onclick="confirmPromoteModal()"' + (blocked ? " disabled" : "") + ">" + i("ShieldCheck") + (scoped ? "Promote controlled baseline…" : "Promote legacy suite baseline…") + "</button>" + (open.length ? btn("Open " + open[0].id.slice(0, 8), "openIssue('" + open[0].id + "')", "btn sm danger") : "") + "</div>";
   }
-  const badge = isActive ? '<span class="badge good">Active baseline</span>' : running ? '<span class="badge info">Running</span>' : open.length ? '<span class="badge bad">Blocked</span>' : '<span class="badge warn">Eligible</span>';
-  return '<section class="panel"><div class="panel-head"><div><h2>Baseline promotion</h2><div class="cell-sub">Suite-scoped snapshots · explicit scope · rollback preserved</div></div>' + gap + badge + '</div><div class="panel-body">' + controls + "</div></section>";
+  const badge = isActive ? '<span class="badge good">' + (scoped ? "Active controlled baseline" : "Active legacy baseline") + '</span>' : running ? '<span class="badge info">Running</span>' : open.length ? '<span class="badge bad">Blocked</span>' : '<span class="badge warn">Eligible</span>';
+  return '<section class="panel"><div class="panel-head"><div><h2>Baseline promotion</h2><div class="cell-sub">' + esc(scopeDescription) + '</div></div>' + gap + badge + '</div><div class="panel-body">' + controls + "</div></section>";
 }
 function retentionHTML(run) {
   const manifest = run._detail?.manifest || {};

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-tools",
+  "title": "Reference Tool Agent",
+  "description": "Reference profile exercising tool selection, argument bounds and error recovery.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Tool Agent",
+    "instructions": "You are the Reference Tool Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Tool Agent reference policies",
+        "description": "Reference profile exercising tool selection, argument bounds and error recovery.",
+        "documents": [
+          "fixtures/ref-tools/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-tools",
+      "tags": [
+        "critical",
+        "tools"
+      ]
+    }
+  }
+}

@@ -40,8 +40,8 @@ const state={page:'overview',runId:'run_booking',trialId:null,checkIndex:0,trial
   judgeId:'j1',evidenceRunId:'run_booking',captureStatus:{},promotedCaptures:{},baselinePromoted:false,workspace:'Local workspace',
   overviewFailedOnly:false,shade:100,updated:'Sample data · just now',datasetNote:''};
 const navGroups=[
-  {label:'Workspace',items:[['overview','Overview','House'],['runs','Runs','Play'],['compare','Compare','GitCompare'],['regressions','Regressions','GitBranch']]},
-  {label:'Library',items:[['suites','Suites','Layers'],['datasets','Datasets','Database'],['targets','Targets','Crosshair'],['graders','Graders','SlidersHorizontal']]},
+  {label:'Workspace',items:[['overview','Overview','House'],['runs','Runs','Play'],['plans','Regression plans','FlaskConical'],['compare','Compare','GitCompare'],['regressions','Regressions','GitBranch'],['triage','Triage','AlertTriangle']]},
+  {label:'Library',items:[['profiles','Agent profiles','Bot'],['suites','Suites','Layers'],['datasets','Datasets','Database'],['targets','Targets','Crosshair'],['graders','Graders','SlidersHorizontal']]},
   {label:'Trust',items:[['evidence','Evidence','ShieldCheck'],['connections','Connections','Link']]}
 ];
 const navList=navGroups.flatMap(g=>g.items.map(x=>({id:x[0],name:x[1],icon:x[2]}))).concat([{id:'docs',name:'Documentation',icon:'BookOpen'},{id:'settings',name:'Settings',icon:'Settings'}]);
@@ -84,7 +84,7 @@ const targetCaps=t=>{if(t.id==='wizard'&&t.adapter==='http'&&t.obs==='separate')
 state.wizardValid=()=>{let w=state.wizard;if(w.type==='http')return /^https?:\/\//.test(w.endpoint);if(w.type==='agents')return !!w.deployment;if(w.type==='model')return !!w.model;if(w.type==='cli')return !!w.command&&w.trust;return true};
 let graders=[]; let judges=[]; let connections=[]; state.targets=[];
 
-const activeMap={overview:'overview',runs:'runs',run:'runs',compare:'compare',regressions:'regressions',regression:'regressions',suites:'suites',datasets:'datasets',targets:'targets',graders:'graders',evidence:'evidence',connections:'connections',settings:'settings',docs:'docs'};
+const activeMap={overview:'overview',runs:'runs',run:'runs',plans:'plans',plan:'plans',profiles:'profiles',profile:'profiles',compare:'compare',regressions:'regressions',regression:'regressions',triage:'triage',suites:'suites',datasets:'datasets',targets:'targets',graders:'graders',evidence:'evidence',connections:'connections',settings:'settings',docs:'docs'};
 let toastTimer;
 function toast(msg){let t=$('toast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2600)}
 function openModal(html,cls=''){let d=$('modal');d.className='modal '+cls;d.innerHTML=html;if(!d.open)d.showModal()}
@@ -653,6 +653,9 @@ function pageHTML(){
   case 'overview':return overviewHTML();
   case 'runs':return runsHTML();
   case 'run':return runDetailHTML();
+  case 'plans':return plansHTML();
+  case 'profiles':return profilesHTML();
+  case 'triage':return triageHTML();
   case 'compare':return compareHTML();
   case 'regressions':return regressionsHTML();
   case 'regression':return regressionDetailHTML();

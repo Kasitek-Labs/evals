@@ -16,6 +16,7 @@ const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
 const RUNTIME_START_JOBS = new Map();
 const AGENT_PROFILE_DEPLOY_JOBS = new Map();
+const PLAN_EXECUTION_PROCESSES = new Map();
 const MCP_OAUTH_PENDING = new Map();
 const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
@@ -24,7 +25,7 @@ const HEALTH_TTL_MS = 30_000;
 const TARGET_ADAPTER_CAPABILITIES = {
   fixture: { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true, outcomeState: true },
   "agent-server": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true },
-  "http-json": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true },
+  "http-json": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true, outcomeState: true },
   "cli-process": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true },
   "model-direct": { transcript: true, toolCalls: false, multiTurn: true, mcpEndpoint: false, approvals: false, cost: true },
 };
@@ -167,6 +168,110 @@ async function runCliJson(root, args) {
   child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
   const code = await new Promise((resolve) => child.on("close", resolve));
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+}
+
+function apiErrorStatus(error) {
+  if (error && typeof error === "object" && error.statusCode) return error.statusCode;
+  const code = error && typeof error === "object" ? error.code : undefined;
+  if (code === "BASELINE_CONFLICT") return 409;
+  if (code === "BASELINE_NOT_FOUND") return 404;
+  if (code === "PROFILE_EXISTS") return 409;
+  if (code === "PLAN_NO_JOBS") return 400;
+  const message = error instanceof Error ? error.message : String(error);
+  if (/not found/i.test(message)) return 404;
+  if (/already exists/i.test(message)) return 409;
+  if (/cannot cancel a completed/i.test(message)) return 409;
+  return 400;
+}
+
+function sendApiError(response, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const payload = { error: message };
+  if (error && typeof error === "object") {
+    if (Array.isArray(error.blockers) && error.blockers.length) payload.blockers = error.blockers;
+    if (error.code) payload.code = error.code;
+  }
+  return send(response, apiErrorStatus(error), payload);
+}
+
+async function loadWorkspaceSuiteSpecs(root) {
+  const suites = new Map();
+  for (const path of await walk(join(root, "suites"))) {
+    if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
+    try {
+      const suite = await core.loadSuite(path);
+      suites.set(suite.id, suite);
+    } catch {
+      // Malformed suites are surfaced elsewhere; preview simply omits them.
+    }
+  }
+  return suites;
+}
+
+function scopeFromInput(input, requireAll = true) {
+  const source = input && typeof input === "object" && input.scope && typeof input.scope === "object" ? input.scope : input;
+  if (!source || typeof source !== "object") return undefined;
+  const workspaceId = String(source.workspaceId ?? "").trim();
+  const subjectId = String(source.subjectId ?? "").trim();
+  const axis = String(source.axis ?? "").trim();
+  const suiteId = String(source.suiteId ?? "").trim();
+  const fingerprint = String(source.fingerprint ?? "").trim();
+  if (requireAll && (!workspaceId || !subjectId || !axis || !suiteId || !fingerprint)) return undefined;
+  if (axis && axis !== "platform" && axis !== "agent") return undefined;
+  return {
+    workspaceId,
+    subjectId,
+    axis,
+    suiteId,
+    fingerprint,
+    ...(source.profileId ? { profileId: String(source.profileId) } : {}),
+  };
+}
+
+function spawnPlanExecution(root, args, executionId) {
+  const child = spawn(process.execPath, [cliPath(root), ...args], {
+    cwd: root,
+    env: process.env,
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  if (executionId) PLAN_EXECUTION_PROCESSES.set(executionId, child);
+  const cleanup = () => {
+    if (executionId && PLAN_EXECUTION_PROCESSES.get(executionId) === child) PLAN_EXECUTION_PROCESSES.delete(executionId);
+  };
+  child.on("exit", cleanup);
+  child.on("error", cleanup);
+  return child;
+}
+
+async function previewPlanFor(root, store, input) {
+  const hasId = input && typeof input === "object" && input.id !== undefined && input.plan === undefined;
+  const record = hasId ? await store.getRegressionPlan(String(input.id), input.revision !== undefined ? Number(input.revision) : undefined) : undefined;
+  if (hasId && !record) throw Object.assign(new Error(`regression plan not found: ${input.id}`), { statusCode: 404 });
+  const rawPlan = record ?? core.normalizeRegressionPlan(input && typeof input === "object" && input.plan !== undefined ? input.plan : input);
+  const suites = await loadWorkspaceSuiteSpecs(root);
+  const connections = await core.loadConnections(connectionsPath(root)).catch(() => []);
+  return core.previewRegressionPlan(store, rawPlan, {
+    suites,
+    connections,
+    workspaceId: process.env.EVALS_WORKSPACE_ID?.trim() || "local",
+  });
+}
+
+function appendPlanRunFlags(args, input) {
+  if (input.actor) args.push("--actor", String(input.actor));
+  if (input.maxCostUsd !== undefined && input.maxCostUsd !== null) args.push("--max-cost-usd", String(Number(input.maxCostUsd)));
+  if (input.target) args.push("--target", String(input.target));
+  if (input.connectionId) args.push("--connection", String(input.connectionId));
+  if (input.agentId) args.push("--agent", String(input.agentId));
+  if (input.buildId) args.push("--build-id", String(input.buildId));
+  if (input.buildCommit) args.push("--build-commit", String(input.buildCommit));
+  if (input.buildVersion) args.push("--build-version", String(input.buildVersion));
+  if (input.buildRuntimeVersion) args.push("--build-runtime-version", String(input.buildRuntimeVersion));
+  if (input.buildImageDigest) args.push("--build-image-digest", String(input.buildImageDigest));
+  if (input.buildComponents && typeof input.buildComponents === "object") {
+    for (const [key, value] of Object.entries(input.buildComponents)) args.push("--build-component", `${key}=${String(value)}`);
+  }
+  return args;
 }
 
 function connectionHealthKey(connection) {
@@ -549,6 +654,17 @@ function launchRunProcess(options) {
     }
   });
   return { id, run };
+}
+
+function inputConflictFromBody(raw) {
+  const head = raw.subarray(0, 200).toString("utf8").trimStart();
+  if (!head.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(raw.toString("utf8"));
+    return parsed && typeof parsed.onConflict === "string" ? parsed.onConflict : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createUiServer(options = {}) {
@@ -1302,10 +1418,20 @@ export function createUiServer(options = {}) {
 
       if (url.pathname === "/api/baselines" && request.method === "GET") {
         const store = await getStore();
+        const scopeKeyParam = url.searchParams.get("scopeKey");
+        if (scopeKeyParam) {
+          const history = await core.baselineHistory(store, scopeKeyParam);
+          return send(response, 200, { ...history, baselines: history.baselines, active: history.active, history: history.baselines });
+        }
+        const all = url.searchParams.get("all") === "1";
         const suiteId = url.searchParams.get("suite") ?? undefined;
         const records = await store.listBaselines({ ...(suiteId ? { suiteId } : {}), limit: 500 });
-        const scoped = suiteId ? records.filter((record) => record.scopeKey === `suite:${suiteId}`) : records.filter((record) => record.scopeKey.startsWith("suite:"));
-        const active = scoped.find((record) => record.isActive) ?? null;
+        const scoped = all
+          ? records
+          : suiteId
+            ? records.filter((record) => record.scopeKey === `suite:${suiteId}`)
+            : records.filter((record) => record.scopeKey.startsWith("suite:"));
+        const active = all ? (records.find((record) => record.isActive) ?? null) : (scoped.find((record) => record.isActive) ?? null);
         return send(response, 200, { baselines: scoped, active, history: scoped });
       }
       if (url.pathname === "/api/baselines" && request.method === "POST") {
@@ -1399,7 +1525,42 @@ export function createUiServer(options = {}) {
         if (!baseline || !candidate) return send(response, 404, { error: "run not found" });
         const report = core.analyzeRegression(baseline, candidate);
         const persisted = await core.persistRegressions(store, report);
-        return send(response, 200, { report, regressions: persisted.records });
+        if (url.searchParams.get("enriched") !== "1") {
+          return send(response, 200, { report, regressions: persisted.records });
+        }
+        const controlled = core.compareControlManifests(baseline.record, candidate.record);
+        let baselineResolution;
+        try {
+          baselineResolution = candidate.record.manifest.control
+            ? await core.resolveBaselineForRun(store, candidate.record)
+            : undefined;
+        } catch (error) {
+          baselineResolution = { status: "incompatible", scopeKey: "", blockers: [error instanceof Error ? error.message : String(error)] };
+        }
+        let gate;
+        try {
+          gate = core.evaluateGate({
+            baselineRun: baseline.record,
+            baselineTrials: baseline.trials,
+            candidateRun: candidate.record,
+            candidateTrials: candidate.trials,
+            ...(candidate.record.summary ? { candidateSummary: candidate.record.summary } : {}),
+            report,
+          });
+        } catch {
+          gate = undefined;
+        }
+        return send(response, 200, {
+          report,
+          regressions: persisted.records,
+          enriched: {
+            controlled: controlled ?? null,
+            baselineControl: baseline.record.manifest.control ?? null,
+            candidateControl: candidate.record.manifest.control ?? null,
+            baselineResolution: baselineResolution ?? null,
+            gate: gate ?? null,
+          },
+        });
       }
 
       if (url.pathname === "/api/compare/trace" && request.method === "GET") {
@@ -1612,7 +1773,10 @@ export function createUiServer(options = {}) {
 
       if (url.pathname === "/api/agent-profiles" && request.method === "GET") {
         const store = await getStore();
-        return send(response, 200, { profiles: await store.listAgentProfiles() });
+        const profiles = await store.listAgentProfiles();
+        if (url.searchParams.get("enriched") !== "1") return send(response, 200, { profiles });
+        const summaries = await core.listProfileSummaries(store, { includeArchived: url.searchParams.get("includeArchived") === "1" });
+        return send(response, 200, { profiles, summaries });
       }
       if (url.pathname === "/api/agent-profiles" && request.method === "POST") {
         const input = await body(request);
@@ -1650,10 +1814,22 @@ export function createUiServer(options = {}) {
         const store = await getStore();
         const artifacts = await getArtifactStore();
         try {
+          const onConflict = url.searchParams.get("onConflict") ?? inputConflictFromBody(raw);
+          if (onConflict) {
+            if (!["new-revision", "skip", "error", "duplicate"].includes(onConflict)) {
+              return send(response, 400, { error: "onConflict must be new-revision, skip, error, or duplicate" });
+            }
+            const result = await core.importProfileWithPolicy(store, artifacts, new Uint8Array(bytes), {
+              onConflict,
+              ...(url.searchParams.get("newId") ? { newId: url.searchParams.get("newId") } : {}),
+              ...(url.searchParams.get("actor") ? { actor: url.searchParams.get("actor") } : {}),
+            });
+            return send(response, 201, result);
+          }
           const result = await core.importProfileBundle(store, artifacts, new Uint8Array(bytes));
           return send(response, 201, { profile: result.profile, createdRevision: result.createdRevision });
         } catch (error) {
-          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+          return sendApiError(response, error);
         }
       }
       if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname.endsWith("/documents") && request.method === "POST") {
@@ -1707,7 +1883,7 @@ export function createUiServer(options = {}) {
         const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50));
         return send(response, 200, { deployments: await store.listProfileDeployments({ profileId: id, limit }) });
       }
-      if (url.pathname.startsWith("/api/agent-profiles/") && request.method === "GET" && !url.pathname.slice("/api/agent-profiles/".length).includes("/")) {
+      if (url.pathname.startsWith("/api/agent-profiles/") && url.pathname !== "/api/agent-profiles/summaries" && request.method === "GET" && !url.pathname.slice("/api/agent-profiles/".length).includes("/")) {
         const id = decodeURIComponent(url.pathname.slice("/api/agent-profiles/".length));
         if (!id) return send(response, 404, { error: "agent profile not found" });
         const store = await getStore();
@@ -2818,6 +2994,516 @@ export function createUiServer(options = {}) {
         run.child.kill("SIGINT");
         return send(response, 202, { id, status: "stopping" });
       }
+      // ----- Agent profile lifecycle API -----
+      if (url.pathname === "/api/agent-profiles/summaries" && request.method === "GET") {
+        const store = await getStore();
+        const summaries = await core.listProfileSummaries(store, { includeArchived: url.searchParams.get("includeArchived") === "1" });
+        return send(response, 200, { summaries });
+      }
+      if (url.pathname === "/api/agent-profiles/create" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const result = await core.createProfile(store, input.draft ?? input.profile ?? input, {
+            ...(input.publish !== undefined ? { publish: input.publish !== false } : {}),
+            ...(Array.isArray(input.suites) ? { suites: input.suites.map(String) } : {}),
+            ...(Array.isArray(input.tags) ? { tags: input.tags.map(String) } : {}),
+            ...(input.actor ? { actor: String(input.actor) } : {}),
+          });
+          return send(response, 201, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      const profileRoute = url.pathname.match(/^\/api\/agent-profiles\/([^/]+)(?:\/(.+))?$/);
+      if (profileRoute) {
+        const profileId = decodeURIComponent(profileRoute[1]);
+        const rest = profileRoute[2] ?? "";
+        const store = await getStore();
+        const artifacts = await getArtifactStore();
+        try {
+          if (rest === "detail" && request.method === "GET") {
+            return send(response, 200, await core.getProfileDetail(store, profileId));
+          }
+          if (rest === "draft" && request.method === "GET") {
+            const record = await store.getProfileDraft(profileId);
+            return send(response, 200, {
+              draft: record?.draft ?? null,
+              baseRevision: record?.baseRevision ?? null,
+              updatedAt: record?.updatedAt ?? null,
+            });
+          }
+          if (rest === "draft" && request.method === "PUT") {
+            const input = await body(request);
+            const result = await core.saveProfileDraft(store, profileId, input.draft ?? input, {
+              ...(input.baseRevision !== undefined && input.baseRevision !== null ? { baseRevision: Number(input.baseRevision) } : {}),
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (rest === "draft" && request.method === "DELETE") {
+            return send(response, 200, await core.discardProfileDraft(store, profileId));
+          }
+          if (rest === "publish" && request.method === "POST") {
+            const input = await body(request);
+            const result = await core.publishProfile(store, profileId, {
+              ...(input.note ? { note: String(input.note) } : {}),
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (rest === "restore" && request.method === "POST") {
+            const input = await body(request);
+            const revision = Number(input.revision);
+            if (!Number.isInteger(revision) || revision < 1) return send(response, 400, { error: "revision must be a positive integer" });
+            const result = await core.restoreProfileRevision(store, profileId, revision, {
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (rest === "diff" && request.method === "GET") {
+            const fromRaw = url.searchParams.get("from");
+            const toRaw = url.searchParams.get("to");
+            const diff = await core.diffProfileRevisions(store, profileId, {
+              ...(fromRaw !== null ? { fromRevision: fromRaw === "none" || fromRaw === "null" || fromRaw === "" ? null : Number(fromRaw) } : {}),
+              ...(toRaw !== null ? { toRevision: toRaw === "draft" ? "draft" : Number(toRaw) } : {}),
+            });
+            return send(response, 200, { diff });
+          }
+          if (rest === "archive" && request.method === "POST") {
+            const input = await body(request);
+            const result = await core.archiveProfile(store, profileId, {
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (rest === "unarchive" && request.method === "POST") {
+            const input = await body(request);
+            return send(response, 200, await core.restoreProfile(store, profileId, { ...(input.actor ? { actor: String(input.actor) } : {}) }));
+          }
+          if (rest === "duplicate" && request.method === "POST") {
+            const input = await body(request);
+            const newId = String(input.newId ?? input.id ?? "").trim();
+            if (!newId) return send(response, 400, { error: "newId is required" });
+            const result = await core.duplicateProfile(store, profileId, newId, {
+              ...(input.title ? { title: String(input.title) } : {}),
+              publish: input.publish !== false && input.draft !== true,
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+            });
+            return send(response, 201, result);
+          }
+          if (rest === "organization" && request.method === "PUT") {
+            const input = await body(request);
+            const lifecycle = await core.updateProfileOrganization(store, profileId, {
+              ...(Array.isArray(input.suites) ? { suites: input.suites.map(String) } : {}),
+              ...(Array.isArray(input.tags) ? { tags: input.tags.map(String) } : {}),
+            });
+            return send(response, 200, { lifecycle });
+          }
+          if (rest === "suites" && request.method === "POST") {
+            const input = await body(request);
+            const suiteId = String(input.suiteId ?? input.id ?? "").trim();
+            if (!suiteId) return send(response, 400, { error: "suiteId is required" });
+            return send(response, 200, { lifecycle: await core.attachSuite(store, profileId, suiteId) });
+          }
+          const suiteDetach = rest.match(/^suites\/(.+)$/);
+          if (suiteDetach && request.method === "DELETE") {
+            const suiteId = decodeURIComponent(suiteDetach[1]);
+            return send(response, 200, { lifecycle: await core.detachSuite(store, profileId, suiteId) });
+          }
+          if (rest === "preflight-revision" && request.method === "POST") {
+            const input = await body(request);
+            const connectionId = String(input.connectionId ?? "").trim();
+            if (!connectionId) return send(response, 400, { error: "connectionId is required" });
+            const preflight = await core.preflightProfileRevision(store, artifacts, profileId, {
+              connectionId,
+              ...(input.revision !== undefined ? { revision: Number(input.revision) } : {}),
+              ...(input.credentials && typeof input.credentials === "object" ? { credentials: input.credentials } : {}),
+              connectionsPath: connectionsPath(root),
+            });
+            return send(response, 200, { preflight, ok: preflight.ok });
+          }
+          if (rest === "affected-plans" && request.method === "GET") {
+            return send(response, 200, { plans: await core.listAffectedPlans(store, profileId) });
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
+      // ----- Regression plans API -----
+      if (url.pathname === "/api/regression-plans/presets" && request.method === "GET") {
+        return send(response, 200, { presets: core.regressionPlanPresets() });
+      }
+      if (url.pathname === "/api/regression-plans" && request.method === "GET") {
+        const store = await getStore();
+        const plans = await core.listRegressionPlansWithFreshness(store, {
+          includeArchived: url.searchParams.get("includeArchived") === "1",
+          ...(url.searchParams.get("workspaceId") ? { workspaceId: url.searchParams.get("workspaceId") } : {}),
+        });
+        return send(response, 200, { plans });
+      }
+      if (url.pathname === "/api/regression-plans" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          if (typeof input.preset === "string") {
+            const record = await core.createPlanFromPreset(store, input.preset, {
+              ...(input.id ? { id: String(input.id) } : {}),
+              ...(input.name ? { name: String(input.name) } : {}),
+              ...(input.description ? { description: String(input.description) } : {}),
+              ...(Array.isArray(input.profiles) ? { profiles: input.profiles } : {}),
+              ...(input.target ? { target: input.target } : {}),
+              ...(input.baselineSource ? { baselineSource: input.baselineSource } : {}),
+              ...(input.gateRules ? { gateRules: input.gateRules } : {}),
+              ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
+              ...(input.workspaceId ? { workspaceId: String(input.workspaceId) } : {}),
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+            });
+            return send(response, 201, { record, createdRevision: true });
+          }
+          const result = await core.saveRegressionPlan(store, input.plan ?? input, {
+            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(input.note ? { note: String(input.note) } : {}),
+            ...(input.workspaceId ? { workspaceId: String(input.workspaceId) } : {}),
+            ...(input.preset ? { preset: String(input.preset) } : {}),
+          });
+          return send(response, result.createdRevision ? 201 : 200, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if ((url.pathname === "/api/regression-plans/validate" || url.pathname === "/api/regression-plans/preview") && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const preview = await previewPlanFor(root, store, input);
+          return send(response, 200, { valid: preview.ok, preview });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/regression-plans/import" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const result = await core.importRegressionPlan(store, input.export ?? input, {
+            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(input.workspaceId ? { workspaceId: String(input.workspaceId) } : {}),
+          });
+          return send(response, 201, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      const planRoute = url.pathname.match(/^\/api\/regression-plans\/([^/]+)(?:\/(.+))?$/);
+      if (planRoute && !["presets", "validate", "preview", "import"].includes(planRoute[1])) {
+        const planId = decodeURIComponent(planRoute[1]);
+        const rest = planRoute[2] ?? "";
+        const store = await getStore();
+        try {
+          if (rest === "" && request.method === "GET") {
+            const revRaw = url.searchParams.get("revision");
+            const record = await store.getRegressionPlan(planId, revRaw !== null ? Number(revRaw) : undefined);
+            if (!record) return send(response, 404, { error: "regression plan not found" });
+            return send(response, 200, { record });
+          }
+          if (rest === "preview" && request.method === "GET") {
+            const preview = await previewPlanFor(root, store, { id: planId });
+            return send(response, 200, { preview });
+          }
+          if (rest === "export" && request.method === "GET") {
+            const revRaw = url.searchParams.get("revision");
+            const record = await store.getRegressionPlan(planId, revRaw !== null ? Number(revRaw) : undefined);
+            if (!record) return send(response, 404, { error: "regression plan not found" });
+            return send(response, 200, {
+              schemaVersion: "1.0",
+              exportedAt: new Date().toISOString(),
+              plan: record.plan,
+              ...(record.sourcePreset ? { sourcePreset: record.sourcePreset } : {}),
+              ...(record.note ? { note: record.note } : {}),
+            });
+          }
+          if (rest === "duplicate" && request.method === "POST") {
+            const input = await body(request);
+            const newId = String(input.newId ?? input.id ?? "").trim();
+            if (!newId) return send(response, 400, { error: "newId is required" });
+            const result = await core.duplicateRegressionPlan(store, planId, newId, {
+              ...(input.name ? { name: String(input.name) } : {}),
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+            });
+            return send(response, 201, result);
+          }
+          if (rest === "archive" && request.method === "POST") {
+            const input = await body(request);
+            const record = await core.archiveRegressionPlan(store, planId, { ...(input.actor ? { actor: String(input.actor) } : {}) });
+            return send(response, 200, { record });
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
+      // ----- Plan executions API -----
+      if (url.pathname === "/api/plan-executions" && request.method === "GET") {
+        const store = await getStore();
+        const executions = await store.listPlanExecutions({
+          ...(url.searchParams.get("plan") ? { planId: url.searchParams.get("plan") } : {}),
+          ...(url.searchParams.get("status") ? { status: url.searchParams.get("status") } : {}),
+          ...(url.searchParams.get("workspaceId") ? { workspaceId: url.searchParams.get("workspaceId") } : {}),
+          limit: Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50)),
+        });
+        return send(response, 200, { executions });
+      }
+      if (url.pathname === "/api/plan-executions" && request.method === "POST") {
+        const input = await body(request);
+        const planId = String(input.planId ?? input.plan ?? "").trim();
+        if (!planId) return send(response, 400, { error: "planId is required" });
+        const store = await getStore();
+        try {
+          const planRecord = await store.getRegressionPlan(planId);
+          if (!planRecord) return send(response, 404, { error: "regression plan not found" });
+          const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID ?? "local");
+          const idempotencyKey = input.idempotencyKey ? String(input.idempotencyKey) : undefined;
+          if (idempotencyKey) {
+            const existing = await store.listPlanExecutions({ workspaceId, idempotencyKey, limit: 5 });
+            const match = existing.find((entry) => entry.planId === planId && entry.planRevision === planRecord.revision);
+            if (match) return send(response, 200, { executionId: match.id, id: match.id, status: match.status, existing: true, execution: match });
+          }
+          if (input.target) {
+            const targetAbs = resolve(root, String(input.target));
+            if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+          }
+          const preview = await previewPlanFor(root, store, { id: planId });
+          if (!preview.ok) return send(response, 400, { error: "plan has blockers", preview });
+          const executionId = String(input.executionId ?? randomUUID());
+          const args = ["plan", "run", planId, "--execution-id", executionId, "--db", storePathFor(root), "--json"];
+          if (idempotencyKey) args.push("--idempotency-key", idempotencyKey);
+          appendPlanRunFlags(args, { ...input, ...(input.target ? { target: resolve(root, String(input.target)) } : {}) });
+          spawnPlanExecution(root, args, executionId);
+          return send(response, 202, { executionId, id: executionId, status: "queued" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      const executionRoute = url.pathname.match(/^\/api\/plan-executions\/([^/]+)(?:\/(cancel|resume|rerun))?$/);
+      if (executionRoute) {
+        const executionId = decodeURIComponent(executionRoute[1]);
+        const action = executionRoute[2] ?? "";
+        const store = await getStore();
+        try {
+          const existing = await store.getPlanExecution(executionId);
+          if (!existing) return send(response, 404, { error: "plan execution not found" });
+          if (action === "" && request.method === "GET") return send(response, 200, { execution: existing });
+          if (action === "cancel" && request.method === "POST") {
+            const input = await body(request);
+            const execution = await core.cancelPlanExecution(store, executionId, {
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+            });
+            const child = PLAN_EXECUTION_PROCESSES.get(executionId);
+            if (child && !child.killed) child.kill("SIGTERM");
+            return send(response, 200, { execution });
+          }
+          if ((action === "resume" || action === "rerun") && request.method === "POST") {
+            const input = await body(request);
+            if (action === "resume" && existing.status === "completed") {
+              return send(response, 409, { error: "execution is already completed" });
+            }
+            if (input.target) {
+              const targetAbs = resolve(root, String(input.target));
+              if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+            }
+            const runInput = { ...input, ...(input.target ? { target: resolve(root, String(input.target)) } : {}) };
+            if (action === "rerun") {
+              const childId = String(input.executionId ?? randomUUID());
+              const args = ["plan", "rerun", executionId, "--db", storePathFor(root), "--json", "--execution-id", childId];
+              if (input.idempotencyKey) args.push("--idempotency-key", String(input.idempotencyKey));
+              for (const jobId of Array.isArray(input.jobIds) ? input.jobIds : []) args.push("--job", String(jobId));
+              appendPlanRunFlags(args, runInput);
+              spawnPlanExecution(root, args, childId);
+              return send(response, 202, { executionId: childId, id: childId, parentExecutionId: executionId, status: "queued" });
+            }
+            const args = ["plan", "resume", executionId, "--db", storePathFor(root), "--json"];
+            appendPlanRunFlags(args, runInput);
+            spawnPlanExecution(root, args, executionId);
+            return send(response, 202, { executionId, id: executionId, status: "queued" });
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
+      // ----- Gate verdicts API -----
+      if (url.pathname === "/api/gate-verdicts" && request.method === "GET") {
+        const store = await getStore();
+        const verdicts = await store.listGateVerdicts({
+          ...(url.searchParams.get("execution") || url.searchParams.get("planExecutionId")
+            ? { planExecutionId: url.searchParams.get("execution") || url.searchParams.get("planExecutionId") }
+            : {}),
+          ...(url.searchParams.get("verdict") ? { verdict: url.searchParams.get("verdict") } : {}),
+          limit: Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50)),
+        });
+        return send(response, 200, { verdicts });
+      }
+      const gateRoute = url.pathname.match(/^\/api\/gate-verdicts\/([^/]+)$/);
+      if (gateRoute && request.method === "GET") {
+        const store = await getStore();
+        const verdict = await store.getGateVerdict(decodeURIComponent(gateRoute[1]));
+        if (!verdict) return send(response, 404, { error: "gate verdict not found" });
+        return send(response, 200, { verdict });
+      }
+
+      // ----- Controlled baseline resolver API -----
+      if (url.pathname === "/api/baselines/resolve" && request.method === "GET") {
+        const store = await getStore();
+        try {
+          const runId = url.searchParams.get("runId");
+          if (runId) {
+            const run = await store.getRun(runId);
+            if (!run) return send(response, 404, { error: "run not found" });
+            const resolution = await core.resolveBaselineForRun(store, run);
+            return send(response, 200, { resolution });
+          }
+          const scope = scopeFromInput(Object.fromEntries(url.searchParams.entries()));
+          if (!scope) return send(response, 400, { error: "runId or workspaceId, subjectId, axis, suiteId, fingerprint are required" });
+          const scopeKey = core.baselineScopeKey(scope);
+          const active = await store.getActiveBaseline(scopeKey);
+          if (active) {
+            const run = await store.getRun(active.runId);
+            if (!run) {
+              const blockers = [`active baseline run ${active.runId} is missing from the store`];
+              return send(response, 200, { resolution: { status: "incompatible", scopeKey, scope, baseline: active, reason: blockers[0], blockers } });
+            }
+            const control = run.manifest.control;
+            if (!control || !core.controlMatchesScope(control, scope)) {
+              const blockers = ["active baseline manifest does not match the controlled-input fingerprint"];
+              return send(response, 200, { resolution: { status: "incompatible", scopeKey, scope, baseline: active, baselineRun: run, reason: blockers[0], blockers } });
+            }
+            if (run.status !== "completed") {
+              const blockers = [`active baseline run status is ${run.status}`];
+              return send(response, 200, { resolution: { status: "incompatible", scopeKey, scope, baseline: active, baselineRun: run, reason: blockers[0], blockers } });
+            }
+            return send(response, 200, { resolution: { status: "resolved", scopeKey, scope, baseline: active, baselineRun: run, blockers: [] } });
+          }
+          const runs = await store.listRuns({ limit: 1000 });
+          const suggestions = runs
+            .filter((run) => run.status === "completed" && run.manifest.control && core.controlMatchesScope(run.manifest.control, scope))
+            .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+            .slice(0, 5)
+            .map((run) => ({ runId: run.runId, startedAt: run.startedAt, status: run.status }));
+          const reason = "no approved baseline exists for this controlled-input fingerprint";
+          return send(response, 200, { resolution: { status: "missing", scopeKey, scope, reason, blockers: [reason], suggestions } });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if ((url.pathname === "/api/baselines/approve" || url.pathname === "/api/baselines/promote") && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const scope = scopeFromInput(input, false);
+          const hasExplicitScope = Boolean(scope && scope.workspaceId && scope.subjectId && scope.axis && scope.suiteId && scope.fingerprint);
+          const runId = String(input.runId ?? "").trim();
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+          const reason = String(input.reason ?? "");
+          if (!reason.trim()) return send(response, 400, { error: "reason is required" });
+          if (!runId) return send(response, 400, { error: "runId is required" });
+          const baseInput = {
+            actor,
+            reason,
+            ...(runId ? { runId } : {}),
+            ...(input.label ? { label: String(input.label) } : {}),
+            ...(input.note ? { note: String(input.note) } : {}),
+            ...(input.expectedActiveId !== undefined ? { expectedActiveId: input.expectedActiveId === null ? undefined : String(input.expectedActiveId) } : {}),
+            ...(input.requirePassingChecks !== undefined ? { requirePassingChecks: input.requirePassingChecks !== false } : {}),
+          };
+          let result;
+          if (hasExplicitScope) {
+            result = url.pathname.endsWith("/promote")
+              ? await core.promoteBaseline(store, { ...baseInput, runId, scope })
+              : await core.approveBaseline(store, { ...baseInput, runId, scope });
+          } else {
+            result = url.pathname.endsWith("/promote")
+              ? await core.promoteBaselineForRun(store, { ...baseInput, runId })
+              : await core.approveBaselineForRun(store, { ...baseInput, runId });
+          }
+          return send(response, 200, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/baselines/rollback" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          let scope = scopeFromInput(input, true);
+          if (!scope && input.scopeKey) {
+            const active = await store.getActiveBaseline(String(input.scopeKey));
+            if (!active) return send(response, 404, { error: "no active baseline exists for this scope" });
+            scope = core.baselineScopeFromRecord(active);
+          }
+          if (!scope) return send(response, 400, { error: "scope or scopeKey is required" });
+          const result = await core.rollbackBaseline(store, {
+            scope,
+            actor: String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner"),
+            reason: String(input.reason ?? ""),
+            ...(input.toBaselineId ? { toBaselineId: String(input.toBaselineId) } : {}),
+            ...(input.toRunId ? { toRunId: String(input.toRunId) } : {}),
+            ...(input.expectedActiveId !== undefined ? { expectedActiveId: String(input.expectedActiveId) } : {}),
+          });
+          return send(response, 200, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/baselines/history" && request.method === "GET") {
+        const store = await getStore();
+        const scopeKey = url.searchParams.get("scopeKey");
+        if (!scopeKey) return send(response, 400, { error: "scopeKey is required" });
+        return send(response, 200, await core.baselineHistory(store, scopeKey));
+      }
+      if (url.pathname === "/api/baselines/show" && request.method === "GET") {
+        const store = await getStore();
+        const scopeKey = url.searchParams.get("scopeKey");
+        if (scopeKey) {
+          return send(response, 200, await core.baselineHistory(store, scopeKey));
+        }
+        const scope = scopeFromInput(Object.fromEntries(url.searchParams.entries()), true);
+        if (!scope) return send(response, 400, { error: "scopeKey or a complete scope is required" });
+        return send(response, 200, await core.baselineHistory(store, core.baselineScopeKey(scope)));
+      }
+
+      // ----- Regression triage API -----
+      if (url.pathname === "/api/regression-triage" && request.method === "GET") {
+        const store = await getStore();
+        const status = url.searchParams.get("status");
+        const queue = await core.regressionTriageQueue(store, {
+          ...(status ? { status } : {}),
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 200) || 200)),
+        });
+        return send(response, 200, queue);
+      }
+      const triageRoute = url.pathname.match(/^\/api\/regression-triage\/([^/]+)$/);
+      if (triageRoute && (request.method === "GET" || request.method === "PATCH" || request.method === "POST")) {
+        const regressionId = decodeURIComponent(triageRoute[1]);
+        const store = await getStore();
+        try {
+          if (request.method === "GET") {
+            return send(response, 200, await core.ensureRegressionTriage(store, regressionId));
+          }
+          const input = await body(request);
+          const result = await core.triageRegression(store, regressionId, input);
+          return send(response, 200, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
       if (url.pathname === "/api/health" && request.method === "GET" && !url.searchParams.get("target")) {
         return send(response, 200, { ok: true, data: { ok: true } });
       }
@@ -2961,6 +3647,7 @@ async function listResultsFor(root, enriched = false) {
       let targetAdapter;
       let suiteHash;
       let gitSha;
+      let control;
       try {
         const manifest = await jsonFile(join(root, "results", entry.name, "manifest.json"));
         source = manifest.source;
@@ -2972,6 +3659,7 @@ async function listResultsFor(root, enriched = false) {
         targetAdapter = manifest.target?.adapter;
         suiteHash = manifest.suiteHash;
         gitSha = manifest.gitSha;
+        control = manifest.control;
       } catch {
         // Optional for older bundles.
       }
@@ -2987,6 +3675,7 @@ async function listResultsFor(root, enriched = false) {
         ...(enriched && targetAdapter ? { targetAdapter } : {}),
         ...(enriched && suiteHash ? { suiteHash } : {}),
         ...(enriched && gitSha ? { gitSha } : {}),
+        ...(enriched && control ? { control } : {}),
         ...(links[entry.name]?.profileId ? { profileId: links[entry.name].profileId } : {}),
       });
     } catch {

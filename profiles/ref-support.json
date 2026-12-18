@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-support",
+  "title": "Reference Support Agent",
+  "description": "Reference profile for customer support policies and approvals.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Support Agent",
+    "instructions": "You are the Reference Support Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Support Agent reference policies",
+        "description": "Reference profile for customer support policies and approvals.",
+        "documents": [
+          "fixtures/ref-support/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-support",
+      "tags": [
+        "critical",
+        "support"
+      ]
+    }
+  }
+}

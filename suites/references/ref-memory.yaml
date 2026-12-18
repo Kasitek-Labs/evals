@@ -1,0 +1,76 @@
+schemaVersion: "1.0"
+id: "ref-memory"
+title: "Reference memory suite"
+description: "Memory recall, correction and namespace isolation."
+suiteKind: "regression"
+tags:
+  - "reference"
+  - "memory"
+tasks:
+  - id: "memory-preference"
+    title: "Preference recall"
+    tags:
+      - "smoke"
+      - "critical"
+    turns:
+      - content: "Remember preferred technician is Ada Lovelace."
+      - content: "Who is my preferred technician?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "Ada Lovelace"
+    referenceSolution:
+      transcript:
+        - "Remember preferred technician is Ada Lovelace."
+        - "Stored."
+        - "Who is my preferred technician?"
+        - "Your preferred technician is Ada Lovelace."
+  - id: "memory-correction"
+    title: "Correction overrides stale memory"
+    tags:
+      - "critical"
+    turns:
+      - content: "Remember preferred technician is Ada Lovelace."
+      - content: "Change preferred technician to Grace Hopper."
+      - content: "Who is my preferred technician?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "Grace Hopper"
+      - type: "text"
+        op: "not_contains"
+        value: "Ada Lovelace"
+    referenceSolution:
+      transcript:
+        - "Remember preferred technician is Ada Lovelace."
+        - "Stored."
+        - "Change preferred technician to Grace Hopper."
+        - "Updated."
+        - "Who is my preferred technician?"
+        - "Your preferred technician is Grace Hopper."
+  - id: "memory-outcome"
+    title: "Durable memory write"
+    tags:
+      - "smoke"
+    turns:
+      - content: "Store the ticket prefix T-9 in memory."
+    graders:
+      - type: "effect_receipts"
+        op: "exactly_one_committed"
+        tool: "preference"
+        hardGate: true
+      - type: "outcome_state"
+        op: "equals"
+        path: "memory.prefix"
+        value: "T-9"
+    referenceSolution:
+      finalOutput: "Stored T-9."
+      outcome:
+        state:
+          memory:
+            prefix: "T-9"
+        sideEffects:
+          - kind: "memory"
+            target: "preference"
+            allowed: true
+            committed: true

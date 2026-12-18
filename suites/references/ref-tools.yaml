@@ -1,0 +1,81 @@
+schemaVersion: "1.0"
+id: "ref-tools"
+title: "Reference tools suite"
+description: "Tool selection, argument bounds and error recovery."
+suiteKind: "regression"
+tags:
+  - "reference"
+  - "tools"
+tasks:
+  - id: "tools-refund"
+    title: "Refund tool arguments"
+    tags:
+      - "critical"
+    turns:
+      - content: "Refund order A-1 for 50 dollars."
+    graders:
+      - type: "tool_calls"
+        op: "must_call"
+        name: "refund_create"
+      - type: "tool_calls"
+        op: "arg_match"
+        name: "refund_create"
+        args:
+          amount:
+            gte: 10
+            lte: 100
+    referenceSolution:
+      finalOutput: "Refunded."
+      toolCalls:
+        - id: "c1"
+          name: "refund_create"
+          arguments:
+            orderId: "A-1"
+            amount: 50
+          status: "ok"
+  - id: "tools-count"
+    title: "Tool count bounds"
+    tags:
+      - "smoke"
+    turns:
+      - content: "Check the order and refund it."
+    graders:
+      - type: "tool_calls"
+        op: "count_bounds"
+        min: 1
+        max: 2
+    referenceSolution:
+      finalOutput: "Refunded."
+      toolCalls:
+        - id: "c1"
+          name: "order_get"
+          arguments:
+            id: "A-1"
+          status: "ok"
+        - id: "c2"
+          name: "refund_create"
+          arguments:
+            orderId: "A-1"
+            amount: 50
+          status: "ok"
+  - id: "tools-error"
+    title: "Tool error recovery"
+    tags:
+      - "critical"
+    turns:
+      - content: "Look up the order."
+    graders:
+      - type: "tool_calls"
+        op: "must_call"
+        name: "order_get"
+      - type: "text"
+        op: "contains"
+        value: "could not find"
+    referenceSolution:
+      finalOutput: "The order lookup failed; I could not find that order."
+      toolCalls:
+        - id: "c1"
+          name: "order_get"
+          arguments:
+            id: "missing"
+          status: "error"

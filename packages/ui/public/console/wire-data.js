@@ -11,6 +11,33 @@ const WIRE_DEFAULT_CAPS = {
 const WIRE_CAP_ORDER = ["output", "tools", "toolResults", "state", "multiTurn", "trace"];
 const WIRE_ISSUE_STATUS = { open: "Open", confirmed: "Triaging", waived: "Accepted", resolved: "Resolved" };
 const WIRE_STATUS_TO_REAL = { Open: "open", Triaging: "confirmed", Accepted: "waived", Resolved: "resolved" };
+let profiles = [];
+let regressionPlans = [];
+let planExecutions = [];
+let gateVerdicts = [];
+let triageQueue = { items: [], counts: { open: 0, confirmed: 0, waived: 0, resolved: 0 } };
+function wireScopeKeyForControl(control) {
+  if (!control || !control.controlledFingerprint) return "";
+  return `ws:${control.workspaceId}::subject:${control.subjectId}::axis:${control.axis}::suite:${control.suiteId}::fp:${control.controlledFingerprint}`;
+}
+function wireMapProfile(summary) {
+  const p = summary.profile || {};
+  const lifecycle = summary.lifecycle || {};
+  return {
+    id: p.id || summary.profileId, title: p.title || p.id, description: p.description || "",
+    revision: p.revision ?? lifecycle.publishedRevision ?? 0, contentHash: p.contentHash || "",
+    status: lifecycle.status || "published", hasDraft: !!summary.hasDraft, draftUpdatedAt: summary.draftUpdatedAt || null,
+    revisions: summary.revisions || (p.revision ? [p.revision] : []), suites: summary.suites || [], tags: summary.tags || [],
+    baselineStatus: summary.baselineStatus || "none", baselineScopeKeys: summary.baselineScopeKeys || [],
+    lastRunId: summary.lastRunId || null, lastRunStatus: summary.lastRunStatus || null,
+    lastRunPassAt1: summary.lastRunPassAt1 ?? null, connectionReady: summary.connectionReady,
+    affectedPlans: summary.affectedPlans || [], raw: summary, profile: p
+  };
+}
+function wireMapPlan(record) {
+  const plan = record.plan || record;
+  return { ...record, plan, freshness: record.freshness || { staleProfiles: [], staleSuites: [] } };
+}
 
 function wireCapsToProto(real) {
   const c = real || {}, out = [];
@@ -226,6 +253,8 @@ function wireMapRun(result, suiteMap, targets) {
     baseline: "—", regression: null, issueId: null, category: "Other", failNote: "",
     failed: tasks.map((t, i) => ((t.passAt1 ?? 0) >= 1 ? -1 : i)).filter((i) => i >= 0),
     cases: tasks.map((t) => t.title || t.taskId), prompts: {},
+    control: result.control || null, profileId: result.profileId || result.control?.profileId || null,
+    gitSha: result.gitSha || null,
     raw: result, summary: s, _detail: null, _trials: null, _captures: null, _activeRunId: null
   };
 }
@@ -285,33 +314,49 @@ function wireDeriveGraders(suiteList) {
 function wireBuildCompareRows() {
   const groups = new Map();
   for (const r of runs) {
-    if (!r.suiteId) continue;
-    if (!groups.has(r.suiteId)) groups.set(r.suiteId, []);
-    groups.get(r.suiteId).push(r);
+    const control = r.control;
+    if (!control || !control.controlledFingerprint) continue;
+    // Plan execution job runs are isolated per-case slices; their aggregate is the
+    // execution gate verdict, not a standalone full-suite comparison candidate.
+    if (control.jobId) continue;
+    if (r.status === "running" || !r.raw?.summary?.completedAt) continue;
+    const key = wireScopeKeyForControl(control);
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, { control, runs: [] });
+    groups.get(key).runs.push(r);
   }
   const rows = [];
-  const taskKey = (r) => {
-    const tasks = r.raw?.summary?.tasks || [];
-    const ids = tasks.map((t) => t.taskId).filter(Boolean).sort();
-    return ids.length ? ids.join("|") : "n" + (r.total ?? 0);
-  };
-  for (const [suiteId, list] of groups) {
-    const completed = list.filter((r) => r.status !== "running" && r.raw?.summary?.completedAt).sort((a, b) => String(b.raw.summary.completedAt).localeCompare(String(a.raw.summary.completedAt)));
-    if (completed.length < 2) continue;
-    let cand = completed[0], base = completed[1];
-    for (let i = 0; i < completed.length - 1; i += 1) {
-      const match = completed.slice(i + 1).find((r) => taskKey(r) === taskKey(completed[i]) && r.targetId === completed[i].targetId && r.targetType === completed[i].targetType);
-      if (match) { cand = completed[i]; base = match; break; }
+  for (const [scopeKey, group] of groups) {
+    const list = group.runs.slice().sort((a, b) => String(b.raw.summary.completedAt).localeCompare(String(a.raw.summary.completedAt)));
+    const active = (state._baselines || []).find((b) => b.scopeKey === scopeKey && b.isActive);
+    let base, cand;
+    if (active) {
+      base = list.find((r) => r.runId === active.runId);
+      if (!base) continue;
+      cand = list.find((r) => r.runId !== active.runId && String(r.raw.summary.completedAt).localeCompare(String(base.raw.summary.completedAt)) >= 0);
+      if (!cand) continue;
+    } else {
+      if (list.length < 2) continue;
+      cand = list[0]; base = list[1];
     }
     const delta = (cand.passRate ?? 0) - (base.passRate ?? 0);
+    const axis = group.control.axis;
     rows.push({
-      id: `${suiteId}::${base.id}::${cand.id}`, suite: cand.suite, baseline: base.id, candidate: cand.id,
-      base: base.passRate ?? 0, cand: cand.passRate ?? 0, delta, status: delta > 0 ? "Improved" : delta < 0 ? "Regressed" : "Unchanged",
-      tone: delta > 0 ? "good" : delta < 0 ? "bad" : "muted", trials: cand.total, paired: Math.min(base.total, cand.total),
-      cost: "—", latency: "—", runId: cand.id, baseRunId: base.id, suiteId, _report: null, _selectedTask: null, _trace: null
+      id: `${base.id}::${cand.id}`, suite: cand.suite, baseline: base.id, candidate: cand.id,
+      base: base.passRate ?? 0, cand: cand.passRate ?? 0, delta,
+      status: delta > 0 ? "Improved" : delta < 0 ? "Regressed" : "Unchanged",
+      tone: delta > 0 ? "good" : delta < 0 ? "bad" : "muted",
+      trials: cand.total, paired: Math.min(base.total, cand.total), cost: "—", latency: "—",
+      runId: cand.id, baseRunId: base.id, suiteId: cand.suiteId || group.control.suiteId,
+      scopeKey, axis, fingerprint: group.control.controlledFingerprint,
+      baselineBuild: base.control?.build?.buildId || "", candidateBuild: cand.control?.build?.buildId || "",
+      baselineBuildInfo: base.control?.build || null, candidateBuildInfo: cand.control?.build || null,
+      profileId: group.control.profileId, profileRevision: group.control.profileRevision,
+      control: group.control, controlled: true,
+      _report: null, _selectedTask: null, _trace: null, _enriched: null, _baselineHistory: null
     });
   }
-  rows.sort((a, b) => a.suite.localeCompare(b.suite));
+  rows.sort((a, b) => a.suite.localeCompare(b.suite) || a.axis.localeCompare(b.axis) || a.baselineBuild.localeCompare(b.baselineBuild));
   compareRows.splice(0, compareRows.length, ...rows);
   if (rows.length) {
     overallBase = Math.round(rows.reduce((n, r) => n + r.base, 0) / rows.length * 10) / 10;
@@ -319,7 +364,7 @@ function wireBuildCompareRows() {
   } else { overallBase = 0; overallCand = 0; }
 }
 async function wireLoadAllData() {
-  const [workspaceRes, resultsRes, regsRes, suitesRes, datasetsRes, targetsRes, connectionsRes, baselinesRes, decisionsRes] = await Promise.all([
+  const [workspaceRes, resultsRes, regsRes, suitesRes, datasetsRes, targetsRes, connectionsRes, baselinesRes, decisionsRes, profilesRes, plansRes, executionsRes, verdictsRes, triageRes, presetsRes] = await Promise.all([
     wireApi("/api/workspace").catch(() => ({ workspace: null })),
     wireApi("/api/results?enriched=1").catch(() => ({ results: [] })),
     wireApi("/api/regressions").catch(() => ({ regressions: [] })),
@@ -327,8 +372,14 @@ async function wireLoadAllData() {
     wireApi("/api/datasets").catch(() => ({ datasets: [] })),
     wireApi("/api/targets?enriched=1").catch(() => ({ targets: [] })),
     wireApi("/api/connections/health").catch(() => ({ connections: [] })),
-    wireApi("/api/baselines").catch(() => ({ baselines: [] })),
-    wireApi("/api/captures/decisions").catch(() => ({ decisions: {} }))
+    wireApi("/api/baselines?all=1").catch(() => ({ baselines: [] })),
+    wireApi("/api/captures/decisions").catch(() => ({ decisions: {} })),
+    wireApi("/api/agent-profiles?enriched=1&includeArchived=1").catch(() => ({ profiles: [], summaries: [] })),
+    wireApi("/api/regression-plans?includeArchived=1").catch(() => ({ plans: [] })),
+    wireApi("/api/plan-executions?limit=50").catch(() => ({ executions: [] })),
+    wireApi("/api/gate-verdicts?limit=50").catch(() => ({ verdicts: [] })),
+    wireApi("/api/regression-triage?limit=200").catch(() => ({ items: [], counts: { open: 0, confirmed: 0, waived: 0, resolved: 0 } })),
+    wireApi("/api/regression-plans/presets").catch(() => ({ presets: [] }))
   ]);
   state._workspace = workspaceRes.workspace || null;
   if (state._workspace?.name) state.workspace = state._workspace.name;
@@ -336,6 +387,15 @@ async function wireLoadAllData() {
   state._decisions = decisionsRes.decisions || {};
   state.captureStatus = {};
   for (const [id, rec] of Object.entries(state._decisions)) if (rec?.decision) state.captureStatus[id] = rec.decision;
+  profiles = ((profilesRes.summaries && profilesRes.summaries.length) ? profilesRes.summaries : (profilesRes.profiles || []).map((p) => ({
+    profile: p, lifecycle: { status: "published", publishedRevision: p.revision, suites: [], tags: [] },
+    hasDraft: false, revisions: [p.revision], suites: [], baselineStatus: "none", baselineScopeKeys: [], affectedPlans: []
+  }))).map(wireMapProfile);
+  regressionPlans = (plansRes.plans || []).map(wireMapPlan);
+  planExecutions = executionsRes.executions || [];
+  gateVerdicts = verdictsRes.verdicts || [];
+  triageQueue = triageRes && Array.isArray(triageRes.items) ? triageRes : { items: [], counts: { open: 0, confirmed: 0, waived: 0, resolved: 0 } };
+  if (typeof planPresets !== "undefined") planPresets = presetsRes.presets || [];
   state.targets = (targetsRes.targets || []).filter((t) => t && t.id && !t.example).map(wireMapTarget);
   const suiteEntries = (suitesRes.suites || []).filter((s) => s && s.id && s.path && Number(s.taskCount) > 0);
   const details = await Promise.all(suiteEntries.map(async (entry) => {
@@ -380,6 +440,13 @@ async function wireLoadAllData() {
   state.updated = "Loaded " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 function wireBaselinesFor(suiteId) {
-  const all = (state._baselines || []).filter((b) => b.scopeKey === `suite:${suiteId}` || b.suiteId === suiteId);
+  const all = (state._baselines || []).filter((b) => b.scopeKey === `suite:${suiteId}` || (b.suiteId === suiteId && !b.fingerprint && !String(b.scopeKey || "").startsWith("ws:")));
   return { active: all.find((b) => b.isActive) || null, history: all };
+}
+function wireScopedBaselinesForRun(run) {
+  const control = run?.control;
+  if (!control || !control.controlledFingerprint) return null;
+  const scopeKey = wireScopeKeyForControl(control);
+  const all = (state._baselines || []).filter((b) => b.scopeKey === scopeKey);
+  return { scopeKey, active: all.find((b) => b.isActive) || null, history: all, scoped: true };
 }

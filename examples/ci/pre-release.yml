@@ -1,0 +1,76 @@
+name: Evals pre-release gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Candidate Agents build ID
+        required: true
+        type: string
+      agents_version:
+        description: Agents version
+        required: true
+        type: string
+      runtime_version:
+        description: Runtime version
+        required: false
+        type: string
+      image_digest:
+        description: Container image digest
+        required: false
+        type: string
+
+jobs:
+  plan-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Import and validate the full release plan
+        run: |
+          pnpm exec evals plan import examples/plans/full-release.json --json
+          pnpm exec evals plan validate plan-full-release
+      - name: Run the full release plan against the candidate build
+        env:
+          EVALS_RESULTS_DIR: ${{ github.workspace }}/results
+          BUILD_ID: ${{ inputs.build_id }}
+          AGENTS_VERSION: ${{ inputs.agents_version }}
+          RUNTIME_VERSION: ${{ inputs.runtime_version }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          args=(
+            plan run plan-full-release
+            --target targets/fixture.yaml
+            --build-id "$BUILD_ID"
+            --build-version "$AGENTS_VERSION"
+            --build-component "agents=$AGENTS_VERSION"
+            --actor "github-actions"
+            --idempotency-key "release-${BUILD_ID}"
+            --json
+          )
+          if [ -n "$RUNTIME_VERSION" ]; then
+            args+=(--build-runtime-version "$RUNTIME_VERSION" --build-component "runtime=$RUNTIME_VERSION")
+          fi
+          if [ -n "$IMAGE_DIGEST" ]; then
+            args+=(--build-image-digest "$IMAGE_DIGEST")
+          fi
+          set +e
+          pnpm exec evals "${args[@]}" > release-result.json
+          code=$?
+          cat release-result.json
+          exit "$code"
+      - name: Publish release gate summary and restricted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-pre-release
+          path: |
+            release-result.json
+            results/runs/**
+          retention-days: 90

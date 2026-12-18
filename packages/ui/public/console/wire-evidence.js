@@ -102,10 +102,15 @@ async function previewReport(run) {
       '<div class="modal-actions">' + btn("Close", "closeBox()", "btn") + btn(i("Download") + "Download summary.json", "closeBox();exportReport(runById('" + run.id + "'))", "btn primary") + "</div>", "wide");
   } catch (e) { toast("Preview failed: " + e.message); }
 }
-function wireRunBaselines(run) { return wireBaselinesFor(run.suiteId); }
+function wireRunBaselines(run) { return wireScopedBaselinesForRun(run) || wireBaselinesFor(run.suiteId); }
 function wireOpenIssuesForRun(run) { return issues.filter((x) => x.candidateRunId === run.runId && x.status !== "Resolved"); }
 function confirmPromoteModal() {
   const run = evidenceRun(); if (!run) return;
+  const scoped = wireScopedBaselinesForRun(run);
+  if (scoped) {
+    wireOpenControlledPromote(run.runId, scoped.scopeKey, `${run.control?.profileId || "profile"}@r${run.control?.profileRevision ?? "?"} · ${run.control?.build?.buildId || run.id.slice(0, 12)}`);
+    return;
+  }
   const bl = wireBaselinesFor(run.suiteId), active = bl.active;
   openModal(modalHead("Promote suite baseline", "Create a new active baseline snapshot for " + run.suite + ".") +
     '<div class="callout warn" style="margin-bottom:13px">' + i("AlertTriangle") + "<div><strong>Scope: suite " + esc(run.suiteId) + " only.</strong> Other suites keep their own active baselines.</div></div>" +
@@ -117,12 +122,13 @@ function confirmPromoteModal() {
 }
 async function promoteScoped() {
   const run = evidenceRun(); if (!run) return;
+  if (wireScopedBaselinesForRun(run)) { toast("Controlled runs must be promoted through the scoped baseline resolver"); return; }
   const label = ($("baseline-label")?.value || "").trim() || run.id.slice(0, 18);
   const note = ($("baseline-note")?.value || "").trim();
   try {
     await wireApi("/api/baselines", { method: "POST", body: { suiteId: run.suiteId, runId: run.runId, label, ...(note ? { note } : {}) } });
     closeBox();
-    const res = await wireApi("/api/baselines");
+    const res = await wireApi("/api/baselines?all=1");
     state._baselines = res.baselines || [];
     toast("Suite baseline promoted · " + label);
     render();
@@ -130,12 +136,14 @@ async function promoteScoped() {
 }
 async function rollbackBaseline() {
   const run = evidenceRun(); if (!run) return;
+  const scoped = wireScopedBaselinesForRun(run);
+  if (scoped) { wireOpenControlledRollback(scoped.scopeKey); return; }
   const bl = wireBaselinesFor(run.suiteId);
   const prev = bl.history.find((b) => b.id !== bl.active?.id);
   if (!prev) { toast("No previous baseline in this suite's history"); return; }
   try {
     await wireApi("/api/baselines", { method: "POST", body: { suiteId: run.suiteId, runId: prev.runId, label: prev.label || String(prev.runId).slice(0, 8), note: "Rolled back from " + (bl.active?.label || bl.active?.runId || "current baseline") } });
-    const res = await wireApi("/api/baselines"); state._baselines = res.baselines || [];
+    const res = await wireApi("/api/baselines?all=1"); state._baselines = res.baselines || [];
     toast("Rolled back to " + (prev.label || String(prev.runId).slice(0, 8)));
     render();
   } catch (e) { toast("Rollback failed: " + e.message); }

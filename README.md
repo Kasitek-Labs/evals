@@ -140,10 +140,35 @@ Evals can target any HTTP service, CLI process, or model, and can also connect t
 | [KasiTek Execution](https://github.com/Kasitek-Labs/execution) | Durable execution, scheduling, and workload management. |
 | [KasiTek Agents](https://github.com/Kasitek-Labs/agents) | Self-hostable platform for deploying, managing, and operating AI agents. |
 
+## Agent profiles, regression plans and controlled comparisons
+
+Evals ships ten synthetic reference profiles (`profiles/ref-*.json`) and matching suites
+(`suites/references/ref-*.yaml`) for controlled Agents platform-release and single-agent-change
+regressions. Save a versioned regression plan, preview its matrix, run isolated jobs and decide a
+Pass / Fail / Inconclusive gate with explicit, scoped baselines. No credentials are needed on the
+deterministic fixture target.
+
+```bash
+pnpm build
+pnpm exec evals plan create --preset quick-smoke --id plan-quick-smoke
+pnpm exec evals plan validate plan-quick-smoke
+pnpm exec evals plan baseline plan-quick-smoke --target targets/fixture.yaml --build-id build-A --json
+# Approve each initial baseline run explicitly, then:
+pnpm exec evals plan run plan-quick-smoke --target targets/fixture.yaml --build-id build-A --json
+pnpm exec evals gate list --json
+pnpm exec evals triage list --json
+```
+
+Open the wired console at `/console/` for Profiles → Plans → Run → Compare → Triage. The legacy
+profile-first UI remains at `/`. See [Regression plans and controlled comparisons](docs/regression-plans.md)
+for the full quickstart, presets, baseline scope, gate rules, API/CLI reference, CI examples and
+scheduling/retention/recovery guidance.
+
 ## Documentation
 
 - [Architecture](docs/architecture.md)
 - [Contracts and schemas](docs/contracts.md)
+- [Regression plans and controlled comparisons](docs/regression-plans.md)
 - [Run results](results/README.md)
 - [Security policy](SECURITY.md)
 

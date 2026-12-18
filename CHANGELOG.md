@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agent profile lifecycle: draft/publish immutable revisions, diff/restore, duplicate, archive/unarchive, suite attachment, organization tags, affected-plan lookup, deploy preflight and conflict-aware import policy.
+- Controlled comparison manifests (`RunControlManifest`): workspace/subject/axis/plan/profile/suite/case/grader/fixture/model/sampling/policy/build fingerprinting for platform-release and agent-change axes.
+- Scoped baseline resolver, initial approval, reviewed promotion, rollback and audit history keyed by controlled-input fingerprint with optimistic concurrency guards.
+- Saved/versioned regression plans with matrix preview, quick-smoke/full-release/memory-runtime-tools/model-change/nightly presets, export/import, duplicate and archive; isolated plan execution with attempts, cancellation, resume, targeted reruns, idempotency keys, infra retries and spend limits.
+- Pass/Fail/Inconclusive gate verdicts with coverage, unavailable-evidence separation, mandatory/critical cases, cost/latency budgets and flaky confirmation; regression triage queue with audited transitions.
+- Wired console pages for Profiles, Regression plans, controlled Compare and Triage; additive release API routes; CLI verbs for profile lifecycle, plans, gates, triage and scoped baselines.
+- Ten synthetic reference profiles and suites with fixture policies, negative controls, CI examples and `docs/regression-plans.md`.
 - Stored agent profiles with portable bundles: profiles and deployment history in `EvalStore` (SQLite/Postgres), knowledge-base documents in the artifact store by content hash, folder/zip bundle import/export with checksum and secret-value guards, and idempotent migration of workspace `profiles/` files.
 - Manual agent-profile builder in the UI (basics, tools and credential slots, knowledge uploads, limits/session policy, feature requirements) with live validation.
 - Credential-aware profile deploys: preflight checklist (server features, tool refs, credential slots, documents), deploy-time secret prompts that are never persisted, deployment records with drift detection, and deployment audit in the UI and `evals profile deployments`.

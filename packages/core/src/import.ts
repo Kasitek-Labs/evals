@@ -28,7 +28,9 @@ export async function importBundle(store: EvalStore, bundleDir: string): Promise
   });
   const record: StoredRunRecord = {
     runId: manifest.runId,
-    ...(manifest.runtime?.agent?.profileId ? { profileId: manifest.runtime.agent.profileId } : {}),
+    ...(manifest.runtime?.agent?.profileId ?? manifest.control?.profileId
+      ? { profileId: manifest.runtime?.agent?.profileId ?? manifest.control?.profileId }
+      : {}),
     suiteId: suite.id,
     suiteHash: hash,
     targetId: manifest.target.id,

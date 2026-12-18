@@ -15,16 +15,19 @@
     "test": "pnpm -r build && vitest run",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "check:engine-consumer": "node scripts/check-engine-consumer.mjs",
-    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test && pnpm check:engine-consumer && pnpm validate:smoke && pnpm validate:templates && pnpm validate:regression && pnpm validate:memory",
+    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm test && pnpm check:engine-consumer && pnpm validate:smoke && pnpm validate:templates && pnpm validate:regression && pnpm validate:memory && pnpm validate:references",
     "ui": "pnpm build && node packages/ui/server.mjs",
     "clean": "rm -rf packages/*/dist coverage",
     "validate:smoke": "node packages/cli/dist/cli.js validate suites/smoke/smoke.yaml",
     "validate:templates": "node packages/cli/dist/cli.js validate suites/templates/templates.yaml",
     "validate:regression": "node packages/cli/dist/cli.js validate suites/kasitek-regression/kasitek-regression.yaml",
     "validate:memory": "node scripts/validate-memory-scenarios.mjs suites/memory/multi-session-scenarios.json",
-    "validate:memory-release": "node scripts/validate-memory-release-evidence.mjs evidence/memory-release/evidence.json --json"
+    "validate:memory-release": "node scripts/validate-memory-release-evidence.mjs evidence/memory-release/evidence.json --json",
+    "validate:references": "node scripts/validate-reference-profiles.mjs",
+    "rehearse:plans": "node scripts/rehearse-release-plans.mjs"
   },
   "devDependencies": {
+    "@kasitek/evals-cli": "workspace:*",
     "@types/node": "^24.10.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",

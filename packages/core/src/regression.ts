@@ -18,6 +18,7 @@ import type {
 } from "@kasitek/evals-contracts";
 import { averageDimensions } from "./dimensions.js";
 import { failureBuckets } from "./failure.js";
+import { buildFingerprint, buildInfoFromRun, compareControlManifests } from "./manifest.js";
 import { fishersExactPValue, percentile, wilsonInterval } from "./stats.js";
 import type { EvalStore, HygieneFilter } from "./store/types.js";
 
@@ -37,7 +38,8 @@ const VARIABLE_ALLOWED_DIFFS: Record<ExperimentalVariable, readonly string[]> = 
   model: ["model"],
   target: ["targetId", "targetAdapter", "model", "toolsHash"],
   prompt: ["promptHash"],
-  agent: ["agentVersion", "profileId"],
+  agent: ["agentVersion", "profileId", "profileRevision", "profileContentHash", "promptHash", "toolsHash", "model"],
+  platform: ["platformBuild", "buildId"],
 };
 
 function costLatencySide(trials: readonly TrialResult[]): CostLatencySide {
@@ -55,6 +57,17 @@ function controlledAssessment(
   missingPairs: string[],
   options: AnalyzeRegressionOptions,
 ): ControlledComparison {
+  const manifestControl = compareControlManifests(baseline, candidate);
+  if (manifestControl) {
+    if (missingPairs.length > 0) {
+      return {
+        ...manifestControl,
+        controlled: false,
+        blockers: [...manifestControl.blockers, `unpaired cases: ${missingPairs.join(", ")}`],
+      };
+    }
+    return manifestControl;
+  }
   const allowed = new Set<string>(options.variable ? VARIABLE_ALLOWED_DIFFS[options.variable] : []);
   const ignorable = new Set(["gitSha", "experimentId"]);
   const blockers: string[] = [];
@@ -176,6 +189,23 @@ function provenanceDiff(
   setDiff(out, "gitSha", baseline.manifest.gitSha, candidate.manifest.gitSha);
   setDiff(out, "experimentId", baseline.manifest.experimentId, candidate.manifest.experimentId);
   setDiff(out, "k", baselineK, candidateK);
+  const beforeBuild = buildInfoFromRun(baseline);
+  const afterBuild = buildInfoFromRun(candidate);
+  const beforeBuildFp = buildFingerprint(beforeBuild);
+  const afterBuildFp = buildFingerprint(afterBuild);
+  if (beforeBuildFp !== afterBuildFp) {
+    out.platformBuild = {
+      baseline: beforeBuild.buildId,
+      candidate: afterBuild.buildId,
+    };
+  }
+  const beforeControl = baseline.manifest.control;
+  const afterControl = candidate.manifest.control;
+  if (beforeControl || afterControl) {
+    setDiff(out, "profileRevision", beforeControl?.profileRevision, afterControl?.profileRevision);
+    setDiff(out, "profileContentHash", beforeControl?.profileContentHash, afterControl?.profileContentHash);
+    setDiff(out, "controlledFingerprint", beforeControl?.controlledFingerprint, afterControl?.controlledFingerprint);
+  }
   return out;
 }
 

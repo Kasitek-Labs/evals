@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-long-context",
+  "title": "Reference Long Context Agent",
+  "description": "Reference profile for long-context recall and transcript limits.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Long Context Agent",
+    "instructions": "You are the Reference Long Context Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Long Context Agent reference policies",
+        "description": "Reference profile for long-context recall and transcript limits.",
+        "documents": [
+          "fixtures/ref-long-context/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-long-context",
+      "tags": [
+        "critical",
+        "long-context"
+      ]
+    }
+  }
+}

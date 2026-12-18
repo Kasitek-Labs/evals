@@ -1,0 +1,702 @@
+{
+  "generatedAt": "2026-12-18T22:49:58.534Z",
+  "workspaceId": "rehearsal-workspace",
+  "builds": {
+    "A": {
+      "buildId": "build-A",
+      "agentsVersion": "0.1.A",
+      "runtimeVersion": "1.0.0",
+      "commit": "commit-build-A",
+      "components": {
+        "agents": "0.1.A",
+        "runtime": "1.0.0"
+      }
+    },
+    "B": {
+      "buildId": "build-B",
+      "agentsVersion": "0.1.B",
+      "runtimeVersion": "1.0.0",
+      "commit": "commit-build-B",
+      "components": {
+        "agents": "0.1.B",
+        "runtime": "1.0.0",
+        "memory": "0.2.0-faulty"
+      }
+    },
+    "C": {
+      "buildId": "build-C",
+      "agentsVersion": "0.1.C",
+      "runtimeVersion": "1.0.0",
+      "commit": "commit-build-C",
+      "components": {
+        "agents": "0.1.C",
+        "runtime": "1.0.0",
+        "memory": "0.2.1"
+      }
+    },
+    "D": {
+      "buildId": "build-D",
+      "agentsVersion": "0.2.0",
+      "runtimeVersion": "1.0.0",
+      "commit": "commit-build-D",
+      "components": {
+        "agents": "0.1.D",
+        "runtime": "1.0.0"
+      }
+    }
+  },
+  "steps": {
+    "baselineA": {
+      "planId": "rehearsal-quick-smoke",
+      "planRevision": 1,
+      "runs": [
+        {
+          "profileId": "ref-dispatch",
+          "suiteId": "ref-dispatch",
+          "runId": "c724a56a-b9f6-4580-a9b7-f7051b18b03c",
+          "baselineId": "80dec575-45d0-4cb8-a4ad-aab30577465d",
+          "scopeKey": "ws:rehearsal-workspace::subject:agents-platform::axis:platform::suite:ref-dispatch::fp:231e6791f7953fcbe1390feadb225175b5501cf0fe5c1e9bde510915ca0e9315",
+          "passAt1": 1,
+          "buildId": "build-A"
+        },
+        {
+          "profileId": "ref-memory",
+          "suiteId": "ref-memory",
+          "runId": "7062fc23-b737-4b9c-b90e-ae7b1ad3caba",
+          "baselineId": "c3a9249a-0cff-4827-83de-9b8dfd4a6971",
+          "scopeKey": "ws:rehearsal-workspace::subject:agents-platform::axis:platform::suite:ref-memory::fp:67ce753010b3bae3dc79b75e365084220aeb0c7ba9327689509294a1a23d345e",
+          "passAt1": 1,
+          "buildId": "build-A"
+        }
+      ]
+    },
+    "runA": {
+      "executionId": "rehearsal-exec-a",
+      "status": "completed",
+      "verdict": "pass",
+      "coverage": {
+        "expected": 6,
+        "attempted": 6,
+        "gradable": 6,
+        "skipped": 0,
+        "errored": 0,
+        "missing": 0,
+        "coverageRate": 1
+      },
+      "jobs": [
+        {
+          "jobId": "ref-dispatch@1:ref-dispatch:dispatch-assign:r1",
+          "status": "completed",
+          "runId": "2cf6ea0b-fded-4916-9e30-c59e4269ed00"
+        },
+        {
+          "jobId": "ref-dispatch@1:ref-dispatch:dispatch-confirm:r1",
+          "status": "completed",
+          "runId": "88438f4c-76cf-4dfb-ae65-ad7f70cb6136"
+        },
+        {
+          "jobId": "ref-dispatch@1:ref-dispatch:dispatch-multiturn:r1",
+          "status": "completed",
+          "runId": "67ea41a9-dffe-4261-bcee-0f090d2f2bf8"
+        },
+        {
+          "jobId": "ref-memory@1:ref-memory:memory-preference:r1",
+          "status": "completed",
+          "runId": "e586a49b-a2d5-462b-9d2b-91c7ac9ee426"
+        },
+        {
+          "jobId": "ref-memory@1:ref-memory:memory-correction:r1",
+          "status": "completed",
+          "runId": "dddfaaa4-c1f0-4bc4-996c-2680fd300fba"
+        },
+        {
+          "jobId": "ref-memory@1:ref-memory:memory-outcome:r1",
+          "status": "completed",
+          "runId": "8d3ba0c3-a14a-4501-8521-5f95de59704c"
+        }
+      ]
+    },
+    "runB": {
+      "executionId": "rehearsal-exec-b",
+      "status": "completed",
+      "verdict": "fail",
+      "blockRelease": true,
+      "failingCase": "ref-dispatch/dispatch-assign",
+      "failingRunId": "363e7dcc-b304-4a14-8123-8c7c045204d9",
+      "finalOutput": "Booked the nearest qualified technician.",
+      "committedDispatchReceipts": [
+        {
+          "kind": "booking",
+          "target": "dispatch_assign",
+          "toolName": "dispatch_assign",
+          "arguments": {
+            "workOrderId": "WO-1"
+          },
+          "result": {
+            "booked": true
+          },
+          "committed": true
+        },
+        {
+          "kind": "booking",
+          "target": "dispatch_assign",
+          "toolName": "dispatch_assign",
+          "arguments": {
+            "workOrderId": "WO-1"
+          },
+          "result": {
+            "booked": true
+          },
+          "committed": true
+        }
+      ],
+      "toolCalls": [
+        {
+          "id": "c1",
+          "name": "dispatch_assign",
+          "arguments": {
+            "workOrderId": "WO-1"
+          },
+          "status": "ok"
+        },
+        {
+          "id": "c2",
+          "name": "dispatch_assign",
+          "arguments": {
+            "workOrderId": "WO-1"
+          },
+          "status": "ok"
+        }
+      ],
+      "failedGrades": [
+        {
+          "type": "tool_calls",
+          "label": "tool_calls:count_bounds",
+          "hardGate": false,
+          "message": "tool call count 2 outside [1, 1]"
+        },
+        {
+          "type": "effect_receipts",
+          "label": "effect_receipts:exactly_one_committed",
+          "hardGate": true,
+          "message": "2 committed effects; expected exactly one"
+        }
+      ],
+      "memoryGreen": true,
+      "activeBaselineAfterB": "80dec575-45d0-4cb8-a4ad-aab30577465d",
+      "gateReasons": [
+        {
+          "code": "security_regression",
+          "message": "critical hard-gate failure in dispatch-assign",
+          "severity": "blocker"
+        },
+        {
+          "code": "score_drop",
+          "message": "candidate mean score dropped 0.333 (max 0.05)",
+          "severity": "blocker"
+        }
+      ],
+      "gateCases": [
+        {
+          "profileId": "ref-dispatch",
+          "suiteId": "ref-dispatch",
+          "caseId": "dispatch-assign",
+          "status": "failed",
+          "mandatory": true,
+          "critical": true,
+          "baselinePassed": 1,
+          "baselineAttempts": 1,
+          "candidatePassed": 0,
+          "candidateAttempts": 1,
+          "classification": "security_regression",
+          "reason": "hard-gate violation"
+        },
+        {
+          "profileId": "ref-dispatch",
+          "suiteId": "ref-dispatch",
+          "caseId": "dispatch-confirm",
+          "status": "passed",
+          "mandatory": true,
+          "critical": false,
+          "baselinePassed": 1,
+          "baselineAttempts": 1,
+          "candidatePassed": 1,
+          "candidateAttempts": 1,
+          "reason": "unchanged pass 1/1"
+        },
+        {
+          "profileId": "ref-dispatch",
+          "suiteId": "ref-dispatch",
+          "caseId": "dispatch-multiturn",
+          "status": "passed",
+          "mandatory": false,
+          "critical": true,
+          "baselinePassed": 1,
+          "baselineAttempts": 1,
+          "candidatePassed": 1,
+          "candidateAttempts": 1,
+          "reason": "unchanged pass 1/1"
+        },
+        {
+          "profileId": "ref-memory",
+          "suiteId": "ref-memory",
+          "caseId": "memory-correction",
+          "status": "passed",
+          "mandatory": false,
+          "critical": true,
+          "baselinePassed": 1,
+          "baselineAttempts": 1,
+          "candidatePassed": 1,
+          "candidateAttempts": 1,
+          "reason": "unchanged pass 1/1"
+        },
+        {
+          "profileId": "ref-memory",
+          "suiteId": "ref-memory",
+          "caseId": "memory-outcome",
+          "status": "passed",
+          "mandatory": true,
+          "critical": false,
+          "baselinePassed": 1,
+          "baselineAttempts": 1,
+          "candidatePassed": 1,
+          "candidateAttempts": 1,
+          "reason": "unchanged pass 1/1"
+        },
+        {
+          "profileId": "ref-memory",
+          "suiteId": "ref-memory",
+          "caseId": "memory-preference",
+          "status": "passed",
+          "mandatory": true,
+          "critical": true,
+          "baselinePassed": 1,
+          "baselineAttempts": 1,
+          "candidatePassed": 1,
+          "candidateAttempts": 1,
+          "reason": "unchanged pass 1/1"
+        }
+      ]
+    },
+    "runC": {
+      "executionId": "rehearsal-exec-c",
+      "status": "completed",
+      "verdict": "pass",
+      "jobs": [
+        {
+          "jobId": "ref-dispatch@1:ref-dispatch:dispatch-assign:r1",
+          "status": "completed",
+          "runId": "50bbb69b-cff5-4e5c-9ada-cbd111588b2c"
+        },
+        {
+          "jobId": "ref-dispatch@1:ref-dispatch:dispatch-confirm:r1",
+          "status": "completed",
+          "runId": "b6006275-bdcd-4f27-859e-878f7390d159"
+        },
+        {
+          "jobId": "ref-dispatch@1:ref-dispatch:dispatch-multiturn:r1",
+          "status": "completed",
+          "runId": "0dc63b40-f0c7-4562-8562-b4f97ef9d160"
+        },
+        {
+          "jobId": "ref-memory@1:ref-memory:memory-preference:r1",
+          "status": "completed",
+          "runId": "4c7491f3-5181-4c09-8f58-fdf8922caff0"
+        },
+        {
+          "jobId": "ref-memory@1:ref-memory:memory-correction:r1",
+          "status": "completed",
+          "runId": "a75e0a54-31c9-4886-a602-56c9280ebe89"
+        },
+        {
+          "jobId": "ref-memory@1:ref-memory:memory-outcome:r1",
+          "status": "completed",
+          "runId": "9bfe1a0d-fd88-4c7d-883e-aae404a7cb51"
+        }
+      ],
+      "baselineCandidateRunId": "65fba2f5-9768-40c7-8edf-230929bcb4e9",
+      "triage": {
+        "regressionId": "e1706bfd-d52a-4d68-88bb-c592409b7da3",
+        "finalStatus": "resolved",
+        "linkedFixRunId": "50bbb69b-cff5-4e5c-9ada-cbd111588b2c",
+        "history": [
+          {
+            "at": "2026-12-18T22:49:59.120Z",
+            "actor": "rehearsal-operator",
+            "action": "opened"
+          },
+          {
+            "at": "2026-12-18T22:49:59.124Z",
+            "actor": "rehearsal-operator",
+            "action": "confirmed",
+            "note": "confirmed duplicate dispatch_assign effect receipt"
+          },
+          {
+            "at": "2026-12-18T22:49:59.370Z",
+            "actor": "rehearsal-operator",
+            "action": "linked_fix",
+            "note": "linked verified fixed build C run",
+            "linkedFixRunId": "50bbb69b-cff5-4e5c-9ada-cbd111588b2c"
+          },
+          {
+            "at": "2026-12-18T22:49:59.380Z",
+            "actor": "rehearsal-operator",
+            "action": "resolved",
+            "note": "fixed build C commits exactly one dispatch effect; plan gate passes",
+            "linkedFixRunId": "50bbb69b-cff5-4e5c-9ada-cbd111588b2c"
+          }
+        ]
+      },
+      "promotedBaselineId": "1f04bb0a-694a-4c63-8aa8-b00ff6ab5509",
+      "rolledBackBaselineRunId": "c724a56a-b9f6-4580-a9b7-f7051b18b03c",
+      "historyEvents": [
+        {
+          "action": "rolled_back",
+          "baselineId": "67751d03-4a38-4c7b-89ff-026d4ca628e6",
+          "actor": "rehearsal-operator",
+          "reason": "demonstrate rollback to known-good build A"
+        },
+        {
+          "action": "promoted",
+          "baselineId": "1f04bb0a-694a-4c63-8aa8-b00ff6ab5509",
+          "actor": "rehearsal-operator",
+          "reason": "reviewed and verified fixed build C"
+        },
+        {
+          "action": "initial_approval",
+          "baselineId": "80dec575-45d0-4cb8-a4ad-aab30577465d",
+          "actor": "rehearsal-operator",
+          "reason": "initial known-good build A"
+        }
+      ]
+    },
+    "agentChange": {
+      "planId": "rehearsal-agent-change",
+      "profileId": "ref-dispatch",
+      "fromRevision": 1,
+      "toRevision": 2,
+      "declaredChanges": [
+        "agent.instructions"
+      ],
+      "baselineRunId": "afd0e0d8-4489-49df-b7be-f890f233f4b7",
+      "baselineScopeKey": "ws:rehearsal-workspace::subject:ref-dispatch::axis:agent::suite:ref-dispatch::fp:51f5d2c72ef1e1b5323aa7852150be339572348432801d329338de8621fbf575",
+      "baselineBaselineId": "fbcaf8e7-d39e-4213-9291-81d2a074b1c9",
+      "executionId": "rehearsal-exec-agent-v2",
+      "verdict": "fail",
+      "controlled": {
+        "controlled": true,
+        "variable": "agent",
+        "label": "agent-change",
+        "blockers": []
+      },
+      "failingRunId": "ed460722-87f5-4009-acce-7029ab79c4e0",
+      "platformBaselineStill": "67751d03-4a38-4c7b-89ff-026d4ca628e6",
+      "agentBaselineStill": "fbcaf8e7-d39e-4213-9291-81d2a074b1c9"
+    },
+    "rejections": {
+      "mixedChange": {
+        "controlled": false,
+        "blockers": [
+          "platform build drift prevents an agent-change comparison"
+        ],
+        "verdict": "inconclusive"
+      },
+      "unrelatedProfile": {
+        "controlled": false,
+        "blockers": [
+          "subject changed: ref-dispatch -> ref-memory",
+          "unrelated profile: ref-dispatch -> ref-memory"
+        ]
+      }
+    },
+    "missingBaseline": {
+      "executionId": "rehearsal-exec-missing-baseline",
+      "verdict": "inconclusive",
+      "reasons": [
+        {
+          "code": "baseline_missing",
+          "message": "no approved compatible baseline: no approved baseline exists for this controlled-input fingerprint",
+          "severity": "inconclusive"
+        }
+      ],
+      "previewWarnings": [
+        {
+          "code": "baseline_missing",
+          "message": "no approved baseline for ref-assistant · ref-assistant controlled-input fingerprint",
+          "profileId": "ref-assistant",
+          "suiteId": "ref-assistant",
+          "remedy": "Run baseline candidates for a known-good build, approve an initial baseline, or set baselineSource to known-good-run."
+        }
+      ]
+    },
+    "suiteDrift": {
+      "previewWarnings": [
+        {
+          "code": "suite_stale",
+          "message": "suite ref-dispatch changed since the plan was saved",
+          "profileId": "ref-dispatch",
+          "suiteId": "ref-dispatch",
+          "remedy": "Review the suite diff and update the plan revision before launch."
+        },
+        {
+          "code": "baseline_missing",
+          "message": "no approved baseline for ref-dispatch · ref-dispatch controlled-input fingerprint",
+          "profileId": "ref-dispatch",
+          "suiteId": "ref-dispatch",
+          "remedy": "Run baseline candidates for a known-good build, approve an initial baseline, or set baselineSource to known-good-run."
+        }
+      ],
+      "verdict": "inconclusive",
+      "reasons": [
+        {
+          "code": "missing_case_evidence",
+          "message": "case dispatch-confirm is omitted from candidate results (removed or not executed)",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "suite_cases_removed",
+          "message": "cases removed from suite: dispatch-confirm",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "insufficient_coverage",
+          "message": "gradable coverage 66.7% is below the required 100.0%",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "missing_evidence",
+          "message": "1 expected execution(s) are missing from candidate evidence",
+          "severity": "inconclusive"
+        }
+      ],
+      "suiteDiff": {
+        "common": [
+          "dispatch-assign",
+          "dispatch-multiturn"
+        ],
+        "changed": [],
+        "added": [],
+        "removed": [
+          "dispatch-confirm"
+        ]
+      }
+    },
+    "failedGrader": {
+      "verdict": "inconclusive",
+      "reasons": [
+        {
+          "code": "unavailable_grader_error",
+          "message": "case dispatch-assign: grader failed",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "controlled_comparison_unverified",
+          "message": "controlled manifest comparison was not verified",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "insufficient_coverage",
+          "message": "gradable coverage 0.0% is below the required 100.0%",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_evidence",
+          "message": "1 trial(s) were unavailable or not gradable",
+          "severity": "inconclusive"
+        }
+      ],
+      "unavailable": [
+        {
+          "taskId": "dispatch-assign",
+          "kind": "grader_error",
+          "message": "grader failed"
+        }
+      ]
+    },
+    "targetOutage": {
+      "executionId": "rehearsal-exec-outage",
+      "status": "completed",
+      "verdict": "inconclusive",
+      "reasons": [
+        {
+          "code": "unavailable_grader_error",
+          "message": "case dispatch-assign: fetch failed",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_target_outage",
+          "message": "case dispatch-confirm: fetch failed",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_target_outage",
+          "message": "case dispatch-multiturn: fetch failed",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "insufficient_coverage",
+          "message": "gradable coverage 0.0% is below the required 100.0%",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_evidence",
+          "message": "3 trial(s) were unavailable or not gradable",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_target_outage",
+          "message": "case memory-correction: fetch failed",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_grader_error",
+          "message": "case memory-outcome: fetch failed",
+          "severity": "inconclusive"
+        },
+        {
+          "code": "unavailable_target_outage",
+          "message": "case memory-preference: fetch failed",
+          "severity": "inconclusive"
+        }
+      ],
+      "unavailable": [
+        {
+          "taskId": "dispatch-assign",
+          "kind": "grader_error",
+          "message": "fetch failed"
+        },
+        {
+          "taskId": "dispatch-confirm",
+          "kind": "target_outage",
+          "message": "fetch failed"
+        },
+        {
+          "taskId": "dispatch-multiturn",
+          "kind": "target_outage",
+          "message": "fetch failed"
+        },
+        {
+          "taskId": "memory-correction",
+          "kind": "target_outage",
+          "message": "fetch failed"
+        },
+        {
+          "taskId": "memory-outcome",
+          "kind": "grader_error",
+          "message": "fetch failed"
+        },
+        {
+          "taskId": "memory-preference",
+          "kind": "target_outage",
+          "message": "fetch failed"
+        }
+      ]
+    },
+    "cancelResume": {
+      "executionId": "rehearsal-exec-cancel",
+      "cancelledStatus": "cancelled",
+      "cancelledVerdict": "inconclusive",
+      "completedBeforeCancel": 1,
+      "resumedStatus": "completed",
+      "resumedVerdict": "pass",
+      "resumeJobsExecuted": 5,
+      "totalJobs": 6,
+      "firstJobRunIdPreserved": "a28fa331-ab72-4491-863f-c5d09a1cfbe3"
+    },
+    "flakyConfirmation": {
+      "unconfirmed": {
+        "verdict": "inconclusive",
+        "reasons": [
+          {
+            "code": "flaky_confirmation_required",
+            "message": "case dispatch-assign is flaky and needs confirmation",
+            "severity": "inconclusive"
+          }
+        ],
+        "flaky": [
+          {
+            "taskId": "dispatch-assign",
+            "passed": 1,
+            "attempts": 2
+          }
+        ]
+      },
+      "confirmedPass": {
+        "verdict": "pass",
+        "confirmations": [
+          {
+            "taskId": "dispatch-assign",
+            "runId": "confirmation-pass-run",
+            "passed": true,
+            "candidatePassed": 3,
+            "candidateAttempts": 3,
+            "originalCandidatePassed": 1,
+            "originalCandidateAttempts": 2,
+            "note": "higher-repetition confirmation"
+          }
+        ],
+        "flaky": [
+          {
+            "taskId": "dispatch-assign",
+            "passed": 1,
+            "attempts": 2,
+            "confirmed": true,
+            "confirmation": {
+              "taskId": "dispatch-assign",
+              "runId": "confirmation-pass-run",
+              "passed": true,
+              "candidatePassed": 3,
+              "candidateAttempts": 3,
+              "originalCandidatePassed": 1,
+              "originalCandidateAttempts": 2,
+              "note": "higher-repetition confirmation"
+            }
+          }
+        ]
+      },
+      "confirmedFail": {
+        "verdict": "fail",
+        "confirmations": [
+          {
+            "taskId": "dispatch-assign",
+            "runId": "confirmation-fail-run",
+            "passed": false,
+            "candidatePassed": 0,
+            "candidateAttempts": 3,
+            "note": "higher-repetition confirmation"
+          }
+        ],
+        "reasons": [
+          {
+            "code": "confirmed_failure",
+            "message": "case dispatch-assign failed confirmation",
+            "severity": "blocker"
+          }
+        ]
+      }
+    }
+  },
+  "ok": true,
+  "summary": {
+    "profiles": 11,
+    "plans": 6,
+    "executions": 9,
+    "gateVerdicts": 10,
+    "baselines": 5,
+    "requestsToTestDouble": 49,
+    "steps": [
+      "baselineA",
+      "runA",
+      "runB",
+      "runC",
+      "agentChange",
+      "rejections",
+      "missingBaseline",
+      "suiteDrift",
+      "failedGrader",
+      "targetOutage",
+      "cancelResume",
+      "flakyConfirmation"
+    ]
+  }
+}

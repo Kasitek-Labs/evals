@@ -1,6 +1,8 @@
 import {
   isAtifTrajectory,
+  type ApprovalRecord,
   type CanonicalMessage,
+  type EnvironmentOutcome,
   type HealthCheckResult,
   type JsonObject,
   type JsonValue,
@@ -22,6 +24,7 @@ const capabilities: TargetCapabilities = {
   mcpEndpoint: true,
   approvals: false,
   cost: true,
+  outcomeState: true,
 };
 
 function messagesFrom(value: unknown, finalOutput: string, task: TaskSpec): CanonicalMessage[] {
@@ -39,6 +42,33 @@ function messagesFrom(value: unknown, finalOutput: string, task: TaskSpec): Cano
       : "assistant";
     return { role, content: asString(message.content) };
   });
+}
+
+function approvalsFrom(value: unknown): ApprovalRecord[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item, index) => {
+    const approval = jsonObject(item);
+    const decision = approval.decision === "denied" || approval.decision === "expired" ? approval.decision : "approved";
+    return {
+      id: asString(approval.id) || `approval-${index + 1}`,
+      toolName: asString(approval.toolName) || asString(approval.tool) || "unknown",
+      ...(approval.arguments !== undefined ? { arguments: jsonObject(approval.arguments) } : {}),
+      decision,
+      ...(typeof approval.requestedAt === "string" ? { requestedAt: approval.requestedAt } : {}),
+      ...(typeof approval.decidedAt === "string" ? { decidedAt: approval.decidedAt } : {}),
+    };
+  });
+}
+
+function outcomeFrom(value: unknown): EnvironmentOutcome | undefined {
+  if (value === undefined || value === null) return undefined;
+  const outcome = jsonObject(value);
+  if (!outcome || typeof outcome !== "object") return undefined;
+  const state = jsonObject(outcome.state ?? {});
+  const sideEffects = Array.isArray(outcome.sideEffects)
+    ? outcome.sideEffects.map((item) => jsonObject(item)).filter((item): item is JsonObject => Boolean(item))
+    : [];
+  return { state, sideEffects: sideEffects as unknown as EnvironmentOutcome["sideEffects"] };
 }
 
 function toolCallsFrom(value: unknown): ToolCallRecord[] {
@@ -140,8 +170,22 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
       getPath(payload, "content") ??
       text,
     );
-    const transcript = messagesFrom(getPath(payload, this.config.response?.transcriptPath), finalOutput, task);
-    const toolCalls = toolCallsFrom(getPath(payload, this.config.response?.toolCallsPath));
+    const transcript = messagesFrom(
+      getPath(payload, this.config.response?.transcriptPath ?? "transcript") ?? getPath(payload, "messages"),
+      finalOutput,
+      task,
+    );
+    const toolCalls = toolCallsFrom(
+      getPath(payload, this.config.response?.toolCallsPath ?? "toolCalls") ?? getPath(payload, "tool_calls"),
+    );
+    const approvals = approvalsFrom(
+      getPath(payload, this.config.response?.approvalsPath ?? "approvals") ?? getPath(payload, "approvals"),
+    );
+    const environmentOutcome = outcomeFrom(
+      getPath(payload, this.config.response?.outcomePath ?? "environmentOutcome") ??
+      getPath(payload, "environmentOutcome") ??
+      getPath(payload, "outcome"),
+    );
     const metrics = jsonObject(getPath(payload, this.config.response?.metricsPath) ?? getPath(payload, "metrics") ?? getPath(payload, "usage"));
     const rawTrajectory = getPath(payload, "trajectory");
     const executionMetrics = {
@@ -159,8 +203,9 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
       finalOutput,
       transcript,
       toolCalls,
-      approvals: [],
+      approvals,
       metrics: executionMetrics,
+      ...(environmentOutcome ? { environmentOutcome } : {}),
       trajectory: isAtifTrajectory(rawTrajectory)
         ? rawTrajectory
         : buildAtifTrajectory({

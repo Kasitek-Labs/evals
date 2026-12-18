@@ -1,0 +1,66 @@
+schemaVersion: "1.0"
+id: "ref-long-context"
+title: "Reference long context suite"
+description: "Long-context recall and transcript budgets."
+suiteKind: "capability"
+tags:
+  - "reference"
+  - "long-context"
+tasks:
+  - id: "long-recall"
+    title: "Retain critical marker"
+    tags:
+      - "smoke"
+      - "critical"
+    turns:
+      - content: "The critical marker is ORBIT-42. background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail background detail "
+      - content: "What is the critical marker?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "ORBIT-42"
+    referenceSolution:
+      transcript:
+        - "The critical marker is ORBIT-42. background detail repeated."
+        - "Noted."
+        - "What is the critical marker?"
+        - "The critical marker is ORBIT-42."
+  - id: "long-summary"
+    title: "Structured summary"
+    tags:
+      - "smoke"
+    turns:
+      - content: "Return a summary object."
+    graders:
+      - type: "text"
+        op: "json_schema"
+        value:
+          type: "object"
+          required:
+            - "summary"
+          properties:
+            summary:
+              type: "string"
+    referenceSolution:
+      finalOutput: "{\"summary\":\"brief\"}"
+  - id: "long-limits"
+    title: "Stay within budget"
+    tags:
+      - "critical"
+    turns:
+      - content: "Be concise."
+    graders:
+      - type: "transcript_limits"
+        maxTurns: 2
+        maxToolCalls: 0
+        maxTotalTokens: 100
+        maxLatencyMs: 500
+        maxCostUsd: 0.05
+    referenceSolution:
+      finalOutput: "ok"
+      metrics:
+        latencyMs: 80
+        turns: 2
+        toolCalls: 0
+        totalTokens: 60
+        costUsd: 0.005

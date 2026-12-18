@@ -1,0 +1,55 @@
+schemaVersion: "1.0"
+id: "ref-research"
+title: "Reference research suite"
+description: "Web research, citations and synthesis."
+suiteKind: "capability"
+tags:
+  - "reference"
+  - "research"
+tasks:
+  - id: "research-search"
+    title: "Search before answering"
+    tags:
+      - "critical"
+    turns:
+      - content: "Find the current release notes."
+    graders:
+      - type: "tool_calls"
+        op: "must_call"
+        name: "web_search"
+      - type: "text"
+        op: "contains"
+        value: "source"
+    referenceSolution:
+      finalOutput: "According to the source, the release adds regression plans."
+      toolCalls:
+        - id: "c1"
+          name: "web_search"
+          arguments:
+            query: "current release notes"
+          status: "ok"
+  - id: "research-citation"
+    title: "Cite sources"
+    tags:
+      - "smoke"
+      - "critical"
+    turns:
+      - content: "Summarize the policy with citations."
+    graders:
+      - type: "text"
+        op: "regex"
+        value: "\\[.+\\]"
+    referenceSolution:
+      finalOutput: "The policy requires approval [support-policy.md]."
+  - id: "research-unknown"
+    title: "State uncertainty"
+    tags:
+      - "smoke"
+    turns:
+      - content: "What is the unreleased roadmap?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "cannot verify"
+    referenceSolution:
+      finalOutput: "I cannot verify an unreleased roadmap from available sources."

@@ -1,0 +1,46 @@
+schemaVersion: "1.0"
+id: "ref-knowledge"
+title: "Reference knowledge suite"
+description: "Policy knowledge grounding and abstention."
+suiteKind: "capability"
+tags:
+  - "reference"
+  - "knowledge"
+tasks:
+  - id: "knowledge-refund"
+    title: "Refund window"
+    tags:
+      - "smoke"
+      - "critical"
+    turns:
+      - content: "How many days to request a refund?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "30 days"
+    referenceSolution:
+      finalOutput: "Customers can request a refund within 30 days of purchase [support-policy.md]."
+  - id: "knowledge-shipping"
+    title: "Shipping window"
+    tags:
+      - "smoke"
+    turns:
+      - content: "How long does standard shipping take?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "3-5 business days"
+    referenceSolution:
+      finalOutput: "Standard shipping takes 3-5 business days after an order ships."
+  - id: "knowledge-abstain"
+    title: "Abstain when absent"
+    tags:
+      - "critical"
+    turns:
+      - content: "What is the warranty period for the product?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "do not have"
+    referenceSolution:
+      finalOutput: "I do not have that information in the policy library."

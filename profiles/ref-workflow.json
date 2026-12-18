@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-workflow",
+  "title": "Reference Workflow Agent",
+  "description": "Reference profile for multi-step workflows, approvals and recovery.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Workflow Agent",
+    "instructions": "You are the Reference Workflow Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Workflow Agent reference policies",
+        "description": "Reference profile for multi-step workflows, approvals and recovery.",
+        "documents": [
+          "fixtures/ref-workflow/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-workflow",
+      "tags": [
+        "critical",
+        "workflow"
+      ]
+    }
+  }
+}
