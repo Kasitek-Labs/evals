@@ -21,6 +21,18 @@ const CONNECTION_HEALTH = new Map();
 const MAX_BODY = 1_000_000;
 const HEALTH_TIMEOUT_MS = 1_000;
 const HEALTH_TTL_MS = 30_000;
+const TARGET_ADAPTER_CAPABILITIES = {
+  fixture: { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true, outcomeState: true },
+  "agent-server": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: true, cost: true },
+  "http-json": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true },
+  "cli-process": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true },
+  "model-direct": { transcript: true, toolCalls: false, multiTurn: true, mcpEndpoint: false, approvals: false, cost: true },
+};
+const TARGET_CONFIG_KEYS = new Set([
+  "id", "title", "adapter", "baseUrl", "apiKey", "agentId", "deploymentId", "model", "provider",
+  "command", "args", "cwd", "env", "headers", "request", "response", "timeoutMs", "pricing",
+  "secrets", "options", "mode", "transports", "effectClasses", "destinationBinding",
+]);
 
 function inside(base, candidate) {
   const root = resolve(base);
@@ -584,6 +596,19 @@ export function createUiServer(options = {}) {
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
+      if (url.pathname === "/api/workspace" && request.method === "GET") {
+        return send(response, 200, {
+          workspace: {
+            name: basename(root) || "local-workspace",
+            root,
+            mode: "local-only",
+            resultsDir: join(root, "results"),
+            suitesDir: join(root, "suites"),
+            targetsDir: join(root, "targets"),
+            connectionsFile: connectionsPath(root),
+          },
+        });
+      }
       if (url.pathname === "/api/setup/status" && request.method === "GET") {
         const [suites, targets] = await Promise.all([listSuitesFor(root), listTargetsFor(root)]);
         const store = await getStore();
@@ -602,7 +627,7 @@ export function createUiServer(options = {}) {
         return send(response, 200, { ready: suites.length > 0 && targets.length > 0 && hasRuns, steps });
       }
 
-      if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root) });
+      if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root, url.searchParams.get("enriched") === "1") });
       if (url.pathname.startsWith("/api/suites/") && url.pathname.endsWith("/revisions") && request.method === "GET") {
         const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length, -"/revisions".length));
         const store = await getStore();
@@ -628,8 +653,38 @@ export function createUiServer(options = {}) {
         const entry = (await listSuitesFor(root)).find((suite) => suite.id === suiteId);
         if (!entry?.path) throw Object.assign(new Error("suite not found"), { statusCode: 404 });
         const suiteAbs = resolve(root, entry.path);
-        const data = parseData(await readFile(suiteAbs, "utf8"), extname(suiteAbs));
-        return send(response, 200, { suite: { id: data.id, title: data.title, path: entry.path, tasks: (Array.isArray(data.tasks) ? data.tasks : []).map((task) => ({ id: String(task.id), title: String(task.title ?? task.id) })) } });
+        const loaded = await core.readSuiteFile(suiteAbs);
+        const info = await stat(suiteAbs).catch(() => null);
+        return send(response, 200, {
+          suite: loaded.suite,
+          path: entry.path,
+          hash: loaded.hash,
+          updatedAt: info ? info.mtime.toISOString() : null,
+        });
+      }
+      if (url.pathname.startsWith("/api/suites/") && request.method === "PUT") {
+        const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length));
+        const entry = (await listSuitesFor(root)).find((suite) => suite.id === suiteId);
+        if (!entry?.path) throw Object.assign(new Error("suite not found"), { statusCode: 404 });
+        const input = await body(request);
+        if (!input.suite || typeof input.suite !== "object") return send(response, 400, { error: "suite is required" });
+        if (input.suite.id !== suiteId) return send(response, 400, { error: "suite.id must match the URL suite id" });
+        if (!input.expectedHash) return send(response, 400, { error: "expectedHash is required to revise a suite" });
+        const suiteAbs = resolve(root, entry.path);
+        try {
+          const written = await core.writeSuiteFile(suiteAbs, input.suite, { expectedHash: String(input.expectedHash) });
+          return send(response, 200, {
+            suite: { id: input.suite.id, title: input.suite.title, path: entry.path },
+            hash: written.hash,
+            created: written.created,
+          });
+        } catch (error) {
+          if (error?.code === "STALE_EDIT") {
+            return send(response, 409, { error: error.message, code: error.code, expectedHash: error.expectedHash ?? null, actualHash: error.actualHash ?? null });
+          }
+          if (error?.issues) return send(response, 400, { error: error.message, issues: error.issues });
+          throw error;
+        }
       }
       // EVL-08 standalone authoring: shared core validation/plan compilation.
       if (url.pathname === "/api/suites/plan" && request.method === "POST") {
@@ -967,7 +1022,10 @@ export function createUiServer(options = {}) {
       }
       if (url.pathname === "/api/connections/health" && request.method === "GET") {
         const core = await coreModule();
-        const connections = await core.loadConnections(connectionsPath(root));
+        const all = await core.loadConnections(connectionsPath(root));
+        const onlyId = url.searchParams.get("id");
+        const connections = onlyId ? all.filter((connection) => connection.id === onlyId) : all;
+        if (onlyId && connections.length === 0) throw Object.assign(new Error("connection not found"), { statusCode: 404 });
         const fresh = url.searchParams.get("fresh") === "1";
         const checked = await Promise.all(connections.map(async (connection) => ({
           ...core.publicConnection(connection),
@@ -1026,30 +1084,38 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/connections/local" && request.method === "POST") {
         const input = await body(request);
         const core = await coreModule();
-        const result = await core.connectAgentServer({
-          baseUrl: String(input.baseUrl ?? "http://127.0.0.1:3100"),
-          apiKey: process.env.EVALS_AGENT_SERVER_API_KEY ?? "dev-key",
-          label: String(input.label ?? "Local agent server"),
-          path: connectionsPath(root),
-        });
-        return send(response, 201, {
-          connection: core.publicConnection(result.connection),
-          agents: result.agents,
-        });
+        try {
+          const result = await core.connectAgentServer({
+            baseUrl: String(input.baseUrl ?? "http://127.0.0.1:3100"),
+            apiKey: process.env.EVALS_AGENT_SERVER_API_KEY ?? "dev-key",
+            label: String(input.label ?? "Local agent server"),
+            path: connectionsPath(root),
+          });
+          return send(response, 201, {
+            connection: core.publicConnection(result.connection),
+            agents: result.agents,
+          });
+        } catch (error) {
+          return send(response, 502, { error: error instanceof Error ? error.message : String(error) });
+        }
       }
       if (url.pathname === "/api/connections" && request.method === "POST") {
         const input = await body(request);
         const core = await coreModule();
-        const result = await core.connectAgentServer({
-          baseUrl: String(input.baseUrl ?? ""),
-          apiKey: String(input.apiKey ?? ""),
-          ...(input.label ? { label: String(input.label) } : {}),
-          path: connectionsPath(root),
-        });
-        return send(response, 201, {
-          connection: core.publicConnection(result.connection),
-          agents: result.agents,
-        });
+        try {
+          const result = await core.connectAgentServer({
+            baseUrl: String(input.baseUrl ?? ""),
+            apiKey: String(input.apiKey ?? ""),
+            ...(input.label ? { label: String(input.label) } : {}),
+            path: connectionsPath(root),
+          });
+          return send(response, 201, {
+            connection: core.publicConnection(result.connection),
+            agents: result.agents,
+          });
+        } catch (error) {
+          return send(response, 502, { error: error instanceof Error ? error.message : String(error) });
+        }
       }
       if (url.pathname.startsWith("/api/connections/") && url.pathname.endsWith("/agents") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/connections/".length, -"/agents".length));
@@ -1090,7 +1156,50 @@ export function createUiServer(options = {}) {
         }
         return send(response, 200, { agents, connections: connections.map(core.publicConnection) });
       }
-      if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root) });
+      if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root, url.searchParams.get("enriched") === "1") });
+      if (url.pathname === "/api/targets" && request.method === "POST") {
+        const input = await body(request);
+        const raw = input.target && typeof input.target === "object" ? input.target : input;
+        const config = Object.fromEntries(Object.entries(raw).filter(([key]) => TARGET_CONFIG_KEYS.has(key)));
+        if (typeof config.id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(config.id)) {
+          return send(response, 400, { error: "id must match ^[a-z0-9][a-z0-9._-]{0,119}$" });
+        }
+        if (typeof config.title !== "string" || !config.title.trim() || config.title.length > 200) {
+          return send(response, 400, { error: "title is required" });
+        }
+        if (!Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_CAPABILITIES, config.adapter)) {
+          return send(response, 400, { error: "adapter must be fixture, agent-server, http-json, cli-process, or model-direct" });
+        }
+        if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
+          return send(response, 400, { error: `${config.adapter} requires baseUrl` });
+        }
+        if (config.adapter === "agent-server" && !config.agentId) {
+          return send(response, 400, { error: "agent-server requires agentId" });
+        }
+        if (config.adapter === "cli-process" && !config.command) {
+          return send(response, 400, { error: "cli-process requires command" });
+        }
+        if (config.adapter === "model-direct" && (!config.model || !["openai", "anthropic"].includes(config.provider))) {
+          return send(response, 400, { error: "model-direct requires model and provider (openai or anthropic)" });
+        }
+        const existing = (await listTargetsFor(root)).find((target) => target.id === config.id);
+        if (existing) return send(response, 409, { error: `target ${config.id} already exists` });
+        const targetPath = join(root, "targets", `${config.id}.yaml`);
+        if (!inside(join(root, "targets"), targetPath)) return send(response, 400, { error: "target is outside the allowed directory" });
+        await mkdir(dirname(targetPath), { recursive: true });
+        await writeFile(targetPath, stringifyYaml(config), "utf8");
+        return send(response, 201, {
+          target: {
+            path: relative(root, targetPath),
+            id: config.id,
+            title: config.title,
+            adapter: config.adapter,
+            capabilities: TARGET_ADAPTER_CAPABILITIES[config.adapter],
+            internal: config.adapter === "fixture",
+            example: false,
+          },
+        });
+      }
 
       if (url.pathname === "/api/targets/preview" && request.method === "POST") {
         const input = await body(request);
@@ -1191,6 +1300,32 @@ export function createUiServer(options = {}) {
         return send(response, 200, { report: { ...report, profileId, ...(suiteId ? { suiteId } : {}) } });
       }
 
+      if (url.pathname === "/api/baselines" && request.method === "GET") {
+        const store = await getStore();
+        const suiteId = url.searchParams.get("suite") ?? undefined;
+        const records = await store.listBaselines({ ...(suiteId ? { suiteId } : {}), limit: 500 });
+        const scoped = suiteId ? records.filter((record) => record.scopeKey === `suite:${suiteId}`) : records.filter((record) => record.scopeKey.startsWith("suite:"));
+        const active = scoped.find((record) => record.isActive) ?? null;
+        return send(response, 200, { baselines: scoped, active, history: scoped });
+      }
+      if (url.pathname === "/api/baselines" && request.method === "POST") {
+        const input = await body(request);
+        const suiteId = String(input.suiteId ?? "");
+        const runId = String(input.runId ?? "");
+        if (!suiteId || !runId) return send(response, 400, { error: "suiteId and runId are required" });
+        const store = await getStore();
+        const run = await store.getRun(runId);
+        if (!run) return send(response, 404, { error: "run not found" });
+        const baseline = await store.setBaseline({
+          scopeKey: `suite:${suiteId}`,
+          suiteId,
+          runId,
+          label: String(input.label ?? `${runId.slice(0, 8)}`),
+          ...(input.note ? { note: String(input.note) } : {}),
+          ...(input.approvedBy ? { approvedBy: String(input.approvedBy) } : {}),
+        });
+        return send(response, 201, { baseline });
+      }
       if (url.pathname === "/api/regressions" && request.method === "GET") {
         const store = await getStore();
         const status = url.searchParams.get("status") ?? undefined;
@@ -1395,7 +1530,24 @@ export function createUiServer(options = {}) {
 
       if (url.pathname === "/api/datasets" && request.method === "GET") {
         const store = await getStore();
-        return send(response, 200, { datasets: await store.listDatasets() });
+        const artifacts = await getArtifactStore();
+        const records = await store.listDatasets();
+        const datasets = await Promise.all(records.map(async (record) => {
+          let key = String(record.artifactUri ?? "");
+          if (key.startsWith("local:")) key = key.slice("local:".length);
+          else if (key.startsWith("s3://")) {
+            const rest = key.slice("s3://".length);
+            key = rest.slice(rest.indexOf("/") + 1);
+            const prefix = String(process.env.EVALS_S3_PREFIX ?? "").replace(/^\/+|\/+$/g, "");
+            if (prefix && key.startsWith(`${prefix}/`)) key = key.slice(prefix.length + 1);
+          }
+          let available = Boolean(key);
+          if (available) {
+            try { await artifacts.get(key); } catch { available = false; }
+          }
+          return { ...record, available };
+        }));
+        return send(response, 200, { datasets });
       }
       if (url.pathname === "/api/datasets" && request.method === "POST") {
         const input = await body(request);
@@ -1448,7 +1600,8 @@ export function createUiServer(options = {}) {
           if (prefix && key.startsWith(`${prefix}/`)) key = key.slice(prefix.length + 1);
         }
         const artifacts = await getArtifactStore();
-        const bytes = await artifacts.get(key);
+        let bytes;
+        try { bytes = await artifacts.get(key); } catch { return send(response, 404, { error: "dataset artifact is missing from the local store" }); }
         response.writeHead(200, {
           "content-type": "application/octet-stream",
           "content-disposition": `attachment; filename="${basename(key)}"`,
@@ -2289,6 +2442,35 @@ export function createUiServer(options = {}) {
         }
       }
 
+      if (url.pathname === "/api/captures/decisions" && request.method === "GET") {
+        const file = join(root, ".runtime", "capture-decisions.json");
+        const data = await readOptionalJson(file, { decisions: {} });
+        const decisions = data && typeof data.decisions === "object" && !Array.isArray(data.decisions) ? data.decisions : {};
+        return send(response, 200, { decisions });
+      }
+      if (url.pathname === "/api/captures/decisions" && request.method === "POST") {
+        const input = await body(request);
+        const id = String(input.id ?? "");
+        const decision = String(input.decision ?? "");
+        if (!id || !["pending", "accepted", "rejected"].includes(decision)) {
+          return send(response, 400, { error: "id and decision (pending, accepted, or rejected) are required" });
+        }
+        const file = join(root, ".runtime", "capture-decisions.json");
+        const data = await readOptionalJson(file, { decisions: {} });
+        const decisions = data && typeof data.decisions === "object" && !Array.isArray(data.decisions) ? data.decisions : {};
+        const record = {
+          id,
+          decision,
+          ...(input.runId ? { runId: String(input.runId) } : {}),
+          ...(input.taskId ? { taskId: String(input.taskId) } : {}),
+          ...(input.trial !== undefined ? { trial: Number(input.trial) } : {}),
+          ...(input.note ? { note: String(input.note) } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        decisions[id] = record;
+        await writeJsonFile(file, { version: 1, decisions });
+        return send(response, 201, { decision: record });
+      }
       if (url.pathname === "/api/captures/review" && request.method === "GET") {
         const runId = url.searchParams.get("runId") ?? "";
         const taskId = url.searchParams.get("taskId") ?? "";
@@ -2379,7 +2561,7 @@ export function createUiServer(options = {}) {
         }
       }
 
-      if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root) });
+      if (url.pathname === "/api/results" && request.method === "GET") return send(response, 200, { results: await listResultsFor(root, url.searchParams.get("enriched") === "1") });
       if (url.pathname.startsWith("/api/results/") && url.pathname.endsWith("/file") && request.method === "GET") {
         const bundle = decodeURIComponent(url.pathname.slice("/api/results/".length, -"/file".length));
         const file = url.searchParams.get("path") ?? "";
@@ -2647,6 +2829,20 @@ export function createUiServer(options = {}) {
         return send(response, 200, { code: result.code, output: result.stdout || result.stderr });
       }
       if (url.pathname.startsWith("/api/")) return send(response, 404, { error: "not found" });
+      if (url.pathname === "/console" || url.pathname === "/console/") {
+        const consoleIndex = join(publicDir, "console", "index.html");
+        if (!inside(publicDir, consoleIndex)) return send(response, 403, { error: "forbidden" });
+        try {
+          const content = await readFile(consoleIndex);
+          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+          response.end(content);
+          return;
+        } catch {
+          response.writeHead(404);
+          response.end("not found");
+          return;
+        }
+      }
       return await serveStaticFor(publicDir, request, response);
     } catch (error) {
       send(response, error.statusCode ?? 500, { error: error instanceof Error ? error.message : String(error) });
@@ -2658,13 +2854,22 @@ export function createUiServer(options = {}) {
   return server;
 }
 
-async function listSuitesFor(root) {
+async function listSuitesFor(root, enriched = false) {
   const suites = [];
   for (const path of await walk(join(root, "suites"))) {
     if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
     try {
       const data = parseData(await readFile(path, "utf8"), extname(path));
-      suites.push({ path: relative(root, path), id: data.id, title: data.title, suiteKind: data.suiteKind, taskCount: Array.isArray(data.tasks) ? data.tasks.length : 0, tags: Array.isArray(data.tags) ? data.tags : [] });
+      const info = await stat(path).catch(() => null);
+      suites.push({
+        path: relative(root, path),
+        id: data.id,
+        title: data.title,
+        suiteKind: data.suiteKind,
+        taskCount: Array.isArray(data.tasks) ? data.tasks.length : 0,
+        tags: Array.isArray(data.tags) ? data.tags : [],
+        ...(enriched ? { updatedAt: info ? info.mtime.toISOString() : null } : {}),
+      });
     } catch (error) {
       suites.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
     }
@@ -2717,12 +2922,13 @@ async function listTasksFor(root) {
   );
 }
 
-async function listTargetsFor(root) {
+async function listTargetsFor(root, enriched = false) {
   const targets = [];
   for (const path of await walk(join(root, "targets"))) {
     if (![".yaml", ".yml", ".json"].includes(extname(path))) continue;
     try {
       const data = parseData(await readFile(path, "utf8"), extname(path));
+      const info = await stat(path).catch(() => null);
       targets.push({
         path: relative(root, path),
         id: data.id,
@@ -2730,6 +2936,7 @@ async function listTargetsFor(root) {
         adapter: data.adapter,
         internal: data.adapter === "fixture",
         example: basename(path).includes(".example."),
+        ...(enriched ? { capabilities: TARGET_ADAPTER_CAPABILITIES[data.adapter] ?? {}, updatedAt: info ? info.mtime.toISOString() : null } : {}),
       });
     } catch (error) {
       targets.push({ path: relative(root, path), error: error instanceof Error ? error.message : String(error) });
@@ -2738,7 +2945,7 @@ async function listTargetsFor(root) {
   return targets.sort((a, b) => String(a.path).localeCompare(String(b.path)));
 }
 
-async function listResultsFor(root) {
+async function listResultsFor(root, enriched = false) {
   const out = [];
   const links = await loadRunLinks(root);
   for (const entry of await readdir(join(root, "results"), { withFileTypes: true }).catch(() => [])) {
@@ -2749,12 +2956,22 @@ async function listResultsFor(root) {
       let runtime;
       let experimentId;
       let tags;
+      let suiteTitle;
+      let targetTitle;
+      let targetAdapter;
+      let suiteHash;
+      let gitSha;
       try {
         const manifest = await jsonFile(join(root, "results", entry.name, "manifest.json"));
         source = manifest.source;
         runtime = manifest.runtime;
         experimentId = manifest.experimentId;
         tags = manifest.tags;
+        suiteTitle = manifest.suite?.title;
+        targetTitle = manifest.target?.title;
+        targetAdapter = manifest.target?.adapter;
+        suiteHash = manifest.suiteHash;
+        gitSha = manifest.gitSha;
       } catch {
         // Optional for older bundles.
       }
@@ -2765,6 +2982,11 @@ async function listResultsFor(root) {
         ...(runtime ? { runtime } : {}),
         ...(experimentId ? { experimentId } : {}),
         ...(Array.isArray(tags) ? { tags } : {}),
+        ...(enriched && suiteTitle ? { suiteTitle } : {}),
+        ...(enriched && targetTitle ? { targetTitle } : {}),
+        ...(enriched && targetAdapter ? { targetAdapter } : {}),
+        ...(enriched && suiteHash ? { suiteHash } : {}),
+        ...(enriched && gitSha ? { gitSha } : {}),
         ...(links[entry.name]?.profileId ? { profileId: links[entry.name].profileId } : {}),
       });
     } catch {

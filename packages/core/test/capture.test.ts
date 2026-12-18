@@ -93,6 +93,29 @@ describe("capture", () => {
     expect(atif).not.toContain("alice@example.com");
   });
 
+  it("derives tool graders from execution tool calls that are absent from the transcript", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-capture-"));
+    const suitePath = join(dir, "suites", "captured.yaml");
+    const base = trial();
+    const result = await captureFromTrial({
+      trial: {
+        ...base,
+        execution: {
+          ...base.execution,
+          transcript: [
+            { role: "user", content: "How long does shipping take?" },
+            { role: "assistant", content: "Standard shipping takes 3-5 business days." },
+          ],
+        },
+      },
+      suitePath,
+      taskId: "shipping-time-capture",
+    });
+    expect(result.task.graders.some((grader) => grader.type === "tool_calls" && grader.name === "search_knowledge")).toBe(true);
+    expect(result.task.referenceSolution?.toolCalls?.some((call) => call.name === "search_knowledge")).toBe(true);
+    expect(result.task.turns[0]?.content).toContain("shipping");
+  });
+
   it("appends to an existing suite and rejects duplicate ids", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-capture-"));
     const suitePath = join(dir, "suites", "captured.yaml");

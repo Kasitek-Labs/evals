@@ -14,6 +14,7 @@ import {
   type SuiteSpec,
   type TaskSpec,
   type ToolCallRecord,
+  type TrialExecution,
   type TrialMetrics,
   type TrialResult,
 } from "@kasitek/evals-contracts";
@@ -721,10 +722,48 @@ export async function captureFromSession(options: CaptureFromSessionOptions): Pr
   };
 }
 
+function transcriptWithExecutionToolCalls(execution: TrialExecution): unknown[] {
+  const messages: unknown[] = Array.isArray(execution.transcript)
+    ? execution.transcript.map((message) => (message && typeof message === "object" ? { ...(message as unknown as Record<string, unknown>) } : message))
+    : [];
+  const calls = Array.isArray(execution.toolCalls) ? execution.toolCalls : [];
+  if (calls.length === 0) return messages;
+  const attached = new Set<string>();
+  for (const raw of messages) {
+    const message = object(raw);
+    for (const rawCall of array(message.toolCalls)) {
+      const call = object(rawCall);
+      const id = text(call.callId ?? call.id ?? call.tool_call_id);
+      if (id) attached.add(id);
+    }
+  }
+  const pending = calls.filter((call) => call.id && !attached.has(call.id));
+  if (pending.length === 0) return messages;
+  const synthetic: Record<string, unknown>[] = [
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: pending.map((call) => ({ callId: call.id, id: call.id, name: call.name, arguments: call.arguments ?? {} })),
+    },
+    ...pending.map((call) => ({
+      role: "tool",
+      callId: call.id,
+      content: call.result !== undefined ? call.result : { outcome: call.status === "error" ? "error" : "ok" },
+    })),
+  ];
+  let insertAt = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (object(messages[index]).role === "assistant") { insertAt = index; break; }
+  }
+  if (insertAt >= 0) messages.splice(insertAt, 0, ...synthetic);
+  else messages.push(...synthetic);
+  return messages;
+}
+
 export async function captureFromTrial(options: CaptureFromTrialOptions): Promise<CaptureResult> {
   const trial = options.trial;
   const transformed = transformCapturedSession({
-    messages: trial.execution.transcript ?? [],
+    messages: transcriptWithExecutionToolCalls(trial.execution),
     finalOutput: trial.execution.finalOutput,
     status: trial.status,
     ...(trial.error ? { error: trial.error } : {}),
