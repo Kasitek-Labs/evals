@@ -161,6 +161,8 @@ export interface TextGrader {
   value: JsonValue;
   flags?: string;
   caseSensitive?: boolean;
+  /** Trim the candidate output and expected values before exact comparison. */
+  trim?: boolean;
   scope?: "final" | "all_assistant";
   label?: string;
   weight?: number;
