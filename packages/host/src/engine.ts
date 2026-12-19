@@ -50,13 +50,13 @@ export function hostedGraderToCanonical(
   if (type === "equals") {
     return {
       label,
-      spec: { type: "text", op: "exact", value, caseSensitive: !ignoreCase, trim: true },
+      spec: { type: "text", op: "exact", value, caseSensitive: !ignoreCase, trim: true, label },
     };
   }
   if (type === "contains") {
     return {
       label,
-      spec: { type: "text", op: "contains", value, caseSensitive: !ignoreCase },
+      spec: { type: "text", op: "contains", value, caseSensitive: !ignoreCase, label },
     };
   }
   return {
@@ -66,6 +66,7 @@ export function hostedGraderToCanonical(
       op: "regex",
       value,
       ...(ignoreCase ? { flags: "i" } : {}),
+      label,
     },
   };
 }

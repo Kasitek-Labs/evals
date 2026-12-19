@@ -155,6 +155,7 @@ async function executeHttpTarget(
   input: string,
   deps: HostExecutionDependencies,
   secret?: string,
+  signal?: AbortSignal,
 ): Promise<HostedTargetRunResult> {
   const policy = deps.network.policy;
   const url = validateHostTargetUrl(config.url, policy);
@@ -176,14 +177,18 @@ async function executeHttpTarget(
   const started = Date.now();
   let response: Response;
   try {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
     response = await deps.network.fetch(url, {
       method,
       headers,
       body: renderHostedRequestTemplate(config.requestTemplate, input),
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
     });
   } catch (error) {
+    // Caller-driven cancellation is surfaced verbatim so the trial records the
+    // canonical abort error text instead of a timeout/unreachable error.
+    if (signal?.aborted) throw error;
     const name = error instanceof Error ? error.name : "";
     if (name === "TimeoutError" || name === "AbortError") {
       throw new HostTargetExecutionError("target_timeout", "Target request timed out");
@@ -195,7 +200,7 @@ async function executeHttpTarget(
     throw new HostTargetExecutionError("redirect_blocked", "Target redirects are not followed");
   }
   if (!response.ok) {
-    throw new HostTargetExecutionError("target_http_error", `Target returned HTTP ${response.status}`);
+    throw new HostTargetExecutionError("target_http_error", `HTTP target returned ${response.status}`);
   }
   const text = await response.text();
   let payload: unknown;
@@ -271,9 +276,9 @@ export function canonicalTargetForHostedTarget(target: HostedTarget): TargetConf
   return canonicalTargetConfig(target);
 }
 
-function failedExecution(message: string, latencyMs = 0): TrialExecution {
+function failedExecution(message: string, latencyMs = 0, status: "failed" | "cancelled" = "failed"): TrialExecution {
   return {
-    status: "failed",
+    status,
     finalOutput: "",
     transcript: [],
     toolCalls: [],
@@ -333,7 +338,13 @@ class HostedHttpTargetAdapter implements TargetAdapter {
     const input = task.turns.map((turn) => turn.content).join("\n");
     const started = Date.now();
     try {
-      const result = await executeHttpTarget(this.target.config as HostedHttpTargetConfig, input, this.deps);
+      const result = await executeHttpTarget(
+        this.target.config as HostedHttpTargetConfig,
+        input,
+        this.deps,
+        undefined,
+        context.signal,
+      );
       const transcript: CanonicalMessage[] = [
         { role: "user", content: input },
         { role: "assistant", content: result.actual },
@@ -348,10 +359,19 @@ class HostedHttpTargetAdapter implements TargetAdapter {
         environmentOutcome: { state: {}, sideEffects: [] },
       };
     } catch (error) {
-      if (error instanceof HostTargetExecutionError) {
-        return failedExecution(`${error.code}: ${error.message}`, Math.max(0, Date.now() - started));
+      if (context.signal.aborted) {
+        return failedExecution(
+          error instanceof Error ? error.message : "cancelled",
+          Math.max(0, Date.now() - started),
+          "cancelled",
+        );
       }
-      if (context.signal.aborted) return failedExecution("cancelled", Math.max(0, Date.now() - started));
+      if (error instanceof HostTargetExecutionError) {
+        // Match the canonical http-json target's execution error text for HTTP
+        // failures so cross-host trial fingerprints stay identical.
+        const message = error.code === "target_http_error" ? error.message : `${error.code}: ${error.message}`;
+        return failedExecution(message, Math.max(0, Date.now() - started));
+      }
       return failedExecution("target_unreachable: Target request failed", Math.max(0, Date.now() - started));
     }
   }
