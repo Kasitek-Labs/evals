@@ -1,0 +1,47 @@
+name: Evals nightly full regression
+
+on:
+  schedule:
+    # Matches the nightly preset schedule example: 0 2 * * * (02:00 UTC daily).
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  plan-nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Create the nightly plan from the saved preset
+        run: |
+          pnpm exec evals plan create --preset nightly --id plan-nightly --schedule "0 2 * * *" --json
+          pnpm exec evals plan validate plan-nightly
+      - name: Run nightly full regression
+        env:
+          EVALS_RESULTS_DIR: ${{ github.workspace }}/results
+        run: |
+          set +e
+          pnpm exec evals plan run plan-nightly \
+            --target targets/fixture.yaml \
+            --build-id "nightly-${GITHUB_SHA}" \
+            --build-commit "${GITHUB_SHA}" \
+            --actor "github-actions" \
+            --json > nightly-result.json
+          code=$?
+          cat nightly-result.json
+          exit "$code"
+      - name: Publish nightly summary and restricted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-nightly
+          path: |
+            nightly-result.json
+            results/runs/**
+          retention-days: 30

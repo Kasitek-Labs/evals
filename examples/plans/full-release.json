@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "1.0",
+  "exportedAt": "2026-12-19T00:00:00.000Z",
+  "plan": {
+    "schemaVersion": "1.0",
+    "id": "plan-full-release",
+    "name": "Full release",
+    "description": "All synthetic reference profiles and suites before an Agents platform release.",
+    "comparisonMode": "platform-release",
+    "profiles": [
+      {
+        "profileId": "ref-assistant",
+        "suites": [
+          "ref-assistant"
+        ]
+      },
+      {
+        "profileId": "ref-memory",
+        "suites": [
+          "ref-memory"
+        ]
+      },
+      {
+        "profileId": "ref-research",
+        "suites": [
+          "ref-research"
+        ]
+      },
+      {
+        "profileId": "ref-knowledge",
+        "suites": [
+          "ref-knowledge"
+        ]
+      },
+      {
+        "profileId": "ref-tools",
+        "suites": [
+          "ref-tools"
+        ]
+      },
+      {
+        "profileId": "ref-support",
+        "suites": [
+          "ref-support"
+        ]
+      },
+      {
+        "profileId": "ref-dispatch",
+        "suites": [
+          "ref-dispatch"
+        ]
+      },
+      {
+        "profileId": "ref-workflow",
+        "suites": [
+          "ref-workflow"
+        ]
+      },
+      {
+        "profileId": "ref-long-context",
+        "suites": [
+          "ref-long-context"
+        ]
+      },
+      {
+        "profileId": "ref-restricted-tools",
+        "suites": [
+          "ref-restricted-tools"
+        ]
+      }
+    ],
+    "baselineSource": {
+      "mode": "approved"
+    },
+    "target": {
+      "targetId": "fixture"
+    },
+    "gateRules": {
+      "schemaVersion": "1.0",
+      "version": "1.0",
+      "mandatoryCases": [],
+      "mandatoryTags": [
+        "critical"
+      ],
+      "criticalTags": [
+        "critical"
+      ],
+      "minGradableCoverage": 1,
+      "maxPassRateDropPp": 0,
+      "maxScoreDrop": 0.05,
+      "maxLatencyP50IncreasePct": 100,
+      "maxCostUsdIncreasePct": 100,
+      "requireControlled": true,
+      "requireConfirmationForFlaky": true,
+      "confirmationTrials": 3
+    },
+    "concurrency": 4,
+    "repetitions": 1,
+    "tags": [
+      "release",
+      "full"
+    ],
+    "preset": "full-release"
+  },
+  "sourcePreset": "full-release",
+  "note": "All synthetic reference profiles and suites before an Agents platform release."
+}

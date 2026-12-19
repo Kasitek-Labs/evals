@@ -384,6 +384,8 @@ export interface TargetConfig {
     transcriptPath?: string;
     toolCallsPath?: string;
     metricsPath?: string;
+    approvalsPath?: string;
+    outcomePath?: string;
   };
   timeoutMs?: number;
   pricing?: TargetPricing;
@@ -639,6 +641,8 @@ export interface RunManifest {
   tags?: string[];
   datasetId?: string;
   maxCostUsd?: number;
+  /** Controlled-comparison manifest persisted before execution. */
+  control?: import("./release.js").RunControlManifest;
 }
 
 export interface SuiteValidationIssue {
@@ -685,6 +689,13 @@ export interface BaselineRecord {
   approvedBy?: string;
   isActive: boolean;
   createdAt: string;
+  workspaceId?: string;
+  subjectId?: string;
+  axis?: import("./release.js").ComparisonAxis;
+  fingerprint?: string;
+  planId?: string;
+  reason?: string;
+  previousBaselineId?: string;
 }
 
 export interface RegressionRecord {
@@ -704,6 +715,15 @@ export interface RegressionRecord {
   note?: string;
   createdAt: string;
   updatedAt: string;
+  owner?: string;
+  severity?: "low" | "medium" | "high" | "critical";
+  expected?: string;
+  observed?: string;
+  linkedFixRunId?: string;
+  reopenedCount?: number;
+  history?: import("./release.js").RegressionTriageEvent[];
+  firstDivergentStep?: JsonObject;
+  effectDiff?: JsonObject;
 }
 
 export interface AnnotationRecord {
@@ -952,7 +972,7 @@ export interface TaskTransition {
   failureBuckets?: Partial<Record<FailureCategory, number>>;
 }
 
-export type ExperimentalVariable = "model" | "target" | "prompt" | "agent";
+export type ExperimentalVariable = "model" | "target" | "prompt" | "agent" | "platform";
 
 /** Whether a comparison is controlled (only the declared variable differs). */
 export interface ControlledComparison {
@@ -1042,3 +1062,4 @@ export * from "./policy.js";
 export * from "./replay.js";
 export * from "./lineage.js";
 export * from "./qualification.js";
+export * from "./release.js";

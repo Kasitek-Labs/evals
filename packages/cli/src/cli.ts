@@ -83,6 +83,55 @@ import {
   startOAuthConnection,
   stopManagedRuntime,
   tasksToConfirm,
+  createProfile,
+  saveProfileDraft,
+  discardProfileDraft,
+  publishProfile,
+  restoreProfileRevision,
+  diffProfileRevisions,
+  duplicateProfile,
+  archiveProfile,
+  restoreProfile,
+  updateProfileOrganization,
+  attachSuite,
+  detachSuite,
+  listProfileSummaries,
+  getProfileDetail,
+  importProfileWithPolicy,
+  preflightProfileRevision,
+  saveRegressionPlan,
+  normalizeRegressionPlan,
+  planContentHash,
+  duplicateRegressionPlan,
+  archiveRegressionPlan,
+  listRegressionPlansWithFreshness,
+  previewRegressionPlan,
+  regressionPlanPresets,
+  createPlanFromPreset,
+  exportRegressionPlan,
+  importRegressionPlan,
+  resolveBaseline,
+  resolveBaselineForRun,
+  approveBaseline,
+  approveBaselineForRun,
+  promoteBaseline,
+  promoteBaselineForRun,
+  rollbackBaseline,
+  baselineHistory,
+  baselineScopeKey,
+  baselineScopeForControl,
+  buildControlManifest,
+  normalizeBuildInfo,
+  planAxis,
+  runPlanExecution,
+  resumePlanExecution,
+  rerunPlanExecution,
+  cancelPlanExecution,
+  regressionTriageQueue,
+  triageRegression,
+  ensureRegressionTriage,
+  gateSummaryLine,
+  executionSummaryLine,
   type EvalStore,
   type RegressionRun,
   type RunProgressEvent,
@@ -142,8 +191,44 @@ function usage(): string {
   evals capture --connection ID --session ID --suite PATH --id TASK_ID [--title TITLE] [--expect TEXT] [--run ID] [--json]
   evals db import [resultsDir] [--db PATH]
   evals baseline set <runIdOrBundle> [--label LABEL] [--note NOTE] [--profile ID] [--approved-by WHO] [--db PATH]
-  evals baseline show [--profile ID] [--suite ID] [--db PATH] [--json]
-  evals baseline history [--profile ID] [--suite ID] [--limit N] [--db PATH] [--json]
+  evals baseline resolve <runIdOrBundle> [--json]
+  evals baseline approve <runId> --actor WHO --reason TEXT [--label LABEL] [--note NOTE] [--expected-active ID] [--db PATH] [--json]
+  evals baseline promote <runId> --actor WHO --reason TEXT [--expected-active ID] [--db PATH] [--json]
+  evals baseline rollback --scope-key KEY --actor WHO --reason TEXT [--to-baseline ID] [--to-run ID] [--expected-active ID] [--db PATH] [--json]
+  evals baseline history [--scope-key KEY] [--profile ID] [--suite ID] [--limit N] [--db PATH] [--json]
+  evals profile lifecycle [--include-archived] [--json]
+  evals profile create <file> [--draft] [--suite ID] [--tag TAG] [--actor WHO] [--json]
+  evals profile draft <id> <file> [--base-revision N] [--actor WHO] [--json]
+  evals profile publish <id> [--note NOTE] [--actor WHO] [--json]
+  evals profile discard <id> [--json]
+  evals profile diff <id> [--from N] [--to N|draft] [--json]
+  evals profile restore <id> <revision> [--actor WHO] [--json]
+  evals profile archive <id> [--reason TEXT] [--actor WHO] [--json]
+  evals profile unarchive <id> [--actor WHO] [--json]
+  evals profile duplicate <id> <newId> [--title TITLE] [--draft] [--actor WHO] [--json]
+  evals profile attach-suite <id> <suiteId> [--json]
+  evals profile detach-suite <id> <suiteId> [--json]
+  evals profile preflight-revision <id> --connection ID [--revision N] [--json]
+  evals plan list [--include-archived] [--json]
+  evals plan show <id> [--revision N] [--json]
+  evals plan presets [--json]
+  evals plan create --preset ID [--id ID] [--name NAME] [--schedule CRON] [--json]
+  evals plan save <file> [--actor WHO] [--json]
+  evals plan validate <idOrFile> [--json]
+  evals plan preview <id> [--json]
+  evals plan run <id> [--target FILE|--connection ID --agent ID] [--build-id ID] [--build-component KEY=VALUE]... [--max-cost-usd USD] [--actor WHO] [--idempotency-key KEY] [--execution-id ID] [--db PATH] [--json]
+  evals plan baseline <id> [--target FILE|--connection ID --agent ID] [--build-id ID] [--build-component KEY=VALUE]... [--actor WHO] [--db PATH] [--json]
+  evals plan executions [--plan ID] [--status STATUS] [--json]
+  evals plan status <executionId> [--json]
+  evals plan cancel <executionId> [--reason TEXT] [--actor WHO] [--json]
+  evals plan resume <executionId> [--target FILE|--connection ID --agent ID] [--db PATH] [--json]
+  evals plan rerun <executionId> [--job JOB_ID]... [--target FILE|--connection ID --agent ID] [--idempotency-key KEY] [--execution-id ID] [--db PATH] [--json]
+  evals plan export <id> --out FILE [--revision N] [--json]
+  evals plan import <file> [--actor WHO] [--json]
+  evals gate list [--execution ID] [--verdict pass|fail|inconclusive] [--json]
+  evals gate show <verdictId> [--json]
+  evals triage list [--status open|confirmed|waived|resolved] [--json]
+  evals triage update <regressionId> --action open|confirm|resolve|waive|reopen|note|link_fix [--note TEXT] [--actor WHO] [--owner WHO] [--severity low|medium|high|critical] [--linked-fix RUN_ID] [--json]
   evals connect <url> --api-key <key> [--label NAME] [--json]
   evals connect <url> --browser [--label NAME] [--json]
   evals connections [--json]
@@ -315,6 +400,177 @@ async function openProfileStore(flags: Flags): Promise<{ store: EvalStore; artif
   return { store, artifacts };
 }
 
+async function walkWorkspaceFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...await walkWorkspaceFiles(path));
+    else if (entry.isFile()) out.push(path);
+  }
+  return out;
+}
+
+async function loadWorkspaceSuiteMap(root = process.cwd()): Promise<{ suites: Map<string, import("@kasitek/evals-contracts").SuiteSpec>; paths: Map<string, string> }> {
+  const suites = new Map<string, import("@kasitek/evals-contracts").SuiteSpec>();
+  const paths = new Map<string, string>();
+  for (const path of await walkWorkspaceFiles(join(root, "suites"))) {
+    if (![".yaml", ".yml", ".json"].includes(path.slice(path.lastIndexOf(".")))) continue;
+    try {
+      const loaded = await readSuiteFile(path);
+      suites.set(loaded.suite.id, loaded.suite);
+      paths.set(loaded.suite.id, path);
+    } catch {
+      // Ignore unrelated or invalid files; plan preview reports missing suites.
+    }
+  }
+  return { suites, paths };
+}
+
+function readJsonInput(path: string): Promise<unknown> {
+  return readFile(resolve(path), "utf8").then((text) => JSON.parse(text));
+}
+
+async function resolvePlanRunTarget(plan: import("@kasitek/evals-contracts").RegressionPlan, parsed: Parsed): Promise<{
+  targetConfig: import("@kasitek/evals-contracts").TargetConfig;
+  targetPath?: string;
+  runtime?: import("@kasitek/evals-contracts").RunRuntimeMetadata;
+  targetBuild?: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo>;
+}> {
+  const flags = parsed.flags;
+  const targetOverride = flag(flags, "target");
+  const connectionId = flag(flags, "connection") ?? plan.target.connectionId;
+  const agentId = flag(flags, "agent");
+  const buildOverride: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo> = {};
+  if (flag(flags, "build-id")) buildOverride.buildId = flag(flags, "build-id")!;
+  if (flag(flags, "build-commit")) buildOverride.commit = flag(flags, "build-commit")!;
+  if (flag(flags, "build-version")) buildOverride.agentsVersion = flag(flags, "build-version")!;
+  if (flag(flags, "build-runtime-version")) buildOverride.runtimeVersion = flag(flags, "build-runtime-version")!;
+  if (flag(flags, "build-image-digest")) buildOverride.imageDigest = flag(flags, "build-image-digest")!;
+  const buildComponents: Record<string, string> = {};
+  for (const entry of flagAll(flags, "build-component")) {
+    const separator = entry.indexOf("=");
+    if (separator <= 0) throw new CliError("--build-component must be key=value", 2);
+    buildComponents[entry.slice(0, separator)] = entry.slice(separator + 1);
+  }
+  if (Object.keys(buildComponents).length) buildOverride.components = buildComponents;
+  const mergeBuild = (base?: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo>) => {
+    if (!base && Object.keys(buildOverride).length === 0) return undefined;
+    const merged: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo> = { ...(base ?? {}), ...buildOverride };
+    if (base?.components || buildOverride.components) merged.components = { ...(base?.components ?? {}), ...(buildOverride.components ?? {}) };
+    return merged;
+  };
+  let targetPath = targetOverride ?? plan.target.targetPath;
+  if (!targetPath && plan.target.targetId && !connectionId) {
+    for (const ext of [".yaml", ".yml", ".json"]) {
+      const candidate = resolve(join("targets", `${plan.target.targetId}${ext}`));
+      if (await stat(candidate).then((info) => info.isFile()).catch(() => false)) {
+        targetPath = candidate;
+        break;
+      }
+    }
+  }
+  if (targetPath) {
+    const abs = resolve(targetPath);
+    const targetConfig = await loadTargetConfig(abs, undefined, LOCAL_HOST_POLICY);
+    const build = targetConfig.options && typeof targetConfig.options === "object"
+      ? (targetConfig.options as Record<string, unknown>).build
+      : undefined;
+    const targetBuild = mergeBuild(build && typeof build === "object" && !Array.isArray(build) ? build as Partial<import("@kasitek/evals-contracts").PlatformBuildInfo> : undefined);
+    return {
+      targetConfig,
+      targetPath: abs,
+      ...(targetBuild ? { targetBuild } : {}),
+    };
+  }
+  if (connectionId && agentId) {
+    const resolved = await resolveAgentTarget(connectionId, agentId);
+    const runtime: import("@kasitek/evals-contracts").RunRuntimeMetadata = {
+      mode: "attached",
+      connectionId,
+      baseUrl: resolved.connection.baseUrl,
+      ...(resolved.connection.tenantId ? { tenantId: resolved.connection.tenantId } : {}),
+      authType: resolved.connection.authType,
+      agent: {
+        id: resolved.agent.id,
+        name: resolved.agent.name,
+        ...(resolved.agent.latestVersion !== undefined ? { version: resolved.agent.latestVersion } : {}),
+        ...(resolved.agent.latestVersionId ? { versionId: resolved.agent.latestVersionId } : {}),
+        ...(resolved.agent.deploymentId ? { deploymentId: resolved.agent.deploymentId } : {}),
+        ...(resolved.agent.model ? { model: resolved.agent.model } : {}),
+      },
+      ...(resolved.connection.serverVersion ? { serverVersion: resolved.connection.serverVersion } : {}),
+    };
+    const targetBuild = mergeBuild();
+    return { targetConfig: resolved.target, runtime, ...(targetBuild ? { targetBuild } : {}) };
+  }
+  if (connectionId && !agentId) {
+    throw new CliError("plan target uses a connection; pass --agent <id> or override with --target <file>", 2);
+  }
+  const fixture = resolve("targets/fixture.yaml");
+  if (await stat(fixture).then((info) => info.isFile()).catch(() => false)) {
+    const targetBuild = mergeBuild();
+    return { targetConfig: await loadTargetConfig(fixture, undefined, LOCAL_HOST_POLICY), targetPath: fixture, ...(targetBuild ? { targetBuild } : {}) };
+  }
+  throw new CliError("plan has no target and no targets/fixture.yaml exists; pass --target <file>", 2);
+}
+
+async function makePlanJobRunner(input: {
+  store: EvalStore;
+  artifacts: Awaited<ReturnType<typeof createArtifactStore>>;
+  suites: Map<string, import("@kasitek/evals-contracts").SuiteSpec>;
+  suitePaths: Map<string, string>;
+  plan: import("@kasitek/evals-contracts").RegressionPlan;
+  parsed: Parsed;
+}): Promise<{
+  runJob: (ctx: import("@kasitek/evals-core").PlanJobContext) => Promise<{ runId: string; bundleDir?: string; summary?: RunSummary }>;
+  targetBuild?: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo>;
+}> {
+  const resolved = await resolvePlanRunTarget(input.plan, input.parsed);
+  const environmentResolver = createEnvironmentRegistry();
+  const runJob = async (ctx: import("@kasitek/evals-core").PlanJobContext) => {
+    const targetAdapter = createTargetRegistry().create(resolved.targetConfig);
+    const result = await new EvalRunner().run({
+      suite: ctx.suite,
+      suitePath: input.suitePaths.get(ctx.suite.id) ?? ctx.suite.id,
+      target: resolved.targetConfig,
+      ...(resolved.targetPath ? { targetPath: resolved.targetPath } : {}),
+      ...(resolved.runtime ? { runtime: resolved.runtime } : {}),
+      targetAdapter,
+      environmentResolver,
+      store: input.store,
+      artifactStore: input.artifacts,
+      k: 1,
+      concurrency: 1,
+      taskIds: [ctx.job.caseId],
+      control: ctx.control,
+      profileId: ctx.job.profileId,
+      experimentId: `plan:${ctx.executionId}`,
+      runTags: ["plan", ctx.plan.id],
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+      cliArgs: process.argv.slice(2),
+    });
+    return { runId: result.runId, bundleDir: result.bundleDir, summary: result.summary };
+  };
+  return { runJob, ...(resolved.targetBuild ? { targetBuild: resolved.targetBuild } : {}) };
+}
+
+function printPlanExecution(execution: import("@kasitek/evals-contracts").PlanExecutionRecord): void {
+  console.log(executionSummaryLine(execution));
+  if (execution.gateVerdict) {
+    console.log(`  verdict ${execution.gateVerdict.verdict.toUpperCase()} blockRelease=${execution.gateVerdict.blockRelease}`);
+    for (const reason of execution.gateVerdict.reasons.slice(0, 20)) console.log(`  - [${reason.severity}] ${reason.code}: ${reason.message}`);
+    for (const failure of execution.gateVerdict.behavioralFailures.slice(0, 20)) console.log(`  x ${failure.suiteId}/${failure.taskId}: ${failure.message}`);
+    for (const item of execution.gateVerdict.unavailable.slice(0, 20)) console.log(`  ? ${item.taskId ?? "execution"} [${item.kind}]: ${item.message}`);
+  }
+}
+
+function planExitCode(execution: import("@kasitek/evals-contracts").PlanExecutionRecord): number {
+  const verdict = execution.gateVerdict?.verdict;
+  if (verdict === "pass") return 0;
+  if (verdict === "fail") return 1;
+  return 3;
+}
+
 async function profileCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0] ?? "list";
 
@@ -461,6 +717,186 @@ async function profileCommand(parsed: Parsed): Promise<number> {
   try {
     await importFileProfiles(store, artifacts, join(process.cwd(), "profiles")).catch(() => undefined);
 
+    const actor = flag(parsed.flags, "actor") ?? process.env.EVALS_ACTOR ?? "local-owner";
+    const jsonOut = (data: unknown, ok = true) => {
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok, data }));
+    };
+
+    if (action === "lifecycle") {
+      const summaries = await listProfileSummaries(store, { includeArchived: has(parsed.flags, "include-archived") });
+      jsonOut({ summaries });
+      if (!jsonMode(parsed.flags)) {
+        if (summaries.length === 0) console.log("no agent profiles");
+        for (const summary of summaries) {
+          console.log(`${summary.profile.id}  r${summary.profile.revision}  ${summary.lifecycle.status}${summary.hasDraft ? " +draft" : ""}  baseline=${summary.baselineStatus}  suites=${summary.suites.join(",") || "—"}  ${summary.profile.title}`);
+        }
+      }
+      return 0;
+    }
+
+    if (action === "create") {
+      const file = parsed.positionals[1];
+      if (!file) throw new CliError("profile create requires <file>", 2);
+      const raw = await readJsonInput(file);
+      const created = await createProfile(store, raw, {
+        publish: !has(parsed.flags, "draft"),
+        suites: flagAll(parsed.flags, "suite"),
+        tags: flagAll(parsed.flags, "tag"),
+        actor,
+      });
+      jsonOut(created);
+      if (!jsonMode(parsed.flags)) console.log(`created ${(created.profile ?? created.draft)!.id} ${created.profile ? `r${created.profile.revision}` : "draft"}`);
+      return 0;
+    }
+
+    if (action === "draft") {
+      const id = parsed.positionals[1];
+      const file = parsed.positionals[2];
+      if (!id || !file) throw new CliError("profile draft requires <id> <file>", 2);
+      const raw = await readJsonInput(file);
+      const baseRaw = flag(parsed.flags, "base-revision");
+      const result = await saveProfileDraft(store, id, raw, {
+        ...(baseRaw !== undefined ? { baseRevision: Number(baseRaw) } : {}),
+        actor,
+      });
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(`draft saved for ${id} (base r${result.baseRevision ?? "new"})`);
+      return 0;
+    }
+
+    if (action === "publish") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile publish requires <id>", 2);
+      const result = await publishProfile(store, id, {
+        ...(flag(parsed.flags, "note") ? { note: flag(parsed.flags, "note")! } : {}),
+        actor,
+      });
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(`published ${id} r${result.profile.revision}${result.createdRevision ? " (new revision)" : " (unchanged)"}`);
+      return 0;
+    }
+
+    if (action === "discard") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile discard requires <id>", 2);
+      const result = await discardProfileDraft(store, id);
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(result.discarded ? `discarded draft for ${id}` : `no draft for ${id}`);
+      return 0;
+    }
+
+    if (action === "diff") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile diff requires <id>", 2);
+      const fromRaw = flag(parsed.flags, "from");
+      const toRaw = flag(parsed.flags, "to");
+      const diff = await diffProfileRevisions(store, id, {
+        ...(fromRaw !== undefined ? { fromRevision: fromRaw === "none" ? null : Number(fromRaw) } : {}),
+        ...(toRaw !== undefined ? { toRevision: toRaw === "draft" ? "draft" : Number(toRaw) } : {}),
+      });
+      jsonOut(diff);
+      if (!jsonMode(parsed.flags)) {
+        console.log(`${diff.summary}`);
+        for (const change of diff.changes) console.log(`  ${change.path}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
+      }
+      return 0;
+    }
+
+    if (action === "restore") {
+      const id = parsed.positionals[1];
+      const revision = Number(parsed.positionals[2]);
+      if (!id || !Number.isInteger(revision) || revision < 1) throw new CliError("profile restore requires <id> <revision>", 2);
+      const result = await restoreProfileRevision(store, id, revision, { actor });
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(`restored ${id} r${revision} into draft; publish to create a new revision`);
+      return 0;
+    }
+
+    if (action === "archive") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile archive requires <id>", 2);
+      const result = await archiveProfile(store, id, {
+        actor,
+        ...(flag(parsed.flags, "reason") ? { reason: flag(parsed.flags, "reason")! } : {}),
+      });
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(`archived ${id}${result.affectedPlans.length ? ` (${result.affectedPlans.length} plan(s) affected)` : ""}`);
+      return 0;
+    }
+
+    if (action === "unarchive") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile unarchive requires <id>", 2);
+      const result = await restoreProfile(store, id, { actor });
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(`restored ${id} (${result.lifecycle.status})`);
+      return 0;
+    }
+
+    if (action === "duplicate") {
+      const id = parsed.positionals[1];
+      const newId = parsed.positionals[2];
+      if (!id || !newId) throw new CliError("profile duplicate requires <id> <newId>", 2);
+      const result = await duplicateProfile(store, id, newId, {
+        ...(flag(parsed.flags, "title") ? { title: flag(parsed.flags, "title")! } : {}),
+        publish: !has(parsed.flags, "draft"),
+        actor,
+      });
+      jsonOut(result);
+      if (!jsonMode(parsed.flags)) console.log(`duplicated ${id} -> ${newId}`);
+      return 0;
+    }
+
+    if (action === "attach-suite" || action === "detach-suite") {
+      const id = parsed.positionals[1];
+      const suiteId = parsed.positionals[2];
+      if (!id || !suiteId) throw new CliError(`profile ${action} requires <id> <suiteId>`, 2);
+      const lifecycle = action === "attach-suite"
+        ? await attachSuite(store, id, suiteId)
+        : await detachSuite(store, id, suiteId);
+      jsonOut({ lifecycle });
+      if (!jsonMode(parsed.flags)) console.log(`${id} suites: ${lifecycle.suites.join(", ") || "—"}`);
+      return 0;
+    }
+
+    if (action === "organization") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile organization requires <id>", 2);
+      const lifecycle = await updateProfileOrganization(store, id, {
+        ...(flagAll(parsed.flags, "suite").length ? { suites: flagAll(parsed.flags, "suite") } : {}),
+        ...(flagAll(parsed.flags, "tag").length ? { tags: flagAll(parsed.flags, "tag") } : {}),
+      });
+      jsonOut({ lifecycle });
+      if (!jsonMode(parsed.flags)) console.log(`${id} organization updated`);
+      return 0;
+    }
+
+    if (action === "preflight-revision") {
+      const id = parsed.positionals[1];
+      const connectionId = flag(parsed.flags, "connection");
+      if (!id || !connectionId) throw new CliError("profile preflight-revision requires <id> --connection <id>", 2);
+      const revisionRaw = flag(parsed.flags, "revision");
+      const result = await preflightProfileRevision(store, artifacts, id, {
+        connectionId,
+        ...(revisionRaw !== undefined ? { revision: Number(revisionRaw) } : {}),
+      });
+      jsonOut(result, result.ok);
+      if (!jsonMode(parsed.flags)) {
+        for (const check of result.checks) console.log(`${check.ok ? "ok  " : "FAIL"} ${check.name} — ${check.detail}`);
+        console.log(result.ok ? "preflight passed" : "preflight failed");
+      }
+      return result.ok ? 0 : 1;
+    }
+
+    if (action === "detail") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("profile detail requires <id>", 2);
+      const detail = await getProfileDetail(store, id);
+      jsonOut(detail);
+      if (!jsonMode(parsed.flags)) console.log(`${id} ${detail.lifecycle?.status ?? "unknown"} revisions=${detail.revisions.map((entry) => entry.revision).join(",")}`);
+      return 0;
+    }
+
     if (action === "list") {
       const profiles = (await store.listAgentProfiles()).map((profile) => ({
         id: profile.id,
@@ -521,6 +957,20 @@ async function profileCommand(parsed: Parsed): Promise<number> {
     if (action === "import") {
       const input = parsed.positionals[1];
       if (!input) throw new CliError("profile import requires <bundleDirOrZipOrJson>", 2);
+      const onConflict = flag(parsed.flags, "on-conflict");
+      if (onConflict) {
+        if (!["new-revision", "skip", "error", "duplicate"].includes(onConflict)) {
+          throw new CliError("--on-conflict must be new-revision, skip, error, or duplicate", 2);
+        }
+        const result = await importProfileWithPolicy(store, artifacts, resolve(input), {
+          onConflict: onConflict as "new-revision" | "skip" | "error" | "duplicate",
+          ...(flag(parsed.flags, "new-id") ? { newId: flag(parsed.flags, "new-id")! } : {}),
+          actor,
+        });
+        jsonOut({ profileId: result.profile.id, revision: result.profile.revision, contentHash: result.profile.contentHash, createdRevision: result.createdRevision, action: result.action });
+        if (!jsonMode(parsed.flags)) console.log(`imported ${result.profile.id} r${result.profile.revision} (${result.action})`);
+        return 0;
+      }
       const result = await importProfileBundle(store, artifacts, resolve(input));
       if (jsonMode(parsed.flags)) {
         console.log(JSON.stringify({ ok: true, data: { profileId: result.profile.id, revision: result.profile.revision, contentHash: result.profile.contentHash, createdRevision: result.createdRevision } }));
@@ -543,6 +993,471 @@ async function profileCommand(parsed: Parsed): Promise<number> {
     throw new CliError(`unknown profile action: ${action}`, 2);
   } finally {
     await store.close();
+  }
+}
+
+async function planCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "list";
+  const flags = parsed.flags;
+  const actor = flag(flags, "actor") ?? process.env.EVALS_ACTOR ?? "local-owner";
+  const workspaceId = process.env.EVALS_WORKSPACE_ID ?? "local";
+  const { store, artifacts } = await openProfileStore(flags);
+  try {
+    await importFileProfiles(store, artifacts, join(process.cwd(), "profiles")).catch(() => undefined);
+    const jsonOut = (data: unknown, ok = true) => {
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok, data }));
+    };
+
+    if (action === "presets") {
+      const presets = regressionPlanPresets();
+      jsonOut({ presets });
+      if (!jsonMode(flags)) for (const preset of presets) console.log(`${preset.id}  ${preset.comparisonMode}  ${preset.name}${preset.schedule ? `  schedule=${preset.schedule}` : ""}`);
+      return 0;
+    }
+
+    if (action === "list") {
+      const plans = await listRegressionPlansWithFreshness(store, { includeArchived: has(flags, "include-archived"), workspaceId });
+      jsonOut({ plans });
+      if (!jsonMode(flags)) {
+        if (plans.length === 0) console.log("no regression plans");
+        for (const record of plans) {
+          const stale = record.freshness.staleProfiles.length + record.freshness.staleSuites.length;
+          console.log(`${record.id}  r${record.revision}  ${record.status}  ${record.plan.comparisonMode}  ${record.plan.profiles.length} profile(s)  ${record.plan.name}${stale ? `  (${stale} stale)` : ""}`);
+        }
+      }
+      return 0;
+    }
+
+    if (action === "show") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan show requires <id>", 2);
+      const rev = flag(flags, "revision");
+      const record = await store.getRegressionPlan(id, rev !== undefined ? Number(rev) : undefined);
+      if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
+      jsonOut(record);
+      if (!jsonMode(flags)) console.log(`${record.id} r${record.revision} ${record.status} ${record.plan.name} (${record.plan.comparisonMode})`);
+      return 0;
+    }
+
+    if (action === "create") {
+      const preset = flag(flags, "preset");
+      if (!preset) throw new CliError("plan create requires --preset <id>", 2);
+      const record = await createPlanFromPreset(store, preset, {
+        ...(flag(flags, "id") ? { id: flag(flags, "id")! } : {}),
+        ...(flag(flags, "name") ? { name: flag(flags, "name")! } : {}),
+        ...(flag(flags, "schedule") ? { schedule: flag(flags, "schedule")! } : {}),
+        workspaceId,
+        actor,
+      });
+      jsonOut({ record });
+      if (!jsonMode(flags)) console.log(`saved plan ${record.id} r${record.revision} from preset ${preset}`);
+      return 0;
+    }
+
+    if (action === "save") {
+      const file = parsed.positionals[1];
+      if (!file) throw new CliError("plan save requires <file>", 2);
+      const raw = await readJsonInput(file);
+      const result = await saveRegressionPlan(store, raw, { actor, workspaceId });
+      jsonOut(result);
+      if (!jsonMode(flags)) console.log(`saved plan ${result.record.id} r${result.record.revision}${result.createdRevision ? "" : " (unchanged)"}`);
+      return 0;
+    }
+
+    if (action === "validate") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("plan validate requires <idOrFile>", 2);
+      const { suites } = await loadWorkspaceSuiteMap();
+      let planInput: unknown;
+      let source: "store" | "file" = "file";
+      const record = await store.getRegressionPlan(target).catch(() => undefined);
+      if (record) {
+        planInput = record;
+        source = "store";
+      } else {
+        planInput = await readJsonInput(target).catch(() => undefined);
+        if (planInput && typeof planInput === "object" && "plan" in (planInput as Record<string, unknown>)) {
+          planInput = (planInput as Record<string, unknown>).plan;
+        }
+      }
+      if (!planInput) throw new CliError(`plan not found: ${target}`, 2);
+      const normalized = source === "store" ? (planInput as import("@kasitek/evals-contracts").RegressionPlanRecord).plan : normalizeRegressionPlan(planInput);
+      const preview = await previewRegressionPlan(store, source === "store" ? planInput as import("@kasitek/evals-contracts").RegressionPlanRecord : normalized, {
+        suites,
+        workspaceId,
+        connections: await loadConnections().catch(() => []),
+      });
+      jsonOut({ valid: true, preview }, preview.ok);
+      if (!jsonMode(flags)) {
+        console.log(`plan ${preview.planId} ${preview.comparisonMode}: ${preview.counts.executions} execution(s), ${preview.counts.cases} case(s)`);
+        for (const blocker of preview.missingSetup) console.log(`  BLOCK ${blocker.code}: ${blocker.message}`);
+        for (const warning of preview.warnings) console.log(`  WARN ${warning.code}: ${warning.message}`);
+        console.log(preview.ok ? "plan is ready" : "plan has blockers");
+      }
+      return preview.ok ? 0 : 1;
+    }
+
+    if (action === "preview") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan preview requires <id>", 2);
+      const record = await store.getRegressionPlan(id);
+      if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
+      const { suites } = await loadWorkspaceSuiteMap();
+      const preview = await previewRegressionPlan(store, record, {
+        suites,
+        workspaceId,
+        connections: await loadConnections().catch(() => []),
+      });
+      jsonOut({ preview }, preview.ok);
+      if (!jsonMode(flags)) {
+        console.log(`${preview.planId}@${preview.planRevision ?? "?"} ${preview.comparisonMode}: ${preview.counts.executions} execution(s), est $${preview.estimatedCostUsd.toFixed(4)}`);
+        for (const blocker of preview.missingSetup) console.log(`  BLOCK ${blocker.code}: ${blocker.message}`);
+        for (const warning of preview.warnings) console.log(`  WARN ${warning.code}: ${warning.message}`);
+        for (const job of preview.matrix.slice(0, 40)) console.log(`  ${job.jobId}`);
+      }
+      return preview.ok ? 0 : 1;
+    }
+
+    if (action === "run") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan run requires <id>", 2);
+      const record = await store.getRegressionPlan(id);
+      if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
+      const { suites, paths } = await loadWorkspaceSuiteMap();
+      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: record.plan, parsed });
+      const maxCostRaw = flag(flags, "max-cost-usd");
+      const maxCostUsd = maxCostRaw !== undefined ? Number(maxCostRaw) : undefined;
+      if (maxCostUsd !== undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd < 0)) {
+        throw new CliError("--max-cost-usd must be a non-negative number", 2);
+      }
+      const controller = new AbortController();
+      const onSignal = () => controller.abort();
+      process.once("SIGINT", onSignal);
+      process.once("SIGTERM", onSignal);
+      try {
+        const execution = await runPlanExecution({
+          store,
+          plan: record,
+          actor,
+          workspaceId,
+          suites,
+          runJob,
+          ...(targetBuild ? { targetBuild } : {}),
+          ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+          ...(flag(flags, "idempotency-key") ? { idempotencyKey: flag(flags, "idempotency-key")! } : {}),
+          ...(flag(flags, "execution-id") ? { executionId: flag(flags, "execution-id")! } : {}),
+          signal: controller.signal,
+        });
+        jsonOut({ execution });
+        if (!jsonMode(flags)) printPlanExecution(execution);
+        return planExitCode(execution);
+      } finally {
+        process.off("SIGINT", onSignal);
+        process.off("SIGTERM", onSignal);
+      }
+    }
+
+    if (action === "baseline") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan baseline requires <id>", 2);
+      const record = await store.getRegressionPlan(id);
+      if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
+      const { suites, paths } = await loadWorkspaceSuiteMap();
+      const preview = await previewRegressionPlan(store, record, { suites, workspaceId, allowMissingBaseline: true });
+      if (!preview.ok) {
+        throw new CliError(`plan is not ready: ${preview.missingSetup.map((blocker) => blocker.message).join("; ")}`, 1);
+      }
+      const resolved = await resolvePlanRunTarget(record.plan, parsed);
+      const build = normalizeBuildInfo(
+        { ...(record.plan.target.build ?? {}), ...(resolved.targetBuild ?? {}) },
+        record.plan.id,
+      );
+      const axis = planAxis(record.plan);
+      const seen = new Set<string>();
+      const runs: Array<Record<string, unknown>> = [];
+      const environmentResolver = createEnvironmentRegistry();
+      for (const job of preview.matrix) {
+        const key = `${job.profileId}@${job.profileRevision}:${job.suiteId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const profile = await store.getAgentProfile(job.profileId, job.profileRevision);
+        const suite = suites.get(job.suiteId);
+        if (!profile || !suite) throw new CliError(`profile or suite not found for ${key}`, 2);
+        const control = buildControlManifest({
+          workspaceId,
+          axis,
+          planId: record.plan.id,
+          planRevision: record.revision,
+          planHash: record.contentHash,
+          profile,
+          suite,
+          build,
+          sampling: { repetitions: record.plan.repetitions, ...(record.plan.seed ? { seed: record.plan.seed } : {}) },
+          evaluatorVersion: "0.2.0",
+        });
+        const scopeKey = baselineScopeKey(baselineScopeForControl(control));
+        const targetAdapter = createTargetRegistry().create(resolved.targetConfig);
+        const result = await new EvalRunner().run({
+          suite,
+          suitePath: paths.get(suite.id) ?? suite.id,
+          target: resolved.targetConfig,
+          ...(resolved.targetPath ? { targetPath: resolved.targetPath } : {}),
+          ...(resolved.runtime ? { runtime: resolved.runtime } : {}),
+          targetAdapter,
+          environmentResolver,
+          store,
+          artifactStore: artifacts,
+          k: Math.max(1, record.plan.repetitions),
+          concurrency: Math.max(1, record.plan.concurrency),
+          control,
+          profileId: profile.id,
+          experimentId: `plan-baseline:${record.plan.id}`,
+          runTags: ["plan-baseline", record.plan.id],
+          cliArgs: process.argv.slice(2),
+        });
+        runs.push({
+          profileId: profile.id,
+          profileRevision: profile.revision,
+          suiteId: suite.id,
+          runId: result.runId,
+          bundleDir: result.bundleDir,
+          scopeKey,
+          summary: result.summary,
+        });
+      }
+      const allGreen = runs.every((entry) => {
+        const summary = entry.summary as RunSummary;
+        return summary.status === "completed"
+          && summary.passAt1 >= 1
+          && (summary.hardGateViolations ?? 0) === 0
+          && (summary.infraErrorCount ?? 0) === 0;
+      });
+      jsonOut({ planId: record.plan.id, planRevision: record.revision, build, runs }, allGreen);
+      if (!jsonMode(flags)) {
+        console.log(`baseline candidate runs for ${record.plan.id} r${record.revision} (build ${build.buildId})`);
+        for (const entry of runs) {
+          console.log(`  ${entry.profileId}@r${entry.profileRevision} / ${entry.suiteId}: ${entry.runId}  scope=${entry.scopeKey}`);
+          console.log(`    approve: evals baseline approve ${entry.runId} --actor ${actor} --reason "initial known-good ${build.buildId}"`);
+        }
+      }
+      return allGreen ? 0 : 1;
+    }
+
+    if (action === "executions") {
+      const executions = await store.listPlanExecutions({
+        ...(flag(flags, "plan") ? { planId: flag(flags, "plan")! } : {}),
+        ...(flag(flags, "status") ? { status: flag(flags, "status") as import("@kasitek/evals-contracts").PlanExecutionRecord["status"] } : {}),
+        limit: Number(flag(flags, "limit") ?? 50),
+      });
+      jsonOut({ executions });
+      if (!jsonMode(flags)) {
+        if (executions.length === 0) console.log("no plan executions");
+        for (const execution of executions) console.log(executionSummaryLine(execution));
+      }
+      return 0;
+    }
+
+    if (action === "status") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan status requires <executionId>", 2);
+      const execution = await store.getPlanExecution(id);
+      if (!execution) throw new CliError(`plan execution not found: ${id}`, 2);
+      jsonOut({ execution });
+      if (!jsonMode(flags)) printPlanExecution(execution);
+      return planExitCode(execution);
+    }
+
+    if (action === "cancel") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan cancel requires <executionId>", 2);
+      const execution = await cancelPlanExecution(store, id, {
+        actor,
+        ...(flag(flags, "reason") ? { reason: flag(flags, "reason")! } : {}),
+      });
+      jsonOut({ execution });
+      if (!jsonMode(flags)) console.log(`cancelled ${execution.id}`);
+      return 0;
+    }
+
+    if (action === "resume") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan resume requires <executionId>", 2);
+      const execution = await store.getPlanExecution(id);
+      if (!execution) throw new CliError(`plan execution not found: ${id}`, 2);
+      const { suites, paths } = await loadWorkspaceSuiteMap();
+      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed });
+      const resumed = await resumePlanExecution({
+        store,
+        executionId: id,
+        actor,
+        workspaceId: execution.workspaceId,
+        suites,
+        runJob,
+        ...(targetBuild ? { targetBuild } : {}),
+      });
+      jsonOut({ execution: resumed });
+      if (!jsonMode(flags)) printPlanExecution(resumed);
+      return planExitCode(resumed);
+    }
+
+    if (action === "rerun") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan rerun requires <executionId>", 2);
+      const execution = await store.getPlanExecution(id);
+      if (!execution) throw new CliError(`plan execution not found: ${id}`, 2);
+      const { suites, paths } = await loadWorkspaceSuiteMap();
+      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed });
+      const jobIds = flagAll(flags, "job");
+      const rerun = await rerunPlanExecution({
+        store,
+        executionId: id,
+        ...(jobIds.length ? { jobIds } : {}),
+        actor,
+        workspaceId: execution.workspaceId,
+        suites,
+        runJob,
+        ...(targetBuild ? { targetBuild } : {}),
+        ...(flag(flags, "idempotency-key") ? { idempotencyKey: flag(flags, "idempotency-key")! } : {}),
+        ...(flag(flags, "execution-id") ? { newExecutionId: flag(flags, "execution-id")! } : {}),
+      });
+      jsonOut({ execution: rerun });
+      if (!jsonMode(flags)) printPlanExecution(rerun);
+      return planExitCode(rerun);
+    }
+
+    if (action === "export") {
+      const id = parsed.positionals[1];
+      const out = flag(flags, "out");
+      if (!id || !out) throw new CliError("plan export requires <id> --out <file>", 2);
+      const rev = flag(flags, "revision");
+      const result = await exportRegressionPlan(store, id, rev !== undefined ? Number(rev) : undefined, out);
+      jsonOut(result);
+      if (!jsonMode(flags)) console.log(`exported ${id} -> ${result.path}`);
+      return 0;
+    }
+
+    if (action === "import") {
+      const file = parsed.positionals[1];
+      if (!file) throw new CliError("plan import requires <file>", 2);
+      const result = await importRegressionPlan(store, resolve(file), { actor, workspaceId });
+      jsonOut(result);
+      if (!jsonMode(flags)) console.log(`imported plan ${result.record.id} r${result.record.revision}`);
+      return 0;
+    }
+
+    if (action === "duplicate") {
+      const id = parsed.positionals[1];
+      const newId = parsed.positionals[2];
+      if (!id || !newId) throw new CliError("plan duplicate requires <id> <newId>", 2);
+      const result = await duplicateRegressionPlan(store, id, newId, { ...(flag(flags, "name") ? { name: flag(flags, "name")! } : {}), actor });
+      jsonOut(result);
+      if (!jsonMode(flags)) console.log(`duplicated plan ${id} -> ${newId}`);
+      return 0;
+    }
+
+    if (action === "archive") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("plan archive requires <id>", 2);
+      const record = await archiveRegressionPlan(store, id, { actor });
+      jsonOut({ record });
+      if (!jsonMode(flags)) console.log(`archived plan ${id}`);
+      return 0;
+    }
+
+    throw new CliError("plan requires a subcommand: list, show, presets, create, save, validate, preview, run, baseline, executions, status, cancel, resume, rerun, export, import, duplicate, archive", 2);
+  } finally {
+    store.close();
+  }
+}
+
+async function gateCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "list";
+  const store = await openStore(parsed.flags);
+  try {
+    if (action === "list") {
+      const verdicts = await store.listGateVerdicts({
+        ...(flag(parsed.flags, "execution") ? { planExecutionId: flag(parsed.flags, "execution")! } : {}),
+        ...(flag(parsed.flags, "verdict") ? { verdict: flag(parsed.flags, "verdict") as import("@kasitek/evals-contracts").GateVerdict["verdict"] } : {}),
+        limit: Number(flag(parsed.flags, "limit") ?? 50),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: { verdicts } }));
+      else if (verdicts.length === 0) console.log("no gate verdicts");
+      else for (const verdict of verdicts) console.log(`${verdict.id}  ${gateSummaryLine(verdict)}${verdict.planExecutionId ? `  execution=${verdict.planExecutionId}` : ""}`);
+      return 0;
+    }
+    if (action === "show") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("gate show requires <verdictId>", 2);
+      const verdict = await store.getGateVerdict(id);
+      if (!verdict) throw new CliError(`gate verdict not found: ${id}`, 2);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: verdict }));
+      else {
+        console.log(gateSummaryLine(verdict));
+        for (const reason of verdict.reasons) console.log(`  [${reason.severity}] ${reason.code}: ${reason.message}`);
+        for (const failure of verdict.behavioralFailures) console.log(`  FAIL ${failure.suiteId}/${failure.taskId}: ${failure.message}`);
+        for (const item of verdict.unavailable) console.log(`  UNAVAILABLE ${item.taskId ?? "execution"} [${item.kind}]: ${item.message}`);
+      }
+      return verdict.verdict === "pass" ? 0 : verdict.verdict === "fail" ? 1 : 3;
+    }
+    throw new CliError("gate requires a subcommand: list, show", 2);
+  } finally {
+    store.close();
+  }
+}
+
+async function triageCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "list";
+  const store = await openStore(parsed.flags);
+  try {
+    if (action === "list") {
+      const status = flag(parsed.flags, "status");
+      const queue = await regressionTriageQueue(store, {
+        ...(status ? { status: status as import("@kasitek/evals-contracts").RegressionRecord["status"] } : {}),
+        limit: Number(flag(parsed.flags, "limit") ?? 200),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: queue }));
+      else {
+        console.log(`open=${queue.counts.open} confirmed=${queue.counts.confirmed} waived=${queue.counts.waived} resolved=${queue.counts.resolved}`);
+        for (const item of queue.items) {
+          console.log(`${item.regression.id}  ${item.regression.status.padEnd(9)}  ${item.regression.classification.padEnd(10)}  ${item.regression.taskId}  age=${item.ageDays}d${item.stale ? " STALE" : ""}${item.regression.owner ? `  owner=${item.regression.owner}` : ""}`);
+        }
+      }
+      return 0;
+    }
+    if (action === "update") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("triage update requires <regressionId>", 2);
+      const actionRaw = flag(parsed.flags, "action") ?? "note";
+      if (!["open", "confirm", "resolve", "waive", "reopen", "note", "link_fix"].includes(actionRaw)) {
+        throw new CliError("--action must be open, confirm, resolve, waive, reopen, note, or link_fix", 2);
+      }
+      const severity = flag(parsed.flags, "severity");
+      const result = await triageRegression(store, id, {
+        action: actionRaw as import("@kasitek/evals-contracts").RegressionTriageUpdate["action"],
+        ...(flag(parsed.flags, "note") ? { note: flag(parsed.flags, "note")! } : {}),
+        actor: flag(parsed.flags, "actor") ?? process.env.EVALS_ACTOR ?? "local-owner",
+        ...(flag(parsed.flags, "owner") ? { owner: flag(parsed.flags, "owner")! } : {}),
+        ...(severity ? { severity: severity as NonNullable<import("@kasitek/evals-contracts").RegressionTriageRecord["severity"]> } : {}),
+        ...(flag(parsed.flags, "linked-fix") ? { linkedFixRunId: flag(parsed.flags, "linked-fix")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`${id} -> ${result.regression.status} (reopened ${result.triage.reopenedCount}x)`);
+      return 0;
+    }
+    if (action === "open") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("triage open requires <regressionId>", 2);
+      const result = await ensureRegressionTriage(store, id, {
+        actor: flag(parsed.flags, "actor") ?? process.env.EVALS_ACTOR ?? "local-owner",
+        ...(flag(parsed.flags, "note") ? { note: flag(parsed.flags, "note")! } : {}),
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`${id} triage record ready (${result.triage.history.length} event(s))`);
+      return 0;
+    }
+    throw new CliError("triage requires a subcommand: list, update, open", 2);
+  } finally {
+    store.close();
   }
 }
 
@@ -1401,6 +2316,30 @@ function printBaseline(record: {
   console.log(`${record.scopeKey}  ${record.label}  ${record.runId}${record.note ? `  (${record.note})` : ""}`);
 }
 
+async function resolveRunArg(store: EvalStore, target: string): Promise<import("@kasitek/evals-contracts").StoredRunRecord> {
+  let run = await store.getRun(target);
+  if (!run) {
+    const info = await stat(target).catch(() => undefined);
+    if (!info?.isDirectory()) throw new CliError(`unknown run or bundle: ${target}`, 2);
+    run = await importBundle(store, target);
+  }
+  return run;
+}
+
+function scopeFromBaselineRecord(record: import("@kasitek/evals-contracts").BaselineRecord): import("@kasitek/evals-contracts").BaselineScope {
+  if (!record.workspaceId || !record.subjectId || !record.axis || !record.fingerprint) {
+    throw new CliError("baseline has no controlled scope metadata; resolve it from a controlled run first", 2);
+  }
+  return {
+    workspaceId: record.workspaceId,
+    subjectId: record.subjectId,
+    axis: record.axis,
+    suiteId: record.suiteId,
+    fingerprint: record.fingerprint,
+    ...(record.profileId ? { profileId: record.profileId } : {}),
+  };
+}
+
 async function baselineCommand(parsed: Parsed): Promise<number> {
   const subcommand = parsed.positionals[0];
   const store = await openStore(parsed.flags);
@@ -1408,12 +2347,7 @@ async function baselineCommand(parsed: Parsed): Promise<number> {
     if (subcommand === "set") {
       const target = parsed.positionals[1];
       if (!target) throw new CliError("baseline set requires <runIdOrBundle>", 2);
-      let run = await store.getRun(target);
-      if (!run) {
-        const info = await stat(target).catch(() => undefined);
-        if (!info?.isDirectory()) throw new CliError(`unknown run or bundle: ${target}`, 2);
-        run = await importBundle(store, target);
-      }
+      const run = await resolveRunArg(store, target);
       if (flag(parsed.flags, "lineage")) {
         await assertEligible(new FileLineageRegistry(resolve(flag(parsed.flags, "lineage")!)), run.runId).catch((error) => {
           throw new CliError(error instanceof Error ? error.message : String(error), 1);
@@ -1436,6 +2370,102 @@ async function baselineCommand(parsed: Parsed): Promise<number> {
       else {
         console.log(`baseline set: ${record.label}`);
         printBaseline(record);
+      }
+      return 0;
+    }
+
+    if (subcommand === "resolve") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError("baseline resolve requires <runIdOrBundle>", 2);
+      const run = await resolveRunArg(store, target);
+      if (!run.manifest.control) throw new CliError("run has no controlled manifest; re-run it with a plan or control manifest", 1);
+      const resolution = await resolveBaselineForRun(store, run);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: resolution.status === "resolved", data: resolution }));
+      else {
+        console.log(`${resolution.status.toUpperCase()}  ${resolution.scopeKey}`);
+        if (resolution.baseline) console.log(`  active baseline: ${resolution.baseline.label}  run=${resolution.baseline.runId}`);
+        if (resolution.reason) console.log(`  ${resolution.reason}`);
+        for (const suggestion of resolution.suggestions ?? []) console.log(`  suggestion: ${suggestion.runId}  ${suggestion.label ?? ""}`);
+      }
+      return resolution.status === "resolved" ? 0 : 3;
+    }
+
+    if (subcommand === "approve" || subcommand === "promote") {
+      const target = parsed.positionals[1];
+      if (!target) throw new CliError(`baseline ${subcommand} requires <runId>`, 2);
+      const run = await resolveRunArg(store, target);
+      if (!run.manifest.control) throw new CliError("run has no controlled manifest; cannot approve a controlled baseline", 1);
+      const actor = flag(parsed.flags, "actor") ?? process.env.EVALS_ACTOR ?? "local-owner";
+      const reason = flag(parsed.flags, "reason");
+      if (!reason) throw new CliError(`baseline ${subcommand} requires --reason`, 2);
+      const input = {
+        runId: run.runId,
+        actor,
+        reason,
+        ...(flag(parsed.flags, "label") ? { label: flag(parsed.flags, "label")! } : {}),
+        ...(flag(parsed.flags, "note") ? { note: flag(parsed.flags, "note")! } : {}),
+        ...(flag(parsed.flags, "expected-active") ? { expectedActiveId: flag(parsed.flags, "expected-active")! } : {}),
+        ...(has(parsed.flags, "allow-failing-checks") ? { requirePassingChecks: false } : {}),
+      };
+      try {
+        const result = subcommand === "approve" ? await approveBaselineForRun(store, input) : await promoteBaselineForRun(store, input);
+        if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+        else {
+          console.log(`baseline ${subcommand}d: ${result.baseline.label}`);
+          printBaseline(result.baseline);
+          console.log(`  event: ${result.event.action} by ${result.event.actor} — ${result.event.reason ?? ""}`);
+        }
+        return 0;
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        const blockers = (error as { blockers?: string[] }).blockers ?? [];
+        if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error), code, blockers }));
+        else {
+          console.error(error instanceof Error ? error.message : String(error));
+          for (const blocker of blockers) console.error(`  - ${blocker}`);
+        }
+        return code === "BASELINE_CONFLICT" ? 4 : 1;
+      }
+    }
+
+    if (subcommand === "rollback") {
+      const scopeKey = flag(parsed.flags, "scope-key");
+      if (!scopeKey) throw new CliError("baseline rollback requires --scope-key", 2);
+      const active = await store.getActiveBaseline(scopeKey);
+      if (!active) throw new CliError(`no active baseline for scope: ${scopeKey}`, 1);
+      const scope = scopeFromBaselineRecord(active);
+      const actor = flag(parsed.flags, "actor") ?? process.env.EVALS_ACTOR ?? "local-owner";
+      const reason = flag(parsed.flags, "reason");
+      if (!reason) throw new CliError("baseline rollback requires --reason", 2);
+      try {
+        const result = await rollbackBaseline(store, {
+          scope,
+          actor,
+          reason,
+          ...(flag(parsed.flags, "to-baseline") ? { toBaselineId: flag(parsed.flags, "to-baseline")! } : {}),
+          ...(flag(parsed.flags, "to-run") ? { toRunId: flag(parsed.flags, "to-run")! } : {}),
+          ...(flag(parsed.flags, "expected-active") ? { expectedActiveId: flag(parsed.flags, "expected-active")! } : {}),
+        });
+        if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+        else {
+          console.log(`rolled back baseline to: ${result.baseline.label}`);
+          printBaseline(result.baseline);
+        }
+        return 0;
+      } catch (error) {
+        if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        else console.error(error instanceof Error ? error.message : String(error));
+        return (error as { code?: string }).code === "BASELINE_CONFLICT" ? 4 : 1;
+      }
+    }
+
+    if (subcommand === "history" && flag(parsed.flags, "scope-key")) {
+      const history = await baselineHistory(store, flag(parsed.flags, "scope-key")!);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: history }));
+      else {
+        console.log(`scope ${history.scopeKey}`);
+        console.log(`active: ${history.active ? `${history.active.label} (${history.active.runId})` : "none"}`);
+        for (const event of history.events) console.log(`${event.createdAt}  ${event.action}  ${event.baselineId.slice(0, 8)}  run=${event.runId.slice(0, 8)}  ${event.actor}  ${event.reason ?? ""}`);
       }
       return 0;
     }
@@ -1467,7 +2497,7 @@ async function baselineCommand(parsed: Parsed): Promise<number> {
       else for (const record of records) printBaseline(record);
       return 0;
     }
-    throw new CliError("baseline requires a subcommand: set, show, history", 2);
+    throw new CliError("baseline requires a subcommand: set, resolve, approve, promote, rollback, show, history", 2);
   } finally {
     store.close();
   }
@@ -2134,6 +3164,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return dbCommand(parsed);
     case "baseline":
       return baselineCommand(parsed);
+    case "plan":
+      return planCommand(parsed);
+    case "gate":
+      return gateCommand(parsed);
+    case "triage":
+      return triageCommand(parsed);
     case "health":
       return healthCommand(parsed);
     case "ui":

@@ -4,10 +4,18 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   AnnotationRecord,
+  BaselineEvent,
   BaselineRecord,
   DatasetRecord,
+  GateVerdict,
+  PlanExecutionRecord,
   ProfileDeploymentRecord,
+  ProfileDraftRecord,
+  ProfileLifecycleRecord,
+  RegressionPlanRecord,
   RegressionRecord,
+  RegressionTriageRecord,
+  RegressionTriageUpdate,
   RunSummary,
   StoredAgentProfile,
   StoredRunRecord,
@@ -20,7 +28,10 @@ import {
   type AnnotationFilter,
   type BaselineFilter,
   type EvalStore,
+  type GateVerdictFilter,
   type HygieneFilter,
+  type PlanExecutionFilter,
+  type PlanRecordFilter,
   type ProfileDeploymentFilter,
   type RegressionFilter,
   type RunFilter,
@@ -31,7 +42,15 @@ import type { StoredToolConfig } from "../tool-configs.js";
 import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
 import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
+
+class BaselineConflictError extends Error {
+  readonly code = "BASELINE_CONFLICT";
+  constructor(message: string) {
+    super(message);
+    this.name = "BaselineConflictError";
+  }
+}
 
 function parseJson<T>(value: unknown, fallback: T): T {
   if (typeof value !== "string" || !value) return fallback;
@@ -277,6 +296,99 @@ export class SqliteEvalStore implements EvalStore {
         created_at text not null,
         updated_at text not null
       );
+      create table if not exists eval_profile_lifecycle (
+        profile_id text primary key,
+        status text not null,
+        draft_revision integer,
+        published_revision integer,
+        suites_json text not null,
+        tags_json text not null,
+        archived_at text,
+        archived_from_status text,
+        created_at text not null,
+        updated_at text not null,
+        created_by text
+      );
+      create table if not exists eval_profile_drafts (
+        profile_id text primary key,
+        base_revision integer,
+        draft_json text not null,
+        updated_at text not null
+      );
+      create table if not exists eval_baseline_meta (
+        baseline_id text primary key,
+        workspace_id text,
+        subject_id text,
+        axis text,
+        fingerprint text,
+        plan_id text,
+        reason text,
+        previous_baseline_id text
+      );
+      create table if not exists eval_baseline_events (
+        id text primary key,
+        scope_key text not null,
+        baseline_id text not null,
+        run_id text not null,
+        action text not null,
+        actor text not null,
+        reason text,
+        previous_baseline_id text,
+        created_at text not null
+      );
+      create index if not exists eval_baseline_events_scope_idx on eval_baseline_events(scope_key, created_at desc);
+      create table if not exists eval_regression_triage (
+        regression_id text primary key,
+        owner text,
+        severity text,
+        expected text,
+        observed text,
+        first_divergent_step_json text,
+        effect_diff_json text,
+        linked_fix_run_id text,
+        history_json text not null,
+        reopened_count integer not null default 0,
+        updated_at text not null
+      );
+      create table if not exists eval_regression_plans (
+        plan_id text not null,
+        revision integer not null,
+        content_hash text not null,
+        status text not null,
+        spec_json text not null,
+        workspace_id text,
+        created_at text not null,
+        updated_at text not null,
+        created_by text,
+        archived_at text,
+        note text,
+        source_preset text,
+        primary key (plan_id, revision)
+      );
+      create index if not exists eval_regression_plans_plan_idx on eval_regression_plans(plan_id, revision desc);
+      create table if not exists eval_plan_executions (
+        execution_id text primary key,
+        plan_id text not null,
+        plan_revision integer not null,
+        workspace_id text not null,
+        status text not null,
+        idempotency_key text,
+        parent_execution_id text,
+        record_json text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create index if not exists eval_plan_executions_plan_idx on eval_plan_executions(plan_id, created_at desc);
+      create table if not exists eval_gate_verdicts (
+        id text primary key,
+        plan_execution_id text,
+        baseline_run_id text,
+        candidate_run_id text,
+        verdict text not null,
+        record_json text not null,
+        created_at text not null
+      );
+      create index if not exists eval_gate_verdicts_exec_idx on eval_gate_verdicts(plan_execution_id);
     `);
     const existing = db.prepare("select version from schema_migrations where version = ?").get(SCHEMA_VERSION);
     if (!existing) {
@@ -454,6 +566,14 @@ export class SqliteEvalStore implements EvalStore {
     const createdAt = this.clock();
     db.exec("begin");
     try {
+      const activeValue = db.prepare("select * from eval_baselines where scope_key = ? and is_active = 1 order by created_at desc limit 1").get(input.scopeKey);
+      const active = activeValue ? this.baselineFromRow(row(activeValue)) : undefined;
+      if (input.expectedActiveId !== undefined && (active?.id ?? null) !== input.expectedActiveId) {
+        throw new BaselineConflictError(
+          `baseline scope changed concurrently (expected ${input.expectedActiveId ?? "none"}, found ${active?.id ?? "none"})`,
+        );
+      }
+      const previousBaselineId = input.previousBaselineId ?? active?.id;
       db.prepare("update eval_baselines set is_active = 0 where scope_key = ?").run(input.scopeKey);
       const record: BaselineRecord = {
         id: randomUUID(),
@@ -466,11 +586,46 @@ export class SqliteEvalStore implements EvalStore {
         ...(input.approvedBy ? { approvedBy: input.approvedBy } : {}),
         isActive: true,
         createdAt,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.subjectId ? { subjectId: input.subjectId } : {}),
+        ...(input.axis ? { axis: input.axis } : {}),
+        ...(input.fingerprint ? { fingerprint: input.fingerprint } : {}),
+        ...(input.planId ? { planId: input.planId } : {}),
+        ...(input.reason ? { reason: input.reason } : {}),
+        ...(previousBaselineId ? { previousBaselineId } : {}),
       };
       db.prepare(`
         insert into eval_baselines(id, scope_key, profile_id, suite_id, run_id, label, note, approved_by, is_active, created_at)
         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(record.id, record.scopeKey, record.profileId ?? null, record.suiteId, record.runId, record.label, record.note ?? null, record.approvedBy ?? null, 1, record.createdAt);
+      db.prepare(`
+        insert into eval_baseline_meta(baseline_id, workspace_id, subject_id, axis, fingerprint, plan_id, reason, previous_baseline_id)
+        values (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        record.id,
+        input.workspaceId ?? null,
+        input.subjectId ?? null,
+        input.axis ?? null,
+        input.fingerprint ?? null,
+        input.planId ?? null,
+        input.reason ?? null,
+        previousBaselineId ?? null,
+      );
+      const event: BaselineEvent = {
+        id: randomUUID(),
+        scopeKey: input.scopeKey,
+        baselineId: record.id,
+        runId: record.runId,
+        action: input.eventAction ?? (active ? "promoted" : "initial_approval"),
+        actor: input.approvedBy ?? input.actor ?? "local-owner",
+        ...(input.reason ? { reason: input.reason } : {}),
+        ...(previousBaselineId ? { previousBaselineId } : {}),
+        createdAt,
+      };
+      db.prepare(`
+        insert into eval_baseline_events(id, scope_key, baseline_id, run_id, action, actor, reason, previous_baseline_id, created_at)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(event.id, event.scopeKey, event.baselineId, event.runId, event.action, event.actor, event.reason ?? null, event.previousBaselineId ?? null, event.createdAt);
       db.exec("commit");
       return record;
     } catch (error) {
@@ -480,19 +635,56 @@ export class SqliteEvalStore implements EvalStore {
   }
 
   async getActiveBaseline(scopeKey: string): Promise<BaselineRecord | undefined> {
-    const value = this.requireDb().prepare("select * from eval_baselines where scope_key = ? and is_active = 1 order by created_at desc limit 1").get(scopeKey);
+    const value = this.requireDb().prepare(`
+      select b.*, m.workspace_id as meta_workspace_id, m.subject_id as meta_subject_id, m.axis as meta_axis,
+             m.fingerprint as meta_fingerprint, m.plan_id as meta_plan_id, m.reason as meta_reason,
+             m.previous_baseline_id as meta_previous_baseline_id
+      from eval_baselines b left join eval_baseline_meta m on m.baseline_id = b.id
+      where b.scope_key = ? and b.is_active = 1 order by b.created_at desc limit 1
+    `).get(scopeKey);
     return value ? this.baselineFromRow(row(value)) : undefined;
   }
 
   async listBaselines(filter: BaselineFilter = {}): Promise<BaselineRecord[]> {
     const clauses: string[] = [];
     const args: Array<string | number> = [];
-    if (filter.profileId) { clauses.push("profile_id = ?"); args.push(filter.profileId); }
-    if (filter.suiteId) { clauses.push("suite_id = ?"); args.push(filter.suiteId); }
-    if (filter.activeOnly) clauses.push("is_active = 1");
+    if (filter.profileId) { clauses.push("b.profile_id = ?"); args.push(filter.profileId); }
+    if (filter.suiteId) { clauses.push("b.suite_id = ?"); args.push(filter.suiteId); }
+    if (filter.scopeKey) { clauses.push("b.scope_key = ?"); args.push(filter.scopeKey); }
+    if (filter.workspaceId) { clauses.push("m.workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.subjectId) { clauses.push("m.subject_id = ?"); args.push(filter.subjectId); }
+    if (filter.axis) { clauses.push("m.axis = ?"); args.push(filter.axis); }
+    if (filter.fingerprint) { clauses.push("m.fingerprint = ?"); args.push(filter.fingerprint); }
+    if (filter.activeOnly) clauses.push("b.is_active = 1");
     const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
-    const values = this.requireDb().prepare(`select * from eval_baselines ${where} order by created_at desc limit ?`).all(...args, filter.limit ?? 100);
+    const values = this.requireDb().prepare(`
+      select b.*, m.workspace_id as meta_workspace_id, m.subject_id as meta_subject_id, m.axis as meta_axis,
+             m.fingerprint as meta_fingerprint, m.plan_id as meta_plan_id, m.reason as meta_reason,
+             m.previous_baseline_id as meta_previous_baseline_id
+      from eval_baselines b left join eval_baseline_meta m on m.baseline_id = b.id
+      ${where} order by b.created_at desc limit ?
+    `).all(...args, filter.limit ?? 100);
     return values.map((value) => this.baselineFromRow(row(value)));
+  }
+
+  async listBaselineEvents(scopeKey?: string): Promise<BaselineEvent[]> {
+    const values = scopeKey
+      ? this.requireDb().prepare("select * from eval_baseline_events where scope_key = ? order by created_at desc limit 500").all(scopeKey)
+      : this.requireDb().prepare("select * from eval_baseline_events order by created_at desc limit 500").all();
+    return values.map((value) => {
+      const item = row(value);
+      return {
+        id: String(item.id),
+        scopeKey: String(item.scope_key),
+        baselineId: String(item.baseline_id),
+        runId: String(item.run_id),
+        action: String(item.action) as BaselineEvent["action"],
+        actor: String(item.actor),
+        ...(item.reason ? { reason: String(item.reason) } : {}),
+        ...(item.previous_baseline_id ? { previousBaselineId: String(item.previous_baseline_id) } : {}),
+        createdAt: String(item.created_at),
+      };
+    });
   }
 
   async saveRegression(record: RegressionRecord): Promise<void> {
@@ -533,19 +725,163 @@ export class SqliteEvalStore implements EvalStore {
   async listRegressions(filter: RegressionFilter = {}): Promise<RegressionRecord[]> {
     const clauses: string[] = [];
     const args: string[] = [];
-    if (filter.baselineRunId) { clauses.push("baseline_run_id = ?"); args.push(filter.baselineRunId); }
-    if (filter.candidateRunId) { clauses.push("candidate_run_id = ?"); args.push(filter.candidateRunId); }
-    if (filter.taskId) { clauses.push("task_id = ?"); args.push(filter.taskId); }
-    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    if (filter.baselineRunId) { clauses.push("r.baseline_run_id = ?"); args.push(filter.baselineRunId); }
+    if (filter.candidateRunId) { clauses.push("r.candidate_run_id = ?"); args.push(filter.candidateRunId); }
+    if (filter.taskId) { clauses.push("r.task_id = ?"); args.push(filter.taskId); }
+    if (filter.status) { clauses.push("r.status = ?"); args.push(filter.status); }
     const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
-    const values = this.requireDb().prepare(`select * from eval_regressions ${where} order by created_at desc limit ?`).all(...args, filter.limit ?? 200);
+    const values = this.requireDb().prepare(`
+      select r.*, t.owner as t_owner, t.severity as t_severity, t.expected as t_expected, t.observed as t_observed,
+             t.first_divergent_step_json as t_first_divergent_step, t.effect_diff_json as t_effect_diff,
+             t.linked_fix_run_id as t_linked_fix_run_id, t.history_json as t_history, t.reopened_count as t_reopened_count
+      from eval_regressions r left join eval_regression_triage t on t.regression_id = r.id
+      ${where} order by r.created_at desc limit ?
+    `).all(...args, filter.limit ?? 200);
     return values.map((value) => this.regressionFromRow(row(value)));
   }
 
   async updateRegression(id: string, status: RegressionRecord["status"], note?: string): Promise<RegressionRecord | undefined> {
-    this.requireDb().prepare("update eval_regressions set status = ?, note = coalesce(?, note), updated_at = ? where id = ?").run(status, note ?? null, this.clock(), id);
-    const value = this.requireDb().prepare("select * from eval_regressions where id = ?").get(id);
-    return value ? this.regressionFromRow(row(value)) : undefined;
+    const db = this.requireDb();
+    const now = this.clock();
+    db.prepare("update eval_regressions set status = ?, note = coalesce(?, note), updated_at = ? where id = ?").run(status, note ?? null, now, id);
+    const current = db.prepare("select * from eval_regressions where id = ?").get(id);
+    if (!current) return undefined;
+    const existingTriage = await this.getRegressionTriage(id);
+    const action: RegressionTriageRecord["history"][number]["action"] =
+      status === "confirmed" ? "confirmed" : status === "resolved" ? "resolved" : status === "waived" ? "waived" : "opened";
+    const triage: RegressionTriageRecord = {
+      regressionId: id,
+      ...(existingTriage ?? {}),
+      history: [
+        ...(existingTriage?.history ?? []),
+        {
+          at: now,
+          actor: "local-owner",
+          action,
+          ...(note ? { note } : {}),
+        },
+      ],
+      reopenedCount: existingTriage?.reopenedCount ?? 0,
+      updatedAt: now,
+    };
+    await this.saveRegressionTriage(triage);
+    const value = db.prepare("select * from eval_regressions where id = ?").get(id);
+    return value ? this.regressionWithTriage(this.regressionFromRow(row(value)), triage) : undefined;
+  }
+
+  async saveRegressionTriage(record: RegressionTriageRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_regression_triage(regression_id, owner, severity, expected, observed, first_divergent_step_json, effect_diff_json, linked_fix_run_id, history_json, reopened_count, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(regression_id) do update set
+        owner = excluded.owner,
+        severity = excluded.severity,
+        expected = excluded.expected,
+        observed = excluded.observed,
+        first_divergent_step_json = excluded.first_divergent_step_json,
+        effect_diff_json = excluded.effect_diff_json,
+        linked_fix_run_id = excluded.linked_fix_run_id,
+        history_json = excluded.history_json,
+        reopened_count = excluded.reopened_count,
+        updated_at = excluded.updated_at
+    `).run(
+      record.regressionId,
+      record.owner ?? null,
+      record.severity ?? null,
+      record.expected ?? null,
+      record.observed ?? null,
+      record.firstDivergentStep ? JSON.stringify(record.firstDivergentStep) : null,
+      record.effectDiff ? JSON.stringify(record.effectDiff) : null,
+      record.linkedFixRunId ?? null,
+      JSON.stringify(record.history),
+      record.reopenedCount,
+      record.updatedAt,
+    );
+  }
+
+  async getRegressionTriage(regressionId: string): Promise<RegressionTriageRecord | undefined> {
+    const value = this.requireDb().prepare("select * from eval_regression_triage where regression_id = ?").get(regressionId);
+    if (!value) return undefined;
+    const item = row(value);
+    return {
+      regressionId: String(item.regression_id),
+      ...(item.owner ? { owner: String(item.owner) } : {}),
+      ...(item.severity ? { severity: String(item.severity) as RegressionTriageRecord["severity"] } : {}),
+      ...(item.expected ? { expected: String(item.expected) } : {}),
+      ...(item.observed ? { observed: String(item.observed) } : {}),
+      ...(item.first_divergent_step_json ? { firstDivergentStep: parseJson<Record<string, import("@kasitek/evals-contracts").JsonValue>>(item.first_divergent_step_json, {}) } : {}),
+      ...(item.effect_diff_json ? { effectDiff: parseJson<Record<string, import("@kasitek/evals-contracts").JsonValue>>(item.effect_diff_json, {}) } : {}),
+      ...(item.linked_fix_run_id ? { linkedFixRunId: String(item.linked_fix_run_id) } : {}),
+      history: parseJson<RegressionTriageRecord["history"]>(item.history_json, []),
+      reopenedCount: Number(item.reopened_count ?? 0),
+      updatedAt: String(item.updated_at),
+    };
+  }
+
+  async updateRegressionTriage(id: string, update: RegressionTriageUpdate): Promise<RegressionRecord | undefined> {
+    const db = this.requireDb();
+    const baseValue = db.prepare("select * from eval_regressions where id = ?").get(id);
+    if (!baseValue) return undefined;
+    const base = this.regressionFromRow(row(baseValue));
+    const now = this.clock();
+    const actor = update.actor ?? "local-owner";
+    const existing = await this.getRegressionTriage(id);
+    const action = update.action
+      ?? (update.status === "confirmed" ? "confirm" : update.status === "resolved" ? "resolve" : update.status === "waived" ? "waive" : update.status === "open" ? "reopen" : update.linkedFixRunId ? "link_fix" : "note");
+    let status: RegressionRecord["status"] = update.status ?? base.status;
+    if (action === "confirm") status = "confirmed";
+    else if (action === "resolve") status = "resolved";
+    else if (action === "waive") status = "waived";
+    else if (action === "reopen" || action === "open") status = "open";
+    const reopened = action === "reopen" || (existing?.reopenedCount !== undefined && existing.reopenedCount > 0 && update.action === "reopen");
+    const historyAction: RegressionTriageRecord["history"][number]["action"] =
+      action === "confirm" ? "confirmed" : action === "resolve" ? "resolved" : action === "waive" ? "waived"
+        : action === "reopen" ? "reopened" : action === "link_fix" ? "linked_fix" : "note";
+    const note = update.note;
+    const history = [
+      ...(existing?.history ?? []),
+      {
+        at: now,
+        actor,
+        action: historyAction,
+        ...(note ? { note } : {}),
+        ...(update.linkedFixRunId ? { linkedFixRunId: update.linkedFixRunId } : {}),
+      },
+    ];
+    const triage: RegressionTriageRecord = {
+      regressionId: id,
+      ...(existing ?? {}),
+      ...(update.owner !== undefined ? { owner: update.owner } : {}),
+      ...(update.severity !== undefined ? { severity: update.severity } : {}),
+      ...(update.expected !== undefined ? { expected: update.expected } : {}),
+      ...(update.observed !== undefined ? { observed: update.observed } : {}),
+      ...(update.firstDivergentStep !== undefined ? { firstDivergentStep: update.firstDivergentStep } : {}),
+      ...(update.effectDiff !== undefined ? { effectDiff: update.effectDiff } : {}),
+      ...(update.linkedFixRunId !== undefined ? { linkedFixRunId: update.linkedFixRunId } : {}),
+      history,
+      reopenedCount: (existing?.reopenedCount ?? 0) + (reopened ? 1 : 0),
+      updatedAt: now,
+    };
+    await this.saveRegressionTriage(triage);
+    db.prepare("update eval_regressions set status = ?, note = coalesce(?, note), updated_at = ? where id = ?").run(status, note ?? null, now, id);
+    const value = db.prepare("select * from eval_regressions where id = ?").get(id);
+    return value ? this.regressionWithTriage(this.regressionFromRow(row(value)), triage) : undefined;
+  }
+
+  private regressionWithTriage(record: RegressionRecord, triage?: RegressionTriageRecord): RegressionRecord {
+    if (!triage) return record;
+    return {
+      ...record,
+      ...(triage.owner ? { owner: triage.owner } : {}),
+      ...(triage.severity ? { severity: triage.severity } : {}),
+      ...(triage.expected ? { expected: triage.expected } : {}),
+      ...(triage.observed ? { observed: triage.observed } : {}),
+      ...(triage.linkedFixRunId ? { linkedFixRunId: triage.linkedFixRunId } : {}),
+      ...(triage.firstDivergentStep ? { firstDivergentStep: triage.firstDivergentStep } : {}),
+      ...(triage.effectDiff ? { effectDiff: triage.effectDiff } : {}),
+      history: triage.history,
+      reopenedCount: triage.reopenedCount,
+    };
   }
 
   async saveAnnotation(input: SaveAnnotationInput): Promise<AnnotationRecord> {
@@ -712,6 +1048,255 @@ export class SqliteEvalStore implements EvalStore {
       if (record?.id && !latest.has(record.id)) latest.set(record.id, record);
     }
     return [...latest.values()].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  async listAgentProfileRevisions(profileId: string): Promise<StoredAgentProfile[]> {
+    const values = this.requireDb().prepare("select spec_json from eval_agent_profiles where profile_id = ? order by revision asc").all(profileId);
+    return values
+      .map((value) => parseJson<StoredAgentProfile>(row(value).spec_json, undefined as unknown as StoredAgentProfile))
+      .filter((record): record is StoredAgentProfile => Boolean(record?.id));
+  }
+
+  async saveProfileDraft(record: ProfileDraftRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_profile_drafts(profile_id, base_revision, draft_json, updated_at)
+      values (?, ?, ?, ?)
+      on conflict(profile_id) do update set
+        base_revision = excluded.base_revision,
+        draft_json = excluded.draft_json,
+        updated_at = excluded.updated_at
+    `).run(record.profileId, record.baseRevision ?? null, JSON.stringify(record.draft), record.updatedAt);
+  }
+
+  async getProfileDraft(profileId: string): Promise<ProfileDraftRecord | undefined> {
+    const value = this.requireDb().prepare("select * from eval_profile_drafts where profile_id = ?").get(profileId);
+    if (!value) return undefined;
+    const item = row(value);
+    return {
+      profileId: String(item.profile_id),
+      baseRevision: item.base_revision === null || item.base_revision === undefined ? null : Number(item.base_revision),
+      draft: parseJson<ProfileDraftRecord["draft"]>(item.draft_json, undefined as unknown as ProfileDraftRecord["draft"]),
+      updatedAt: String(item.updated_at),
+    };
+  }
+
+  async deleteProfileDraft(profileId: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_profile_drafts where profile_id = ?").run(profileId);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  async saveProfileLifecycle(record: ProfileLifecycleRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_profile_lifecycle(profile_id, status, draft_revision, published_revision, suites_json, tags_json, archived_at, archived_from_status, created_at, updated_at, created_by)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(profile_id) do update set
+        status = excluded.status,
+        draft_revision = excluded.draft_revision,
+        published_revision = excluded.published_revision,
+        suites_json = excluded.suites_json,
+        tags_json = excluded.tags_json,
+        archived_at = excluded.archived_at,
+        archived_from_status = excluded.archived_from_status,
+        updated_at = excluded.updated_at,
+        created_by = excluded.created_by
+    `).run(
+      record.profileId,
+      record.status,
+      record.draftRevision ?? null,
+      record.publishedRevision ?? null,
+      JSON.stringify(record.suites),
+      JSON.stringify(record.tags),
+      record.archivedAt ?? null,
+      record.archivedFromStatus ?? null,
+      record.createdAt,
+      record.updatedAt,
+      record.createdBy ?? null,
+    );
+  }
+
+  async getProfileLifecycle(profileId: string): Promise<ProfileLifecycleRecord | undefined> {
+    const value = this.requireDb().prepare("select * from eval_profile_lifecycle where profile_id = ?").get(profileId);
+    return value ? this.profileLifecycleFromRow(row(value)) : undefined;
+  }
+
+  async listProfileLifecycles(): Promise<ProfileLifecycleRecord[]> {
+    const values = this.requireDb().prepare("select * from eval_profile_lifecycle order by profile_id").all();
+    return values.map((value) => this.profileLifecycleFromRow(row(value)));
+  }
+
+  private profileLifecycleFromRow(value: Record<string, unknown>): ProfileLifecycleRecord {
+    return {
+      profileId: String(value.profile_id),
+      status: String(value.status) as ProfileLifecycleRecord["status"],
+      draftRevision: value.draft_revision === null || value.draft_revision === undefined ? null : Number(value.draft_revision),
+      publishedRevision: value.published_revision === null || value.published_revision === undefined ? null : Number(value.published_revision),
+      suites: parseJson<string[]>(value.suites_json, []),
+      tags: parseJson<string[]>(value.tags_json, []),
+      ...(value.archived_at ? { archivedAt: String(value.archived_at) } : {}),
+      ...(value.archived_from_status ? { archivedFromStatus: String(value.archived_from_status) as ProfileLifecycleRecord["archivedFromStatus"] } : {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+      ...(value.created_by ? { createdBy: String(value.created_by) } : {}),
+    };
+  }
+
+  async saveRegressionPlan(record: RegressionPlanRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_regression_plans(plan_id, revision, content_hash, status, spec_json, workspace_id, created_at, updated_at, created_by, archived_at, note, source_preset)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(plan_id, revision) do update set
+        content_hash = excluded.content_hash,
+        status = excluded.status,
+        spec_json = excluded.spec_json,
+        workspace_id = excluded.workspace_id,
+        updated_at = excluded.updated_at,
+        created_by = excluded.created_by,
+        archived_at = excluded.archived_at,
+        note = excluded.note,
+        source_preset = excluded.source_preset
+    `).run(
+      record.id,
+      record.revision,
+      record.contentHash,
+      record.status,
+      JSON.stringify(record.plan),
+      record.workspaceId ?? null,
+      record.createdAt,
+      record.updatedAt,
+      record.createdBy ?? null,
+      record.archivedAt ?? null,
+      record.note ?? null,
+      record.sourcePreset ?? null,
+    );
+  }
+
+  async getRegressionPlan(planId: string, revision?: number): Promise<RegressionPlanRecord | undefined> {
+    const value = revision !== undefined
+      ? this.requireDb().prepare("select * from eval_regression_plans where plan_id = ? and revision = ?").get(planId, revision)
+      : this.requireDb().prepare("select * from eval_regression_plans where plan_id = ? order by revision desc limit 1").get(planId);
+    return value ? this.regressionPlanFromRow(row(value)) : undefined;
+  }
+
+  async listRegressionPlans(filter: PlanRecordFilter = {}): Promise<RegressionPlanRecord[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    if (!filter.includeArchived && !filter.status) clauses.push("status != 'archived'");
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const values = this.requireDb().prepare(`select * from eval_regression_plans ${where} order by plan_id, revision desc limit ?`).all(...args, limit);
+    const latest = new Map<string, RegressionPlanRecord>();
+    for (const value of values) {
+      const record = this.regressionPlanFromRow(row(value));
+      if (!latest.has(record.id)) latest.set(record.id, record);
+    }
+    return [...latest.values()].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  async listRegressionPlanRevisions(planId: string): Promise<RegressionPlanRecord[]> {
+    const values = this.requireDb().prepare("select * from eval_regression_plans where plan_id = ? order by revision asc").all(planId);
+    return values.map((value) => this.regressionPlanFromRow(row(value)));
+  }
+
+  private regressionPlanFromRow(value: Record<string, unknown>): RegressionPlanRecord {
+    return {
+      id: String(value.plan_id),
+      revision: Number(value.revision),
+      contentHash: String(value.content_hash),
+      status: String(value.status) as RegressionPlanRecord["status"],
+      plan: parseJson<RegressionPlanRecord["plan"]>(value.spec_json, undefined as unknown as RegressionPlanRecord["plan"]),
+      ...(value.workspace_id ? { workspaceId: String(value.workspace_id) } : {}),
+      createdAt: String(value.created_at),
+      updatedAt: String(value.updated_at),
+      ...(value.created_by ? { createdBy: String(value.created_by) } : {}),
+      ...(value.archived_at ? { archivedAt: String(value.archived_at) } : {}),
+      ...(value.note ? { note: String(value.note) } : {}),
+      ...(value.source_preset ? { sourcePreset: String(value.source_preset) } : {}),
+    };
+  }
+
+  async savePlanExecution(record: PlanExecutionRecord): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_plan_executions(execution_id, plan_id, plan_revision, workspace_id, status, idempotency_key, parent_execution_id, record_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(execution_id) do update set
+        status = excluded.status,
+        idempotency_key = excluded.idempotency_key,
+        parent_execution_id = excluded.parent_execution_id,
+        record_json = excluded.record_json,
+        updated_at = excluded.updated_at
+    `).run(
+      record.id,
+      record.planId,
+      record.planRevision,
+      record.workspaceId,
+      record.status,
+      record.idempotencyKey ?? null,
+      record.parentExecutionId ?? null,
+      JSON.stringify(record),
+      record.createdAt,
+      record.completedAt ?? record.startedAt ?? record.createdAt,
+    );
+  }
+
+  async getPlanExecution(id: string): Promise<PlanExecutionRecord | undefined> {
+    const value = this.requireDb().prepare("select record_json from eval_plan_executions where execution_id = ?").get(id);
+    return value ? parseJson<PlanExecutionRecord>(row(value).record_json, undefined as unknown as PlanExecutionRecord) : undefined;
+  }
+
+  async listPlanExecutions(filter: PlanExecutionFilter = {}): Promise<PlanExecutionRecord[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.planId) { clauses.push("plan_id = ?"); args.push(filter.planId); }
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    if (filter.idempotencyKey) { clauses.push("idempotency_key = ?"); args.push(filter.idempotencyKey); }
+    if (filter.parentExecutionId) { clauses.push("parent_execution_id = ?"); args.push(filter.parentExecutionId); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const values = this.requireDb().prepare(`select record_json from eval_plan_executions ${where} order by created_at desc limit ?`).all(...args, limit);
+    return values.map((value) => parseJson<PlanExecutionRecord>(row(value).record_json, undefined as unknown as PlanExecutionRecord));
+  }
+
+  async saveGateVerdict(verdict: GateVerdict): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_gate_verdicts(id, plan_execution_id, baseline_run_id, candidate_run_id, verdict, record_json, created_at)
+      values (?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        plan_execution_id = excluded.plan_execution_id,
+        baseline_run_id = excluded.baseline_run_id,
+        candidate_run_id = excluded.candidate_run_id,
+        verdict = excluded.verdict,
+        record_json = excluded.record_json,
+        created_at = excluded.created_at
+    `).run(
+      verdict.id,
+      verdict.planExecutionId ?? null,
+      verdict.baselineRunId ?? null,
+      verdict.candidateRunId ?? null,
+      verdict.verdict,
+      JSON.stringify(verdict),
+      verdict.evaluatedAt,
+    );
+  }
+
+  async getGateVerdict(id: string): Promise<GateVerdict | undefined> {
+    const value = this.requireDb().prepare("select record_json from eval_gate_verdicts where id = ?").get(id);
+    return value ? parseJson<GateVerdict>(row(value).record_json, undefined as unknown as GateVerdict) : undefined;
+  }
+
+  async listGateVerdicts(filter: GateVerdictFilter = {}): Promise<GateVerdict[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.planExecutionId) { clauses.push("plan_execution_id = ?"); args.push(filter.planExecutionId); }
+    if (filter.baselineRunId) { clauses.push("baseline_run_id = ?"); args.push(filter.baselineRunId); }
+    if (filter.candidateRunId) { clauses.push("candidate_run_id = ?"); args.push(filter.candidateRunId); }
+    if (filter.verdict) { clauses.push("verdict = ?"); args.push(filter.verdict); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const values = this.requireDb().prepare(`select record_json from eval_gate_verdicts ${where} order by created_at desc limit ?`).all(...args, limit);
+    return values.map((value) => parseJson<GateVerdict>(row(value).record_json, undefined as unknown as GateVerdict));
   }
 
   async saveProfileDeployment(record: ProfileDeploymentRecord): Promise<void> {
@@ -993,6 +1578,13 @@ export class SqliteEvalStore implements EvalStore {
   }
 
   private baselineFromRow(value: Record<string, unknown>): BaselineRecord {
+    const metaWorkspace = value.meta_workspace_id ?? value.workspace_id;
+    const metaSubject = value.meta_subject_id ?? value.subject_id;
+    const metaAxis = value.meta_axis ?? value.axis;
+    const metaFingerprint = value.meta_fingerprint ?? value.fingerprint;
+    const metaPlan = value.meta_plan_id ?? value.plan_id;
+    const metaReason = value.meta_reason ?? value.reason;
+    const metaPrevious = value.meta_previous_baseline_id ?? value.previous_baseline_id;
     return {
       id: String(value.id),
       scopeKey: String(value.scope_key),
@@ -1004,6 +1596,13 @@ export class SqliteEvalStore implements EvalStore {
       ...(value.approved_by ? { approvedBy: String(value.approved_by) } : {}),
       isActive: Number(value.is_active) > 0,
       createdAt: String(value.created_at),
+      ...(metaWorkspace ? { workspaceId: String(metaWorkspace) } : {}),
+      ...(metaSubject ? { subjectId: String(metaSubject) } : {}),
+      ...(metaAxis ? { axis: String(metaAxis) as BaselineRecord["axis"] } : {}),
+      ...(metaFingerprint ? { fingerprint: String(metaFingerprint) } : {}),
+      ...(metaPlan ? { planId: String(metaPlan) } : {}),
+      ...(metaReason ? { reason: String(metaReason) } : {}),
+      ...(metaPrevious ? { previousBaselineId: String(metaPrevious) } : {}),
     };
   }
 
@@ -1025,6 +1624,23 @@ export class SqliteEvalStore implements EvalStore {
       ...(value.note ? { note: String(value.note) } : {}),
       createdAt: String(value.created_at),
       updatedAt: String(value.updated_at),
+      ...(value.t_owner ?? value.owner ? { owner: String(value.t_owner ?? value.owner) } : {}),
+      ...(value.t_severity ?? value.severity ? { severity: String(value.t_severity ?? value.severity) as RegressionRecord["severity"] } : {}),
+      ...(value.t_expected ?? value.expected ? { expected: String(value.t_expected ?? value.expected) } : {}),
+      ...(value.t_observed ?? value.observed ? { observed: String(value.t_observed ?? value.observed) } : {}),
+      ...(value.t_linked_fix_run_id ?? value.linked_fix_run_id ? { linkedFixRunId: String(value.t_linked_fix_run_id ?? value.linked_fix_run_id) } : {}),
+      ...(value.t_first_divergent_step ?? value.first_divergent_step_json
+        ? { firstDivergentStep: parseJson<Record<string, import("@kasitek/evals-contracts").JsonValue>>(value.t_first_divergent_step ?? value.first_divergent_step_json, {}) }
+        : {}),
+      ...(value.t_effect_diff ?? value.effect_diff_json
+        ? { effectDiff: parseJson<Record<string, import("@kasitek/evals-contracts").JsonValue>>(value.t_effect_diff ?? value.effect_diff_json, {}) }
+        : {}),
+      ...(value.t_history ?? value.history_json
+        ? { history: parseJson<RegressionRecord["history"]>(value.t_history ?? value.history_json, []) }
+        : {}),
+      ...(value.t_reopened_count !== undefined && value.t_reopened_count !== null
+        ? { reopenedCount: Number(value.t_reopened_count) }
+        : {}),
     };
   }
 

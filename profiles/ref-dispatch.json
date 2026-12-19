@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-dispatch",
+  "title": "Reference Dispatch Agent",
+  "description": "Reference profile for field-service dispatch actions and state checks.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Dispatch Agent",
+    "instructions": "You are the Reference Dispatch Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Dispatch Agent reference policies",
+        "description": "Reference profile for field-service dispatch actions and state checks.",
+        "documents": [
+          "fixtures/ref-dispatch/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-dispatch",
+      "tags": [
+        "smoke",
+        "critical",
+        "dispatch"
+      ]
+    }
+  }
+}

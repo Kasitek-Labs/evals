@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-assistant",
+  "title": "Reference Assistant",
+  "description": "General assistant reference profile for response quality and multi-turn continuity.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Assistant",
+    "instructions": "You are the Reference Assistant. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Assistant reference policies",
+        "description": "General assistant reference profile for response quality and multi-turn continuity.",
+        "documents": [
+          "fixtures/ref-assistant/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-assistant",
+      "tags": [
+        "smoke",
+        "critical",
+        "assistant"
+      ]
+    }
+  }
+}

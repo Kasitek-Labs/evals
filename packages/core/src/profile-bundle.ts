@@ -384,6 +384,11 @@ export async function importProfileContents(
   if (existing?.contentHash === contentHash) {
     return { profile: existing, importedDocuments, createdRevision: false };
   }
+  // Legacy workspace file migration must not clobber a profile that was authored
+  // or explicitly imported through the lifecycle (manual/import/export).
+  if (existing && options.source === "file" && existing.source !== "file") {
+    return { profile: existing, importedDocuments, createdRevision: false };
+  }
   const record: StoredAgentProfile = {
     id: profile.id,
     revision: (existing?.revision ?? 0) + 1,

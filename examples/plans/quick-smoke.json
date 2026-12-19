@@ -1,0 +1,60 @@
+{
+  "schemaVersion": "1.0",
+  "exportedAt": "2026-12-19T00:00:00.000Z",
+  "plan": {
+    "schemaVersion": "1.0",
+    "id": "plan-quick-smoke",
+    "name": "Quick smoke",
+    "description": "Fast dispatch and memory smoke check for every PR.",
+    "comparisonMode": "platform-release",
+    "profiles": [
+      {
+        "profileId": "ref-dispatch",
+        "suites": [
+          "ref-dispatch"
+        ]
+      },
+      {
+        "profileId": "ref-memory",
+        "suites": [
+          "ref-memory"
+        ]
+      }
+    ],
+    "baselineSource": {
+      "mode": "approved"
+    },
+    "target": {
+      "targetId": "fixture"
+    },
+    "gateRules": {
+      "schemaVersion": "1.0",
+      "version": "1.0",
+      "mandatoryCases": [],
+      "mandatoryTags": [
+        "smoke"
+      ],
+      "criticalTags": [
+        "critical"
+      ],
+      "minGradableCoverage": 1,
+      "maxPassRateDropPp": 0,
+      "maxScoreDrop": 0.05,
+      "maxLatencyP50IncreasePct": 100,
+      "maxCostUsdIncreasePct": 100,
+      "requireControlled": true,
+      "requireConfirmationForFlaky": true,
+      "confirmationTrials": 3
+    },
+    "concurrency": 2,
+    "repetitions": 1,
+    "tags": [
+      "smoke",
+      "pr"
+    ],
+    "schedule": "on every pull request",
+    "preset": "quick-smoke"
+  },
+  "sourcePreset": "quick-smoke",
+  "note": "Fast dispatch and memory smoke check for every PR."
+}

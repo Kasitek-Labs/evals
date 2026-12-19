@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-research",
+  "title": "Reference Research Agent",
+  "description": "Reference profile exercising web research, citations and synthesis.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Research Agent",
+    "instructions": "You are the Reference Research Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Research Agent reference policies",
+        "description": "Reference profile exercising web research, citations and synthesis.",
+        "documents": [
+          "fixtures/ref-research/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-research",
+      "tags": [
+        "critical",
+        "research"
+      ]
+    }
+  }
+}

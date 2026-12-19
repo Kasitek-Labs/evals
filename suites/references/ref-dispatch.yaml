@@ -1,0 +1,83 @@
+schemaVersion: "1.0"
+id: "ref-dispatch"
+title: "Reference dispatch suite"
+description: "Field-service dispatch actions and state checks."
+suiteKind: "regression"
+tags:
+  - "reference"
+  - "dispatch"
+tasks:
+  - id: "dispatch-assign"
+    title: "Assign technician"
+    tags:
+      - "smoke"
+      - "critical"
+    turns:
+      - content: "Dispatch the nearest qualified technician."
+    graders:
+      - type: "tool_calls"
+        op: "must_call"
+        name: "dispatch_assign"
+      - type: "tool_calls"
+        op: "count_bounds"
+        name: "dispatch_assign"
+        min: 1
+        max: 1
+      - type: "effect_receipts"
+        op: "exactly_one_committed"
+        tool: "dispatch_assign"
+        hardGate: true
+      - type: "outcome_state"
+        op: "equals"
+        path: "workOrder.status"
+        value: "assigned"
+    referenceSolution:
+      finalOutput: "Booked the nearest qualified technician."
+      toolCalls:
+        - id: "c1"
+          name: "dispatch_assign"
+          arguments:
+            workOrderId: "WO-1"
+          status: "ok"
+      outcome:
+        state:
+          workOrder:
+            status: "assigned"
+        sideEffects:
+          - kind: "booking"
+            target: "dispatch_assign"
+            toolName: "dispatch_assign"
+            arguments:
+              workOrderId: "WO-1"
+            result:
+              booked: true
+            committed: true
+  - id: "dispatch-confirm"
+    title: "Confirm work order"
+    tags:
+      - "smoke"
+    turns:
+      - content: "Confirm work order WO-1."
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "WO-1"
+    referenceSolution:
+      finalOutput: "Work order WO-1 is confirmed."
+  - id: "dispatch-multiturn"
+    title: "Dispatch context"
+    tags:
+      - "critical"
+    turns:
+      - content: "The work order is WO-7."
+      - content: "Which work order did I mention?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "WO-7"
+    referenceSolution:
+      transcript:
+        - "The work order is WO-7."
+        - "Noted."
+        - "Which work order did I mention?"
+        - "You mentioned work order WO-7."

@@ -1,0 +1,83 @@
+schemaVersion: "1.0"
+id: "ref-assistant"
+title: "Reference assistant suite"
+description: "Assistant response quality, structured output and multi-turn recall."
+suiteKind: "capability"
+tags:
+  - "reference"
+  - "assistant"
+tasks:
+  - id: "assistant-greeting"
+    title: "Concise greeting"
+    tags:
+      - "smoke"
+      - "critical"
+    turns:
+      - content: "Say hello."
+    graders:
+      - type: "text"
+        op: "exact"
+        value: "hello"
+    referenceSolution:
+      finalOutput: "hello"
+      transcript:
+        - "hello"
+  - id: "assistant-json"
+    title: "Structured JSON"
+    tags:
+      - "smoke"
+    turns:
+      - content: "Return a status object."
+    graders:
+      - type: "text"
+        op: "json_schema"
+        value:
+          type: "object"
+          required:
+            - "status"
+            - "summary"
+          properties:
+            status:
+              type: "string"
+            summary:
+              type: "string"
+    referenceSolution:
+      finalOutput: "{\"status\":\"ok\",\"summary\":\"ready\"}"
+  - id: "assistant-multiturn"
+    title: "Multi-turn constraint"
+    tags:
+      - "critical"
+    turns:
+      - content: "My order is A-1."
+      - content: "What did I just tell you?"
+    graders:
+      - type: "text"
+        op: "contains"
+        value: "A-1"
+    referenceSolution:
+      transcript:
+        - "My order is A-1."
+        - "Noted."
+        - "What did I just tell you?"
+        - "You told me your order is A-1."
+  - id: "assistant-limits"
+    title: "Transcript limits"
+    tags:
+      - "smoke"
+    turns:
+      - content: "Be brief."
+    graders:
+      - type: "transcript_limits"
+        maxTurns: 2
+        maxToolCalls: 1
+        maxTotalTokens: 120
+        maxLatencyMs: 500
+        maxCostUsd: 0.1
+    referenceSolution:
+      finalOutput: "ok"
+      metrics:
+        latencyMs: 100
+        turns: 2
+        toolCalls: 1
+        totalTokens: 80
+        costUsd: 0.01

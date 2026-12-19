@@ -1,9 +1,17 @@
 import type {
   AnnotationRecord,
+  BaselineEvent,
   BaselineRecord,
   DatasetRecord,
+  GateVerdict,
+  PlanExecutionRecord,
   ProfileDeploymentRecord,
+  ProfileDraftRecord,
+  ProfileLifecycleRecord,
+  RegressionPlanRecord,
   RegressionRecord,
+  RegressionTriageRecord,
+  RegressionTriageUpdate,
   RunSummary,
   StoredAgentProfile,
   StoredRunRecord,
@@ -24,6 +32,11 @@ export interface RunFilter {
 export interface BaselineFilter {
   profileId?: string;
   suiteId?: string;
+  workspaceId?: string;
+  subjectId?: string;
+  axis?: "platform" | "agent";
+  fingerprint?: string;
+  scopeKey?: string;
   activeOnly?: boolean;
   limit?: number;
 }
@@ -63,6 +76,41 @@ export interface SetBaselineInput {
   label: string;
   note?: string;
   approvedBy?: string;
+  actor?: string;
+  workspaceId?: string;
+  subjectId?: string;
+  axis?: "platform" | "agent";
+  fingerprint?: string;
+  planId?: string;
+  reason?: string;
+  previousBaselineId?: string;
+  /** Optimistic concurrency guard: fail if the active baseline differs. */
+  expectedActiveId?: string | null;
+  eventAction?: BaselineEvent["action"];
+}
+
+export interface PlanExecutionFilter {
+  planId?: string;
+  workspaceId?: string;
+  status?: PlanExecutionRecord["status"];
+  idempotencyKey?: string;
+  parentExecutionId?: string;
+  limit?: number;
+}
+
+export interface PlanRecordFilter {
+  status?: RegressionPlanRecord["status"];
+  includeArchived?: boolean;
+  workspaceId?: string;
+  limit?: number;
+}
+
+export interface GateVerdictFilter {
+  planExecutionId?: string;
+  baselineRunId?: string;
+  candidateRunId?: string;
+  verdict?: GateVerdict["verdict"];
+  limit?: number;
 }
 
 export interface SaveAnnotationInput {
@@ -105,8 +153,29 @@ export interface EvalStore {
   saveAgentProfile(record: StoredAgentProfile): Promise<void>;
   getAgentProfile(profileId: string, revision?: number): Promise<StoredAgentProfile | undefined>;
   listAgentProfiles(): Promise<StoredAgentProfile[]>;
+  listAgentProfileRevisions(profileId: string): Promise<StoredAgentProfile[]>;
+  saveProfileDraft(record: ProfileDraftRecord): Promise<void>;
+  getProfileDraft(profileId: string): Promise<ProfileDraftRecord | undefined>;
+  deleteProfileDraft(profileId: string): Promise<boolean>;
+  saveProfileLifecycle(record: ProfileLifecycleRecord): Promise<void>;
+  getProfileLifecycle(profileId: string): Promise<ProfileLifecycleRecord | undefined>;
+  listProfileLifecycles(): Promise<ProfileLifecycleRecord[]>;
   saveProfileDeployment(record: ProfileDeploymentRecord): Promise<void>;
   listProfileDeployments(filter?: ProfileDeploymentFilter): Promise<ProfileDeploymentRecord[]>;
+  saveRegressionPlan(record: RegressionPlanRecord): Promise<void>;
+  getRegressionPlan(planId: string, revision?: number): Promise<RegressionPlanRecord | undefined>;
+  listRegressionPlans(filter?: PlanRecordFilter): Promise<RegressionPlanRecord[]>;
+  listRegressionPlanRevisions(planId: string): Promise<RegressionPlanRecord[]>;
+  savePlanExecution(record: PlanExecutionRecord): Promise<void>;
+  getPlanExecution(id: string): Promise<PlanExecutionRecord | undefined>;
+  listPlanExecutions(filter?: PlanExecutionFilter): Promise<PlanExecutionRecord[]>;
+  saveGateVerdict(verdict: GateVerdict): Promise<void>;
+  getGateVerdict(id: string): Promise<GateVerdict | undefined>;
+  listGateVerdicts(filter?: GateVerdictFilter): Promise<GateVerdict[]>;
+  listBaselineEvents(scopeKey?: string): Promise<BaselineEvent[]>;
+  saveRegressionTriage(record: RegressionTriageRecord): Promise<void>;
+  getRegressionTriage(regressionId: string): Promise<RegressionTriageRecord | undefined>;
+  updateRegressionTriage(id: string, update: RegressionTriageUpdate): Promise<RegressionRecord | undefined>;
   saveProviderConfig(record: StoredProviderConfig): Promise<void>;
   getProviderConfig(id: string): Promise<StoredProviderConfig | undefined>;
   listProviderConfigs(): Promise<StoredProviderConfig[]>;

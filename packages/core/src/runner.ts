@@ -5,6 +5,7 @@ import type {
   EnvironmentResolver,
   FrozenPlan,
   RunManifest,
+  RunControlManifest,
   RunSummary,
   SuiteSpec,
   TargetAdapter,
@@ -15,6 +16,7 @@ import type {
 import { RunBundleWriter } from "./bundle.js";
 import { redactValue } from "./redaction.js";
 import { provenanceFor, suiteHash as hashSuite } from "./provenance.js";
+import { validateControlManifest } from "./manifest.js";
 import type { ArtifactStore } from "./artifacts/types.js";
 import type { EvalStore } from "./store/types.js";
 import { LOCAL_HOST_POLICY } from "@kasitek/evals-contracts";
@@ -65,6 +67,8 @@ export interface RunOptions {
   onProgress?: (event: RunProgressEvent) => void;
   /** Standalone host context. Defaults to a host for the current workspace. */
   host?: StandaloneHost;
+  /** Controlled-input manifest pinned to the run for release/agent-change comparisons. */
+  control?: RunControlManifest;
 }
 
 export type RunProgressEvent =
@@ -129,6 +133,7 @@ export class EvalRunner {
     const bundleDir = bundleDirFor(options, runId, host, clock.now);
     const provenance = provenanceFor(options.suite, options.target);
     const metadata = host.runMetadata();
+    const control = options.control ? validateControlManifest(options.control) : undefined;
     const manifest: RunManifest = {
       schemaVersion: "1.0",
       runId,
@@ -157,6 +162,7 @@ export class EvalRunner {
       ...(options.experimentId ? { experimentId: options.experimentId } : {}),
       ...(options.runTags?.length ? { tags: options.runTags } : {}),
       ...(options.maxCostUsd !== undefined ? { maxCostUsd: options.maxCostUsd } : {}),
+      ...(control ? { control } : {}),
     };
     await options.store?.init();
     if (options.store) {
@@ -171,8 +177,8 @@ export class EvalRunner {
       });
       await options.store.saveRun({
         runId,
-        ...(options.profileId ?? options.runtime?.agent?.profileId
-          ? { profileId: options.profileId ?? options.runtime?.agent?.profileId }
+        ...(options.profileId ?? options.runtime?.agent?.profileId ?? control?.profileId
+          ? { profileId: options.profileId ?? options.runtime?.agent?.profileId ?? control?.profileId }
           : {}),
         suiteId: options.suite.id,
         suiteHash: hashSuite(options.suite),

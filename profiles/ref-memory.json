@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0",
+  "id": "ref-memory",
+  "title": "Reference Memory Agent",
+  "description": "Reference profile exercising memory recall, correction and namespace isolation.",
+  "agent": {
+    "name": "Eval \u00b7 Reference Memory Agent",
+    "instructions": "You are the Reference Memory Agent. Follow the reference policy, use only available tools, and answer concisely.",
+    "model": {
+      "model": "openrouter/free"
+    },
+    "builtinTools": [],
+    "knowledgeBases": [
+      {
+        "name": "Reference Memory Agent reference policies",
+        "description": "Reference profile exercising memory recall, correction and namespace isolation.",
+        "documents": [
+          "fixtures/ref-memory/*.md"
+        ],
+        "citationMode": "document"
+      }
+    ],
+    "citationMode": "document",
+    "metadata": {
+      "evalSuite": "ref-memory",
+      "tags": [
+        "smoke",
+        "critical",
+        "memory"
+      ]
+    }
+  }
+}

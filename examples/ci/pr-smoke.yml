@@ -1,0 +1,45 @@
+name: Evals PR smoke
+
+on:
+  pull_request:
+
+jobs:
+  plan-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Save the quick-smoke plan
+        run: pnpm exec evals plan create --preset quick-smoke --id plan-quick-smoke --json
+      - name: Run quick smoke against the candidate build
+        env:
+          EVALS_RESULTS_DIR: ${{ github.workspace }}/results
+        run: |
+          set +e
+          pnpm exec evals plan run plan-quick-smoke \
+            --target targets/fixture.yaml \
+            --build-id "pr-${GITHUB_SHA}" \
+            --build-commit "${GITHUB_SHA}" \
+            --build-version "${GITHUB_REF_NAME}" \
+            --actor "github-actions" \
+            --json > plan-result.json
+          code=$?
+          cat plan-result.json
+          # 0 = pass, 1 = behavioral failure, 3 = inconclusive, 4 = baseline conflict.
+          # Any non-zero code fails the PR check.
+          exit "$code"
+      - name: Publish concise summary and restricted evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-pr-smoke
+          path: |
+            plan-result.json
+            results/runs/**
+          retention-days: 14
