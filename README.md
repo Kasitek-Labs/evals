@@ -171,8 +171,8 @@ pnpm exec evals gate list --json
 pnpm exec evals triage list --json
 ```
 
-Open the wired console at `/console/` for Profiles → Plans → Run → Compare → Triage. The legacy
-profile-first UI remains at `/`. See [Regression plans and controlled comparisons](docs/regression-plans.md)
+Open the console at `/` for Profiles → Plans → Run → Compare → Triage. See
+[Regression plans and controlled comparisons](docs/regression-plans.md)
 for the full quickstart, presets, baseline scope, gate rules, API/CLI reference, CI examples and
 scheduling/retention/recovery guidance.
 
