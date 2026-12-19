@@ -1,7 +1,7 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { realpath, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteEvalStore } from "@kasitek/evals-core";
@@ -255,21 +255,58 @@ describe("evals CLI", () => {
 
   it("initializes a standalone eval workspace without overwriting", async () => {
     const dir = await mkdtemp(join(tmpdir(), "evals-init-"));
-    expect(await main(["init", dir, "--json"])).toBe(0);
-    expect(JSON.parse(logs.at(-1)!).data.created).toBe(4);
-    const ignore = join(dir, ".gitignore");
-    const rules = (await readFile(ignore, "utf8")).split("\n");
-    expect(rules).toEqual(expect.arrayContaining(["results/", ".runtime/", "*.db", "*.sqlite", ".DS_Store"]));
-    const suite = await readFile(join(dir, "suites", "smoke", "smoke.yaml"), "utf8");
-    expect(suite).toContain("id: smoke");
-    const target = await readFile(join(dir, "targets", "fixture.yaml"), "utf8");
-    expect(target).toContain("adapter: fixture");
-    await writeFile(join(dir, "targets", "fixture.yaml"), "id: custom\n", "utf8");
-    await writeFile(ignore, "local/\n", "utf8");
-    expect(await main(["init", dir])).toBe(0);
-    expect(await readFile(ignore, "utf8")).toBe("local/\n");
-    expect(logs.at(-2)).toContain("0 file(s) created");
-    expect(await readFile(join(dir, "targets", "fixture.yaml"), "utf8")).toBe("id: custom\n");
+    const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+    const env = { ...process.env };
+    delete env.EVALS_RESULTS_DIR;
+    const runInWorkspace = (args: string[]) =>
+      spawnSync(process.execPath, [cli, ...args], { cwd: dir, env, encoding: "utf8" });
+
+    try {
+      expect(await main(["init", dir, "--json"])).toBe(0);
+      expect(JSON.parse(logs.at(-1)!).data.created).toBe(4);
+      const ignore = join(dir, ".gitignore");
+      const rules = (await readFile(ignore, "utf8")).split("\n");
+      expect(rules).toEqual(expect.arrayContaining(["results/", ".runtime/", "*.db", "*.sqlite", ".DS_Store"]));
+      const suite = await readFile(join(dir, "suites", "smoke", "smoke.yaml"), "utf8");
+      expect(suite).toContain("id: smoke");
+      const target = await readFile(join(dir, "targets", "fixture.yaml"), "utf8");
+      expect(target).toContain("adapter: fixture");
+
+      const validated = runInWorkspace(["validate", "suites/smoke/smoke.yaml"]);
+      expect(validated.status).toBe(0);
+      expect(validated.stdout).toContain("validated smoke: 1 tasks");
+
+      const validatedJson = runInWorkspace(["validate", "suites/smoke/smoke.yaml", "--json"]);
+      expect(validatedJson.status).toBe(0);
+      expect(JSON.parse(validatedJson.stdout)).toEqual({
+        ok: true,
+        data: { suite: "smoke", tasks: 1 },
+      });
+
+      const executed = runInWorkspace([
+        "run",
+        "suites/smoke/smoke.yaml",
+        "--target",
+        "targets/fixture.yaml",
+        "--no-db",
+        "--json",
+      ]);
+      expect(executed.status).toBe(0);
+      const runPayload = JSON.parse(executed.stdout.trim().split("\n").at(-1)!);
+      expect(runPayload.ok).toBe(true);
+      expect(runPayload.data.summary).toMatchObject({ totalTasks: 1, passAt1: 1 });
+      const relBundle = relative(await realpath(dir), await realpath(runPayload.data.bundleDir));
+      expect(relBundle.startsWith("..")).toBe(false);
+
+      await writeFile(join(dir, "targets", "fixture.yaml"), "id: custom\n", "utf8");
+      await writeFile(ignore, "local/\n", "utf8");
+      expect(await main(["init", dir])).toBe(0);
+      expect(await readFile(ignore, "utf8")).toBe("local/\n");
+      expect(logs.at(-2)).toContain("0 file(s) created");
+      expect(await readFile(join(dir, "targets", "fixture.yaml"), "utf8")).toBe("id: custom\n");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("migrates file profiles and round-trips them through the profile CLI", async () => {
