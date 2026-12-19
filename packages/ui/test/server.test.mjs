@@ -87,7 +87,7 @@ describe("Evals UI server", () => {
   it("serves the profile-first cockpit and configuration", async () => {
     const page = await fetch(`${baseUrl}/`);
     const html = await page.text();
-    expect(html).toContain("KasiTek Evals");
+    expect(html).toContain("Spectra");
     expect(html).toContain("Agent profiles");
     expect(html).toContain("Connect a server");
     expect(html).not.toContain('href="#/launch"');

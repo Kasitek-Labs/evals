@@ -276,7 +276,7 @@ tasks:
     uiRequests.index = {
       status: index.status,
       contentType: index.headers.get("content-type"),
-      hasAppShell: (await index.text()).includes("KasiTek Evals"),
+      hasAppShell: (await index.text()).includes("Spectra"),
     };
     for (const path of ["/api/health", "/api/suites", "/api/targets", "/api/results"]) {
       const response = await fetch(`${uiBase}${path}`);

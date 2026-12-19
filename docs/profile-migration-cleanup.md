@@ -1,7 +1,7 @@
 # Legacy tool profile cleanup procedure
 
-> Companion to AGT-16 (inventory), AGT-17 (verified switching), and AGT-18
-> (resolve-only deploy). Deploy and preflight no longer create tools on the
+> Companion procedure for profile inventory, verified switching, and resolve-only
+> deploy. Deploy and preflight no longer create tools on the
 > destination server or resolve legacy vault credentials.
 
 ## Procedure

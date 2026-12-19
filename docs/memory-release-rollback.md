@@ -1,6 +1,6 @@
-# Disabled-memory rollback instructions (MEM-29)
+# Disabled-memory rollback instructions
 
-These instructions disable managed memory without dropping stored memory data or erasure markers. They apply to Agents-managed recall, the standalone `@kasitek/memory` package, and release rollback. They are attached to the MEM-29 evidence bundle and referenced by `rollbackInstructions` in the bundle.
+These instructions disable managed memory without dropping stored memory data or erasure markers. They apply to Agents-managed recall, the standalone `@kasitek/memory` package, and release rollback. They are attached to the release evidence bundle and referenced by `rollbackInstructions` in the bundle.
 
 ## Principles
 
@@ -13,7 +13,7 @@ These instructions disable managed memory without dropping stored memory data or
 1. **Agent level (durable):** remove `memoryBindingId` from the affected `AgentVersionConfig` and deploy/publish the new version; or, for an optional binding (`outage: "omit"`, `required: false`), rely on the binding outage path so runs continue without memory. Binding resolution happens at run start and resume, so new runs and resumed runs stop receiving memory blocks.
 2. **Session level (immediate):** start new sessions with `memoryTemporary: true`. The Runtime skips constructing the Memory port/policy, so no recall, write, ranking or receipt occurs even when the agent has a required binding.
 3. **Block writes:** revoke `memory:write` and `memory:forget` grants/API keys, or disable those keys. Keep `memory:manage` and `memory:read` for administration and evidence export.
-4. **Keep control-plane data:** do not delete stores, categories, bindings or sessions. Re-enabling memory is a deploy of the prior binding plus restoring the revoked grants; verify with the MEM-27 managed-memory suite before resuming traffic.
+4. **Keep control-plane data:** do not delete stores, categories, bindings or sessions. Re-enabling memory is a deploy of the prior binding plus restoring the revoked grants; verify with the managed-memory suite before resuming traffic.
 
 ## Disable the standalone Memory package
 

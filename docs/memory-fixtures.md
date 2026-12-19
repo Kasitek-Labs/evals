@@ -1,6 +1,6 @@
 # Synthetic memory fixtures
 
-`suites/memory/multi-session-scenarios.json` is the versioned MEM-26 synthetic fixture set for explicit agent memory. It is offline, contains no real or synthetic customer conversations (normalized preference values and source references only), and uses a fixed fake clock (`2026-12-13T09:00:00.000Z`).
+`suites/memory/multi-session-scenarios.json` is the versioned synthetic fixture set for explicit agent memory. It is offline, contains no real or synthetic customer conversations (normalized preference values and source references only), and uses a fixed fake clock (`2026-12-13T09:00:00.000Z`).
 
 ## What it contains
 
@@ -30,7 +30,7 @@ The fixture target (`runMemoryScenarioFixture` in `@kasitek/evals-core`) builds 
 - Root script: `pnpm validate:memory` (also part of `pnpm verify`)
 
 
-## MEM-27 managed recall through Agents
+## Managed recall through Agents
 
 `ManagedMemoryAgentDriver` in `packages/targets/src/agent-memory.ts` drives the same fixture against a live KasiTek Agents server using only public HTTP APIs: store/category setup (`/v1/memory/stores`, `/v1/memory/categories`), records/recall (`/v1/memory/records`, `/v1/memory/recall`), temporary sessions (`/v1/sessions`, messages and run polling through `/v1/runs/{id}`), activity checks (`/v1/memory/activity`) and the public control hooks needed for grant revocation, cleanup pause/resume and index rebuild. `AgentServerTargetAdapter` exposes a single trial through `runMemoryTrial`; `runManagedMemoryAgentSuite` in `@kasitek/evals-core` wraps the driver with validation, leak checks, grading and separate answer-quality scoring.
 
@@ -65,7 +65,7 @@ if (!summary.passed) process.exitCode = 1;
 - **Two channels:** retrieval grading inspects only key/revision observations and safe opaque revision IDs (`revisionIds`) captured for every visible retrieval step. Model answer quality is supplied separately through `gradeAnswer` and reported under `answerQuality`; a plausible answer cannot hide wrong-subject, stale or duplicate retrieval, and an answer-quality failure cannot hide a retrieval pass.
 - **Fail-closed:** missing step observations, missing or unsafe revision IDs for visible keys, missing separate answer-quality evidence and driver/execution errors all fail the trial.
 - **Redaction:** the suite auto-derives raw fixture values from scenario writes and adds the configured API keys/actor keys to the forbidden-secret list. Any leak in evidence or an answer rationale fails with `evidenceLeaks`; credential-shaped values (`Bearer …`, `sk-…`, `ghp_…`, `AKIA…`) are also rejected.
-- **Pinned-stack verification:** `packages/targets/test/agent-memory.test.ts` drives all ten fixture trials through the injected public HTTP surface and covers seeded wrong-subject, stale and duplicate retrieval faults, scope-header isolation, hook-driven revocation/cleanup, temporary sessions and the adapter entry point. `packages/core/test/memory-scenarios.test.ts` covers the MEM-27 grader and suite orchestration directly, including missing evidence, revision IDs, execution errors, leak checks and separate answer-quality scoring.
+- **Pinned-stack verification:** `packages/targets/test/agent-memory.test.ts` drives all ten fixture trials through the injected public HTTP surface and covers seeded wrong-subject, stale and duplicate retrieval faults, scope-header isolation, hook-driven revocation/cleanup, temporary sessions and the adapter entry point. `packages/core/test/memory-scenarios.test.ts` covers the grader and suite orchestration directly, including missing evidence, revision IDs, execution errors, leak checks and separate answer-quality scoring.
 
 ### Implementation
 

@@ -15,8 +15,8 @@ and grades with deterministic graders or a host-authorized rubric judge.
 | Graders | `graderRegistry` entries `{id, revision?, spec}` at compile time | `graderRefs: [{id, revision?, digest?}]` |
 | Rubric judge | `rubricJudge` provider + qualification record | rubric grader specs (data) |
 | Evidence/artifacts | `EvidenceSink` / artifact store | — |
-| Budget | `TrialBudgetCheck` (incl. `ReservingBudgetCheck`, EVL-23) | budget limits (data) |
-| Worker transport | `WorkerTransport` (EVL-24) | opaque attempt references only |
+| Budget | `TrialBudgetCheck` (incl. `ReservingBudgetCheck`) | budget limits (data) |
+| Worker transport | `WorkerTransport` | opaque attempt references only |
 
 Registration is **outside untrusted suite content**: suites name graders,
 datasets and targets by ID/revision/digest; executable code, plugin loads
@@ -48,15 +48,15 @@ warnings. A dry run is available in the standalone UI (`POST /api/targets/previe
 - **Plan schema** is versioned (`schemaVersion: "1.0"`). Frozen plan digests
   (`frozenPlanDigest`) identify exactly what ran; identical inputs produce
   identical digests across hosts.
-- **Evidence bundles** (portable reports, EVL-21) remain readable across
+- **Evidence bundles** (portable reports) remain readable across
   minor versions; unknown future fields are ignored by readers, and
   incomplete/invalid bundles never produce a green verdict.
-- **Worker protocol** (EVL-22/24) versions by attempt/lease semantics, not
+- **Worker protocol** versions by attempt/lease semantics, not
   payloads: assignment references are opaque IDs, so standalone and embedded
   hosts interoperate without shared schemas beyond `TrialKey`.
 - **Breaking changes** require a new plan schema version and a migration
   note in the release; downgrading the engine replays old bundles read-only
-  (see EVL-25 compatibility evidence for the tested matrix).
+  (see compatibility evidence for the tested matrix).
 - Extensions registered in code (adapters, graders, judges) are part of the
   host application's dependency set and follow its release cadence; the
   engine never loads code from suite or bundle content.
