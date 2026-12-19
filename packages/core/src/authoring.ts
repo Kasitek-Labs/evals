@@ -19,7 +19,7 @@ import { expectedTrialIds, sha256Json, suiteHash } from "./provenance.js";
 
 /**
  * Standalone suite/dataset/experiment authoring shared by the CLI and the
- * local UI server (EVL-08). Both surfaces call this module, so validation
+ * headless API server (EVL-08). Both surfaces call this module, so validation
  * and plan digests cannot drift between hosts.
  */
 export class StaleEditError extends Error {

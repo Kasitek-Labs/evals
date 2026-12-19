@@ -10,8 +10,8 @@ Spectra runs versioned YAML or JSON suites against real agents, grades every tri
 - **Multiple target adapters:** Evaluate agents via `agent-server`, `http-json`, `cli-process`, `model-direct`, or offline `fixture` replay.
 - **Portable evidence bundles:** Every run writes a self-contained bundle with manifests, suite snapshots, streamed `trials.jsonl`, summaries, and SHA-256 checksums.
 - **Regression gating:** Compare runs against baselines and fail CI with deterministic exit codes on regressions.
-- **Agent profiles & provider setup:** Apply declarative eval agent profiles and configure model providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, OpenCode, or custom endpoints) directly from the UI.
-- **Local UI & managed server:** Inspect runs and manage profiles in a local web UI, or spin up a local managed Agent Server stack with a single command.
+- **Agent profiles & provider setup:** Apply declarative eval agent profiles and configure model providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, OpenCode, or custom endpoints) through the CLI or headless API.
+- **Headless server & managed runtime:** Inspect runs and manage profiles through the `evals serve` HTTP API (with the hosted Spectra frontend or your own client), or spin up a local managed Agent Server stack with a single command.
 
 ## Example
 
@@ -78,9 +78,9 @@ evals serve
 
 ## Agent profiles
 
-Agent profiles are stored assets: create or edit one in the UI (**Agents → New profile**),
-import/export portable bundles (folder or zip: `manifest.json` + `documents/`), and deploy
-the same stored profile to any connected server.
+Agent profiles are stored assets: manage them through the CLI or `evals serve` API at
+`/api/agent-profiles`, import/export portable bundles (folder or zip: `manifest.json` +
+`documents/`), and deploy the same stored profile to any connected server.
 
 ```bash
 evals profile list
@@ -104,7 +104,7 @@ The same packages run against local SQLite/filesystem or hosted Postgres and S3-
 EVALS_API_TOKEN="$(openssl rand -hex 24)" docker compose up --build
 ```
 
-Open `http://127.0.0.1:4320`. The browser prompts for the API token on first use. The Compose stack starts the UI, Postgres, and SeaweedFS with an S3 bucket.
+The server listens on `http://127.0.0.1:4320`. Send `Authorization: Bearer $EVALS_API_TOKEN` on `/api/*` requests (or connect the hosted Spectra frontend directly to it). The Compose stack starts the headless API server, Postgres, and SeaweedFS with an S3 bucket.
 
 Hosted adapters activate automatically:
 
@@ -169,8 +169,9 @@ pnpm exec evals gate list --json
 pnpm exec evals triage list --json
 ```
 
-Open the console at `/` for Profiles → Plans → Run → Compare → Triage. See
-[Regression plans and controlled comparisons](docs/regression-plans.md)
+Use the CLI or the `/api/agent-profiles`, `/api/regression-plans`, `/api/plan-executions`,
+`/api/compare` and `/api/regression-triage` endpoints for Profiles → Plans → Run → Compare →
+Triage. See [Regression plans and controlled comparisons](docs/regression-plans.md)
 for the full quickstart, presets, baseline scope, gate rules, API/CLI reference, CI examples and
 scheduling/retention/recovery guidance.
 

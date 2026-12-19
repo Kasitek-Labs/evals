@@ -792,7 +792,7 @@ export function createEvalsServer(options = {}) {
           { id: "suite", label: "Add a suite", done: suites.length > 0, detail: suites.length ? `${suites.length} suite(s) in this workspace` : "Create or copy a suite into the suites directory" },
           { id: "target", label: "Add a target", done: targets.length > 0, detail: targets.length ? `${targets.length} target(s) available` : "Add a target file under targets/" },
           { id: "dataset", label: "Add a dataset (optional)", done: datasets.length > 0, detail: datasets.length ? `${datasets.length} dataset revision(s)` : "Optional: register a dataset revision" },
-          { id: "run", label: "Run your first suite", done: hasRuns, detail: hasRuns ? `latest run ${recentRuns[0].runId}` : "Run a suite from the cockpit" },
+          { id: "run", label: "Run your first suite", done: hasRuns, detail: hasRuns ? `latest run ${recentRuns[0].runId}` : "Run a suite from a connected client" },
           { id: "cli", label: "Open the same result in the CLI", done: hasRuns, detail: hasRuns ? `evals report ${recentRuns[0].runId}` : "After a run, reopen it with: evals report <bundleDir>" },
         ];
         return send(response, 200, { ready: suites.length > 0 && targets.length > 0 && hasRuns, steps });

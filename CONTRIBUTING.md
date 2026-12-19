@@ -31,10 +31,10 @@ pnpm verify
 
 This runs boundary checks (`pnpm check:boundaries`), TypeScript build and typechecking (`pnpm typecheck`), Vitest tests (`pnpm test`), and offline validation of the smoke, template, and regression suites.
 
-To start the local UI during development:
+To start the local headless API server during development:
 
 ```bash
-pnpm ui
+pnpm serve
 ```
 
 ## Architecture & guidelines

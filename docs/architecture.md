@@ -16,7 +16,7 @@ environments  targets
 - `@kasitek/evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
 - `@kasitek/evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
 - `@kasitek/evals-cli` — the `evals` binary.
-- `ui/` — zero-bundler local cockpit and its localhost API.
+- `@kasitek/evals-server` (`packages/server`) — headless HTTP API served by `evals serve`; no browser assets, redirects or SPA fallback.
 
 ## Trial lifecycle
 
@@ -35,11 +35,11 @@ environments  targets
 
 `evals run` persists every run to SQLite at `.runtime/evals.db` (override with `--db` or `EVALS_DB_PATH`; disable with `--no-db`) and copies bundle files to `results/runs/<runId>/` (override the results root with `EVALS_RESULTS_DIR`). The built-in `SqliteEvalStore` uses `node:sqlite` in WAL mode, applies versioned migrations, and keeps run history append-only by `runId`.
 
-`createEvalStore` and `createArtifactStore` switch automatically: `EVALS_DATABASE_URL`/`DATABASE_URL` selects `PostgresEvalStore`, and `EVALS_S3_BUCKET` selects `S3ArtifactStore`. Both adapters implement the same interfaces and schema as the local stores. `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN`) protects `/api/*` in hosted deployments, and `docker-compose.yml` documents a UI + Postgres + SeaweedFS stack.
+`createEvalStore` and `createArtifactStore` switch automatically: `EVALS_DATABASE_URL`/`DATABASE_URL` selects `PostgresEvalStore`, and `EVALS_S3_BUCKET` selects `S3ArtifactStore`. Both adapters implement the same interfaces and schema as the local stores. `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN`) protects `/api/*` in hosted deployments, and `docker-compose.yml` documents a headless API + Postgres + SeaweedFS stack.
 
 `evals db import [resultsDir]` indexes existing v0.1.0 and v0.2.0 bundles idempotently, so old evidence directories become queryable without being rewritten. `evals baseline set <runIdOrBundle>` promotes a run to the active baseline for its `profile:<id>::suite:<id>` or `target:<id>::suite:<id>` scope; `evals baseline show` and `evals baseline history` inspect the active baseline and prior promotions.
 
-Agent profiles are stored the same way: canonical specs (with revision + content hash) live in `eval_agent_profiles`, deployment history in `eval_agent_profile_deployments`, and knowledge-base documents in the artifact store by content hash. Workspace `profiles/*.json` files migrate into the store idempotently on UI startup and on `evals profile list`; `evals profile import/export/show` move portable bundles (folder or zip: `manifest.json` + `documents/` + `checksums.sha256`) in and out. Credential slots in a profile are declarations only — values are supplied at deploy time and never stored or exported. Deploys run a preflight (reachability, identity, required server features, tool references, credential slots, document presence), substitute slot values in memory, upload knowledge-base documents from artifacts, and record the deployment; the UI surfaces deployed vs. drifted state per server, and stopping a local Docker server never deletes stored profiles or their deployment history.
+Agent profiles are stored the same way: canonical specs (with revision + content hash) live in `eval_agent_profiles`, deployment history in `eval_agent_profile_deployments`, and knowledge-base documents in the artifact store by content hash. Workspace `profiles/*.json` files migrate into the store idempotently on server startup and on `evals profile list`; `evals profile import/export/show` move portable bundles (folder or zip: `manifest.json` + `documents/` + `checksums.sha256`) in and out. Credential slots in a profile are declarations only — values are supplied at deploy time and never stored or exported. Deploys run a preflight (reachability, identity, required server features, tool references, credential slots, document presence), substitute slot values in memory, upload knowledge-base documents from artifacts, and record the deployment; the API surfaces deployed vs. drifted state per server, and stopping a local Docker server never deletes stored profiles or their deployment history.
 
 ## Regression analysis
 
@@ -59,7 +59,7 @@ A different tool path with no failed observation and a passing candidate is `ben
 
 `evals capture --connection <id> --session <sessionId> --suite <path> --id <taskId>` fetches the session and its latest run from a connected agent server. It extracts user turns, canonical messages, tool calls, metrics, final output, and run status; redacts emails, phone numbers, bearer tokens, provider keys, password fields, SSNs, and Luhn-valid card numbers; and writes a validated `TaskSpec` into the target suite.
 
-Starter graders assert the captured response with `text contains` and require the captured tools with `tool_calls must_call`. `--expect` overrides the response assertion when the production output was itself the failure. A sanitized ATIF-v1.8 reference is written to `references/<taskId>.trajectory.json` next to the suite. The UI exposes the same flow through `POST /api/captures/session` and can convert a failed trial into a regression case with `POST /api/captures/trial`.
+Starter graders assert the captured response with `text contains` and require the captured tools with `tool_calls must_call`. `--expect` overrides the response assertion when the production output was itself the failure. A sanitized ATIF-v1.8 reference is written to `references/<taskId>.trajectory.json` next to the suite. The API exposes the same flow through `POST /api/captures/session` and can convert a failed trial into a regression case with `POST /api/captures/trial`.
 
 ## Failure model
 
@@ -75,23 +75,21 @@ Starter graders assert the captured response with `text contains` and require th
 - The runner never imports product repositories or uses live user data.
 - Secrets are redacted before bundle writes.
 
-## UI
+## Headless server and hosted frontend
 
-`packages/server` ships `@kasitek/evals-server`, a headless Node HTTP API server. `evals serve` imports it directly, so a global `npm i -g @kasitek/evals-cli` works outside a monorepo. Packaged code lives in the server package; runtime data comes from `--data-dir`, `EVALS_DATA_DIR`, or the current directory. The server does not ship browser assets or an SPA; the hosted Spectra frontend lives in `kastek/products/spectra/web` and connects either to hosted Spectra or directly to this API.
+`packages/server` ships `@kasitek/evals-server`, a headless Node HTTP API server. `evals serve` imports it directly, so a global `npm i -g @kasitek/evals-cli` works outside a monorepo. Packaged code lives in the server package; runtime data comes from `--data-dir`, `EVALS_DATA_DIR`, or the current directory. The server does not ship browser assets or an SPA; the hosted Spectra frontend lives in `kastek/products/spectra/web` and connects either to hosted Spectra or directly to this API. Browser-direct connections require the frontend origin in `EVALS_CORS_ORIGINS`; non-API paths return JSON 404.
 
-On startup the server initializes the SQLite store, auto-imports bundles from `results/`, and exposes baselines, trends, hygiene, regressions, annotations, experiment runs, regression reports, ATIF trace diffs, and confirmation re-runs. It starts CLI runs as child processes using the invoking CLI path. The browser never receives provider credentials.
+On startup the server initializes the SQLite store, auto-imports bundles from `results/`, and exposes baselines, trends, hygiene, regressions, annotations, experiment runs, regression reports, ATIF trace diffs, and confirmation re-runs through `/api/*`. `GET /api/capabilities` advertises API version `1.0`, server mode and supported capabilities. It starts CLI runs as child processes using the invoking CLI path. Clients never receive provider credentials.
 
 `evals init [dir]` scaffolds `suites/`, `profiles/`, `targets/`, `results/`, `datasets/`, and `.runtime/` with a starter smoke suite and fixture target.
 
-The UI is organized as pages rather than one long dashboard: Runs, Launch, Agents, Tasks, Targets, and Compare. Run detail has Summary, Trials, Config, and Artifacts tabs. The Launch page defaults to a task-file table, with a suite selector and a manual editor as alternates. Selecting one or many rows runs those tasks directly; selections are materialized as temporary suites under `.runtime/suites/`.
+Pre-made tasks are a normal suite in `suites/templates/templates.yaml`, so they run without copies. `POST /api/tasks/import` accepts `.yaml`, `.yml`, or `.json` task and suite files, validates them with the same `validateSuite` used by the CLI, and writes them to `suites/imported/`. `GET /api/tasks` flattens each suite into task rows and marks them as template, imported, or suite tasks. Manual tasks are written to `suites/tasks/`.
 
-Pre-made tasks are a normal suite in `suites/templates/templates.yaml`, so they run without copies. `POST /api/tasks/import` accepts `.yaml`, `.yml`, or `.json` task and suite files, validates them with the same `validateSuite` used by the CLI, and writes them to `suites/imported/`. The table reads `GET /api/tasks`, which flattens each suite into task rows and marks them as template, imported, or suite tasks. Manual tasks are written to `suites/tasks/`.
-
-The manual editor has Form and JSON modes. Both submit a full TaskSpec to `POST /api/tasks`, which validates it with the same `validateSuite` used by the CLI before writing YAML. Form covers the common fields; JSON exposes the complete contract, including turn actions, approval directives, arbitrary grader variants, and full reference solutions.
+`POST /api/tasks` accepts a full TaskSpec and validates it with the same `validateSuite` used by the CLI before writing YAML, including turn actions, approval directives, arbitrary grader variants, and full reference solutions.
 
 ## Agent connections and profiles
 
-The primary UI flow connects to an agent server and evaluates an agent from that server.
+A client of the headless API connects to an agent server and evaluates an agent from that server.
 
 - `AgentServerClient` talks to `/health`, `/v1/auth/me`, `/v1/agents`, `/v1/sessions`, tools, and knowledge bases.
 - Connections and credentials live in `.runtime/connections.json` (ignored by git, mode 0600) and are never written to Run Bundles.
@@ -100,7 +98,7 @@ The primary UI flow connects to an agent server and evaluates an agent from that
 - The run request accepts a connection ID and agent ID. The harness builds an in-memory `agent-server` target and records the connection, tenant, agent version, deployment, model, and profile hash in the run manifest. `deploymentId` is pinned when available.
 - The managed runtime provider starts a local agent-server Compose stack with a random eval API key and tenant. It runs Postgres, the API, the worker, and the knowledge worker. The resulting runtime is used through the same connection and agent-selection flow.
 
-Target YAML files remain the advanced CI/automation interface. They are no longer required for local UI evaluation.
+Target YAML files remain the advanced CI/automation interface. They are no longer required for standalone evaluation.
 
 ## Non-goals
 
