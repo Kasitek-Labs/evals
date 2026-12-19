@@ -764,6 +764,6 @@ export const evaluationEngine: EvaluationEngine = {
   compare: comparePlans,
 };
 
-export { sha256Json, suiteHash, frozenPlanDigest, graderDigest };
+export { sha256Json, suiteHash, frozenPlanDigest, graderDigest, gradeTrial };
 
 export type { EvidenceSink, TrialBudgetCheck, TargetConfig };

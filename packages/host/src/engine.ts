@@ -11,6 +11,7 @@ import type {
 } from "@kasitek/evals-contracts";
 import {
   evaluationEngine,
+  gradeTrial as canonicalGradeTrial,
   sha256Json,
   suiteHash as canonicalSuiteHash,
 } from "@kasitek/evals-core/engine";
@@ -67,6 +68,85 @@ export function hostedGraderToCanonical(
       ...(ignoreCase ? { flags: "i" } : {}),
     },
   };
+}
+
+
+/**
+ * Grade a single hosted output via the canonical grader. Used by direct
+ * callers that only have an output string (tests and legacy helpers).
+ */
+export function gradeHostedOutput(
+  grader: HostedGrader | undefined,
+  actual: string,
+  expected: string,
+  caseId = "case",
+): { passed: boolean; message: string; grades: Array<{ passed: boolean; message: string }> } {
+  const mapping = hostedGraderToCanonical(grader, expected, caseId);
+  const task = {
+    id: caseId,
+    title: caseId,
+    turns: [{ content: "" }],
+    graders: [mapping.spec],
+  };
+  const summary = canonicalGradeTrial({
+    task,
+    execution: {
+      status: "completed",
+      finalOutput: actual,
+      transcript: [{ role: "assistant", content: actual }],
+      toolCalls: [],
+      approvals: [],
+      metrics: { latencyMs: 0, turns: 1, toolCalls: 0, costUsd: 0 },
+    },
+    capabilities: {
+      transcript: true,
+      toolCalls: false,
+      multiTurn: false,
+      mcpEndpoint: false,
+      approvals: false,
+      cost: false,
+    },
+  });
+  const first = summary.results[0];
+  return {
+    passed: summary.passed,
+    message: first?.message ?? "",
+    grades: [{ passed: summary.passed, message: first?.message ?? "" }],
+  };
+}
+
+
+/**
+ * Host-independent semantic fingerprint of a canonical trial result. Excludes
+ * volatile run ids, timestamps and host-local target ids so CLI, direct,
+ * managed and private runs on identical fixtures can be compared.
+ */
+export function canonicalTrialFingerprint(trial: TrialResult): string {
+  const payload = {
+    taskId: trial.taskId,
+    taskTitle: trial.taskTitle,
+    trial: trial.trial,
+    status: trial.status,
+    executionStatus: trial.execution.status,
+    finalOutput: trial.execution.finalOutput,
+    error: trial.execution.error ?? null,
+    grades: trial.grades.map((grade) => ({
+      type: grade.type,
+      label: grade.label,
+      status: grade.status,
+      score: grade.score,
+      weight: grade.weight,
+      hardGate: grade.hardGate,
+      required: grade.required ?? false,
+      message: grade.message,
+      evidence: grade.evidence,
+    })),
+    score: trial.score,
+    passed: trial.passed,
+    hardGateViolations: trial.hardGateViolations,
+    failureCategory: trial.failureCategory ?? null,
+  } as unknown as JsonValue;
+  return sha256Json(payload);
 }
 
 export function hostedSuiteToCanonical(suite: HostedSuite): SuiteSpec {

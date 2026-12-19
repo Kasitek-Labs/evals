@@ -179,12 +179,14 @@ export interface HostedComparisonInput {
   baselineTrials: HostedTrialRecord[];
 }
 
+export type HostedTrialStatus = "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
+
 export interface HostedCaseComparison {
   caseId: string;
   title: string;
   input: string;
-  baselineStatus: string;
-  candidateStatus: string;
+  baselineStatus: HostedTrialStatus | "missing";
+  candidateStatus: HostedTrialStatus | "missing";
   classification: "regressed" | "improved" | "unchanged_pass" | "unchanged_fail" | "added" | "removed" | "incompatible";
   explanation: string;
   expected: string;
