@@ -57,15 +57,13 @@ A passing run exits `0`; the bundle contains `manifest.json`, `suite.snapshot.js
 
 Requires Node.js 24+ and pnpm.
 
-Start the local web UI from a clone:
+Start the headless API server from a clone:
 
 ```bash
 pnpm install
 pnpm build
-pnpm ui
+pnpm serve
 ```
-
-Open `http://127.0.0.1:4320` to connect an agent server, configure a model provider, open a profile, and run suites.
 
 Or install the CLI globally and scaffold a standalone workspace:
 
@@ -73,10 +71,10 @@ Or install the CLI globally and scaffold a standalone workspace:
 npm i -g @kasitek/evals-cli
 evals init my-evals
 cd my-evals
-evals ui
+evals serve
 ```
 
-`evals ui` serves the packaged UI and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere.
+`evals serve` exposes the standalone evaluation API on `http://127.0.0.1:4320` and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere, `--port`/`--host` to bind, and `EVALS_API_TOKEN` (legacy alias `EVALS_UI_TOKEN`) to require a bearer token. The server is headless: it ships no browser UI, redirects or SPA fallback. Non-API paths return JSON 404. Connect the hosted Spectra frontend (or your own client) to the API, or use the CLI and REST endpoints directly. To allow browser-direct connections from a hosted origin, set `EVALS_CORS_ORIGINS` to a comma-separated allowlist.
 
 ## Agent profiles
 
@@ -103,7 +101,7 @@ features, tool references, credential slots, documents) and every attempt is rec
 The same packages run against local SQLite/filesystem or hosted Postgres and S3-compatible storage. A Docker Compose path is included:
 
 ```bash
-EVALS_UI_TOKEN="$(openssl rand -hex 24)" docker compose up --build
+EVALS_API_TOKEN="$(openssl rand -hex 24)" docker compose up --build
 ```
 
 Open `http://127.0.0.1:4320`. The browser prompts for the API token on first use. The Compose stack starts the UI, Postgres, and SeaweedFS with an S3 bucket.
@@ -115,7 +113,7 @@ Hosted adapters activate automatically:
 | `EVALS_DATABASE_URL` or `DATABASE_URL` | Uses `PostgresEvalStore` with the same tables and migrations as SQLite. |
 | `EVALS_S3_BUCKET` | Uses `S3ArtifactStore` for run bundles and datasets. |
 | `EVALS_S3_ENDPOINT`, `EVALS_S3_REGION`, `EVALS_S3_ACCESS_KEY_ID`, `EVALS_S3_SECRET_ACCESS_KEY`, `EVALS_S3_FORCE_PATH_STYLE`, `EVALS_S3_PREFIX` | Point at AWS S3, Cloudflare R2, MinIO, or Garage. |
-| `EVALS_UI_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Terminate TLS at a reverse proxy in production. |
+| `EVALS_API_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Legacy alias: `EVALS_UI_TOKEN`. Terminate TLS at a reverse proxy in production. |
 | `EVALS_DATA_DIR` | Runtime data root for suites, profiles, targets, results, datasets, and `.runtime`. |
 
 Run `evals db import results` with the same environment to index existing bundles into Postgres. Artifacts can be listed and downloaded through `GET /api/runs/:id/artifacts` and `GET /api/runs/:id/artifact?path=...`, and datasets through `GET/POST /api/datasets` and `GET /api/datasets/:id/download`.

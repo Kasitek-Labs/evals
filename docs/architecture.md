@@ -35,7 +35,7 @@ environments  targets
 
 `evals run` persists every run to SQLite at `.runtime/evals.db` (override with `--db` or `EVALS_DB_PATH`; disable with `--no-db`) and copies bundle files to `results/runs/<runId>/` (override the results root with `EVALS_RESULTS_DIR`). The built-in `SqliteEvalStore` uses `node:sqlite` in WAL mode, applies versioned migrations, and keeps run history append-only by `runId`.
 
-`createEvalStore` and `createArtifactStore` switch automatically: `EVALS_DATABASE_URL`/`DATABASE_URL` selects `PostgresEvalStore`, and `EVALS_S3_BUCKET` selects `S3ArtifactStore`. Both adapters implement the same interfaces and schema as the local stores. `EVALS_UI_TOKEN` protects `/api/*` in hosted deployments, and `docker-compose.yml` documents a UI + Postgres + SeaweedFS stack.
+`createEvalStore` and `createArtifactStore` switch automatically: `EVALS_DATABASE_URL`/`DATABASE_URL` selects `PostgresEvalStore`, and `EVALS_S3_BUCKET` selects `S3ArtifactStore`. Both adapters implement the same interfaces and schema as the local stores. `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN`) protects `/api/*` in hosted deployments, and `docker-compose.yml` documents a UI + Postgres + SeaweedFS stack.
 
 `evals db import [resultsDir]` indexes existing v0.1.0 and v0.2.0 bundles idempotently, so old evidence directories become queryable without being rewritten. `evals baseline set <runIdOrBundle>` promotes a run to the active baseline for its `profile:<id>::suite:<id>` or `target:<id>::suite:<id>` scope; `evals baseline show` and `evals baseline history` inspect the active baseline and prior promotions.
 
@@ -77,7 +77,7 @@ Starter graders assert the captured response with `text contains` and require th
 
 ## UI
 
-`packages/ui` ships `@kasitek/evals-ui`, a localhost-only Node HTTP server. `evals ui` imports it directly, so a global `npm i -g @kasitek/evals-cli` works outside a monorepo. Packaged code lives in the UI package; runtime data comes from `--data-dir`, `EVALS_DATA_DIR`, or the current directory.
+`packages/server` ships `@kasitek/evals-server`, a headless Node HTTP API server. `evals serve` imports it directly, so a global `npm i -g @kasitek/evals-cli` works outside a monorepo. Packaged code lives in the server package; runtime data comes from `--data-dir`, `EVALS_DATA_DIR`, or the current directory. The server does not ship browser assets or an SPA; the hosted Spectra frontend lives in `kastek/products/spectra/web` and connects either to hosted Spectra or directly to this API.
 
 On startup the server initializes the SQLite store, auto-imports bundles from `results/`, and exposes baselines, trends, hygiene, regressions, annotations, experiment runs, regression reports, ATIF trace diffs, and confirmation re-runs. It starts CLI runs as child processes using the invoking CLI path. The browser never receives provider credentials.
 

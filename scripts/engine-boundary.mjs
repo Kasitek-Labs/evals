@@ -23,7 +23,7 @@ const FORBIDDEN_PACKAGES = new Set([
   "@kasitek/evals-cli",
   "@kasitek/evals-environments",
   "@kasitek/evals-targets",
-  "@kasitek/evals-ui",
+  "@kasitek/evals-server",
 ]);
 
 const FORBIDDEN_RELATIVE_MODULES = [

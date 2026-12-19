@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as core from "@kasitek/evals-core";
-import { createUiServer } from "../server.mjs";
+import { createEvalsServer } from "../server.mjs";
 
 let root;
 let server;
@@ -76,7 +76,7 @@ tasks:
       finalOutput: ok
 `, "utf8");
   await writeFile(join(root, "targets", "fixture.yaml"), "id: fixture\ntitle: Fixture\nadapter: fixture\n", "utf8");
-  server = createUiServer({ root, cliPath });
+  server = createEvalsServer({ root, cliPath });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });

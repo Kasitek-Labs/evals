@@ -12,7 +12,7 @@ import {
   createEvalStore,
   importFileProfiles,
 } from "@kasitek/evals-core";
-import { createUiServer } from "@kasitek/evals-ui";
+import { createEvalsServer } from "@kasitek/evals-server";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -58,7 +58,7 @@ async function packageVersions(): Promise<Record<string, string>> {
     "@kasitek/evals-environments": "packages/environments/package.json",
     "@kasitek/evals-targets": "packages/targets/package.json",
     "@kasitek/evals-cli": "packages/cli/package.json",
-    "@kasitek/evals-ui": "packages/ui/package.json",
+    "@kasitek/evals-server": "packages/server/package.json",
   };
   const out: Record<string, string> = {};
   for (const [name, path] of Object.entries(packages)) {
@@ -266,7 +266,7 @@ tasks:
   }
 
   // 3. Local UI requests against a workspace snapshot.
-  const uiServer = createUiServer({ root, autoImport: false });
+  const uiServer = createEvalsServer({ root, autoImport: false });
   await new Promise<void>((done) => uiServer.listen(0, "127.0.0.1", done));
   const uiAddress = uiServer.address() as { port: number };
   const uiBase = `http://127.0.0.1:${uiAddress.port}`;
@@ -276,9 +276,9 @@ tasks:
     uiRequests.index = {
       status: index.status,
       contentType: index.headers.get("content-type"),
-      hasAppShell: (await index.text()).includes("Spectra"),
+      body: await index.json(),
     };
-    for (const path of ["/api/health", "/api/suites", "/api/targets", "/api/results"]) {
+    for (const path of ["/api/capabilities", "/api/health", "/api/suites", "/api/targets", "/api/results"]) {
       const response = await fetch(`${uiBase}${path}`);
       uiRequests[path] = { status: response.status, body: await response.json() };
     }
@@ -400,7 +400,7 @@ describe("EVL-01 standalone compatibility corpus", () => {
       "@kasitek/evals-environments": "0.2.0",
       "@kasitek/evals-targets": "0.2.0",
       "@kasitek/evals-cli": "0.2.0",
-      "@kasitek/evals-ui": "0.2.0",
+      "@kasitek/evals-server": "0.2.0",
     });
     expect(typed.cliExitCodes).toEqual({
       validate_smoke: 0,

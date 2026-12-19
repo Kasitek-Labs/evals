@@ -255,7 +255,7 @@ Workspace-scoped endpoints (existing routes keep their shapes; release routes ar
   report shape.
 
 All mutating requests require an actor (defaults to `EVALS_ACTOR`/`local-owner`). Set
-`EVALS_UI_TOKEN` to require bearer authentication on `/api/*`. A non-local `EVALS_WORKSPACE_ID`
+`EVALS_API_TOKEN` to require bearer authentication on `/api/*`. A non-local `EVALS_WORKSPACE_ID`
 partitions plans and baselines.
 
 ## CI examples: PR smoke, nightly full run, pre-release

@@ -16,9 +16,9 @@ const packageDeps = {
     "@kasitek/evals-core",
     "@kasitek/evals-environments",
     "@kasitek/evals-targets",
-    "@kasitek/evals-ui",
+    "@kasitek/evals-server",
   ],
-  "@kasitek/evals-ui": [
+  "@kasitek/evals-server": [
     "@kasitek/evals-contracts",
     "@kasitek/evals-core",
   ],
