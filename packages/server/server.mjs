@@ -4,13 +4,13 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { normalizeToAtifTrajectory } from "@kasitek/evals-contracts";
 import * as core from "@kasitek/evals-core";
 
-const CODE_DIR = dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = join(CODE_DIR, "public");
+export const API_VERSION = "1.0";
+export const SERVER_VERSION = "0.2.0";
 const DEFAULT_DATA_DIR = resolve(process.env.EVALS_DATA_DIR ?? process.cwd());
 const RUNS = new Map();
 const OAUTH_FLOWS = new Map();
@@ -106,8 +106,33 @@ async function rawBody(request, maxBytes) {
 }
 
 function send(response, status, value) {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-evals-api-version": API_VERSION,
+  });
   response.end(JSON.stringify(value));
+}
+
+function allowedCorsOrigins() {
+  return new Set(
+    String(process.env.EVALS_CORS_ORIGINS ?? "")
+      .split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  );
+}
+
+function applyCors(request, response) {
+  const origin = request.headers.origin;
+  if (!origin) return;
+  const allowed = allowedCorsOrigins();
+  if (!allowed.has(origin) && !allowed.has("*")) return;
+  response.setHeader("access-control-allow-origin", origin);
+  response.setHeader("vary", "Origin");
+  response.setHeader("access-control-allow-headers", "authorization, content-type, accept, x-evals-api-version");
+  response.setHeader("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  response.setHeader("access-control-max-age", "600");
 }
 
 async function coreModule() {
@@ -667,9 +692,8 @@ function inputConflictFromBody(raw) {
   }
 }
 
-export function createUiServer(options = {}) {
+export function createEvalsServer(options = {}) {
   const root = resolve(options.root ?? DEFAULT_DATA_DIR);
-  const publicDir = options.publicDir ?? PUBLIC_DIR;
   const resultsDir = join(root, "results");
   const runs = options.runs ?? RUNS;
   if (options.cliPath) cliScriptOverride = options.cliPath;
@@ -703,7 +727,13 @@ export function createUiServer(options = {}) {
     return artifactStorePromise;
   };
   const server = http.createServer(async (request, response) => {
-    const authToken = process.env.EVALS_UI_TOKEN;
+    applyCors(request, response);
+    if (request.method === "OPTIONS") {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    const authToken = process.env.EVALS_API_TOKEN ?? process.env.EVALS_UI_TOKEN;
     const authUrl = new URL(request.url ?? "/", "http://127.0.0.1");
     if (authToken && authUrl.pathname.startsWith("/api/") && !authUrl.pathname.startsWith("/api/health")
       && request.headers.authorization !== `Bearer ${authToken}`
@@ -712,6 +742,31 @@ export function createUiServer(options = {}) {
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
+      if (url.pathname === "/api/capabilities" && request.method === "GET") {
+        return send(response, 200, {
+          apiVersion: API_VERSION,
+          serverVersion: SERVER_VERSION,
+          mode: "standalone",
+          directBrowserAccess: true,
+          capabilities: [
+            "workspace",
+            "suites",
+            "targets",
+            "profiles",
+            "connections",
+            "datasets",
+            "runs",
+            "results",
+            "baselines",
+            "regressions",
+            "compare",
+            "captures",
+            "evidence",
+            "events",
+            "artifacts",
+          ],
+        });
+      }
       if (url.pathname === "/api/workspace" && request.method === "GET") {
         return send(response, 200, {
           workspace: {
@@ -737,7 +792,7 @@ export function createUiServer(options = {}) {
           { id: "suite", label: "Add a suite", done: suites.length > 0, detail: suites.length ? `${suites.length} suite(s) in this workspace` : "Create or copy a suite into the suites directory" },
           { id: "target", label: "Add a target", done: targets.length > 0, detail: targets.length ? `${targets.length} target(s) available` : "Add a target file under targets/" },
           { id: "dataset", label: "Add a dataset (optional)", done: datasets.length > 0, detail: datasets.length ? `${datasets.length} dataset revision(s)` : "Optional: register a dataset revision" },
-          { id: "run", label: "Run your first suite", done: hasRuns, detail: hasRuns ? `latest run ${recentRuns[0].runId}` : "Run a suite from the cockpit" },
+          { id: "run", label: "Run your first suite", done: hasRuns, detail: hasRuns ? `latest run ${recentRuns[0].runId}` : "Run a suite from a connected client" },
           { id: "cli", label: "Open the same result in the CLI", done: hasRuns, detail: hasRuns ? `evals report ${recentRuns[0].runId}` : "After a run, reopen it with: evals report <bundleDir>" },
         ];
         return send(response, 200, { ready: suites.length > 0 && targets.length > 0 && hasRuns, steps });
@@ -2879,8 +2934,21 @@ export function createUiServer(options = {}) {
           return join(resultsDir, id);
         });
         const result = await runCliJson(root, ["compare", ...bundles, "--format", "json"]);
-        if (result.code !== 0) throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
-        return send(response, 200, JSON.parse(result.stdout));
+        // `compare --format json` exits 1 when candidate runs regress even though
+        // the JSON report is complete and valid; accept that report as a 200.
+        if (result.code !== 0 && result.code !== 1) {
+          throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        }
+        let payload;
+        try {
+          payload = JSON.parse(result.stdout);
+        } catch {
+          throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        }
+        if (result.code === 1 && (!payload || typeof payload !== "object" || typeof payload.ok !== "boolean")) {
+          throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        }
+        return send(response, 200, payload);
       }
       if (url.pathname === "/api/validate" && request.method === "POST") {
         const input = await body(request);
@@ -3514,22 +3582,7 @@ export function createUiServer(options = {}) {
         const result = await runCliJson(root, ["health", "--target", targetAbs, "--json"]);
         return send(response, 200, { code: result.code, output: result.stdout || result.stderr });
       }
-      if (url.pathname.startsWith("/api/")) return send(response, 404, { error: "not found" });
-      if (url.pathname === "/") {
-        const indexFile = join(publicDir, "index.html");
-        if (!inside(publicDir, indexFile)) return send(response, 403, { error: "forbidden" });
-        try {
-          const content = await readFile(indexFile);
-          response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-          response.end(content);
-          return;
-        } catch {
-          response.writeHead(404);
-          response.end("not found");
-          return;
-        }
-      }
-      return await serveStaticFor(publicDir, request, response);
+      return send(response, 404, { error: "not found" });
     } catch (error) {
       send(response, error.statusCode ?? 500, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -3703,50 +3756,20 @@ async function resultDetailFor(root, bundle) {
   };
 }
 
-async function serveStaticFor(publicDir, request, response) {
-  const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const file = join(publicDir, url.pathname);
-  if (!inside(publicDir, file)) {
-    response.writeHead(403);
-    response.end("forbidden");
-    return;
-  }
-  try {
-    const info = await stat(file);
-    if (!info.isFile()) throw new Error("not found");
-    const content = await readFile(file);
-    const type = {
-      ".html": "text/html; charset=utf-8",
-      ".css": "text/css; charset=utf-8",
-      ".js": "text/javascript; charset=utf-8",
-      ".json": "application/json; charset=utf-8",
-      ".svg": "image/svg+xml",
-      ".png": "image/png",
-      ".ico": "image/x-icon",
-      ".woff2": "font/woff2",
-    }[extname(file)] ?? "application/octet-stream";
-    response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
-    response.end(content);
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-  }
-}
-
-export async function startUiServer({
-  port = Number(process.env.EVALS_UI_PORT ?? 4320),
+export async function startEvalsServer({
+  port = Number(process.env.EVALS_UI_PORT ?? process.env.EVALS_API_PORT ?? 4320),
   host = "127.0.0.1",
   root = DEFAULT_DATA_DIR,
   cliPath,
 } = {}) {
-  const server = createUiServer({ root, ...(cliPath ? { cliPath } : {}) });
+  const server = createEvalsServer({ root, ...(cliPath ? { cliPath } : {}) });
   await new Promise((resolve) => server.listen(port, host, resolve));
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const server = await startUiServer();
+  const server = await startEvalsServer();
   const address = server.address();
-  console.log(`evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : process.env.EVALS_UI_PORT ?? 4320}`);
+  console.log(`evals serve: http://127.0.0.1:${typeof address === "object" && address ? address.port : process.env.EVALS_UI_PORT ?? 4320}`);
   console.log(`data: ${DEFAULT_DATA_DIR}`);
 }

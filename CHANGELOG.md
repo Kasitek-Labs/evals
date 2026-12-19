@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The standalone server is now headless: `@kasitek/evals-ui` / `packages/ui` was extracted into `@kasitek/evals-server` (`packages/server`) with typed exports, `evals serve` replaces `evals ui`, and all HTML/static/SPA routes were removed (non-API paths return JSON 404).
+- API capability discovery (`GET /api/capabilities`), `x-evals-api-version` response header, optional CORS allowlist (`EVALS_CORS_ORIGINS`) for browser-direct hosted frontend connections, and `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN` still accepted).
+
+### Removed
+- Bundled browser console (`packages/ui/public`), `evals ui` launch command, and `@kasitek/evals-ui` package artifact.
+
 ### Added
 - Agent profile lifecycle: draft/publish immutable revisions, diff/restore, duplicate, archive/unarchive, suite attachment, organization tags, affected-plan lookup, deploy preflight and conflict-aware import policy.
 - Controlled comparison manifests (`RunControlManifest`): workspace/subject/axis/plan/profile/suite/case/grader/fixture/model/sampling/policy/build fingerprinting for platform-release and agent-change axes.

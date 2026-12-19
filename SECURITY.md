@@ -36,7 +36,7 @@ Please do not include live credentials or third-party personal data.
 
 ## Scope
 
-- Connection credential storage, target adapters, the managed runtime, CLI, and local UI.
+- Connection credential storage, target adapters, the managed runtime, CLI, and headless API server.
 - Suite parsing, grading, run-bundle contents, redaction, and artifact checksums.
 - Docker images and published packages.
 

@@ -6,14 +6,14 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { gradeTrial, SqliteEvalStore } from "../../core/dist/index.js";
-import { createUiServer } from "../server.mjs";
+import { createEvalsServer } from "../server.mjs";
 
 let server;
 let baseUrl;
 const bundles = [];
 
 beforeAll(async () => {
-  server = createUiServer();
+  server = createEvalsServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   baseUrl = `http://127.0.0.1:${address.port}`;
@@ -84,23 +84,20 @@ async function restoreFile(path, backup) {
 }
 
 describe("Evals UI server", () => {
-  it("serves only the console UI at the root and configuration", async () => {
-    const page = await fetch(`${baseUrl}/`);
-    expect(page.status).toBe(200);
-    const html = await page.text();
-    expect(html).toContain("<title>Spectra · Console</title>");
-    expect(html).toContain('href="/favicon.svg"');
-    expect(html).toContain('src="/wire-boot.js"');
-    expect(html).not.toContain("/app.js");
-    const favicon = await fetch(`${baseUrl}/favicon.svg`);
-    expect(favicon.status).toBe(200);
-    expect(favicon.headers.get("content-type")).toContain("image/svg+xml");
-    const overview = await (await fetch(`${baseUrl}/wire-overview.js`)).text();
-    expect(overview).toContain('i("SpectraMark")');
-    expect(overview).not.toContain("Evals workspace");
-    for (const legacy of ["/app.js", "/styles.css", "/console/", "/console"]) {
-      expect((await fetch(`${baseUrl}${legacy}`)).status).toBe(404);
+  it("serves the headless API and returns JSON 404 for former UI paths", async () => {
+    for (const legacy of ["/", "/favicon.svg", "/wire-overview.js", "/wire-boot.js", "/app.js", "/styles.css", "/console/", "/console", "/anything"]) {
+      const page = await fetch(`${baseUrl}${legacy}`);
+      expect(page.status).toBe(404);
+      expect(page.headers.get("content-type")).toContain("application/json");
+      expect(await page.json()).toEqual({ error: "not found" });
     }
+    const capabilities = await json("/api/capabilities");
+    expect(capabilities.response.status).toBe(200);
+    expect(capabilities.response.headers.get("x-evals-api-version")).toBe("1.0");
+    expect(capabilities.body.apiVersion).toBe("1.0");
+    expect(capabilities.body.mode).toBe("standalone");
+    expect(capabilities.body.capabilities).toContain("runs");
+    expect(capabilities.body.capabilities).toContain("connections");
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
@@ -110,6 +107,31 @@ describe("Evals UI server", () => {
     expect(profiles.body.profiles.some((profile) => profile.id === "faq-agent")).toBe(true);
     const runtimes = await json("/api/runtimes");
     expect(Array.isArray(runtimes.body.runtimes)).toBe(true);
+  });
+
+  it("adds CORS headers for configured hosted origins and handles preflight", async () => {
+    const previous = process.env.EVALS_CORS_ORIGINS;
+    process.env.EVALS_CORS_ORIGINS = "https://spectra.kasitek.co.za";
+    try {
+      const preflight = await fetch(`${baseUrl}/api/suites`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://spectra.kasitek.co.za",
+          "access-control-request-method": "GET",
+          "access-control-request-headers": "authorization",
+        },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("https://spectra.kasitek.co.za");
+      expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
+      const allowed = await fetch(`${baseUrl}/api/health`, { headers: { origin: "https://spectra.kasitek.co.za" } });
+      expect(allowed.headers.get("access-control-allow-origin")).toBe("https://spectra.kasitek.co.za");
+      const denied = await fetch(`${baseUrl}/api/health`, { headers: { origin: "https://evil.example" } });
+      expect(denied.headers.get("access-control-allow-origin")).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.EVALS_CORS_ORIGINS;
+      else process.env.EVALS_CORS_ORIGINS = previous;
+    }
   });
 
   it("saves profile defaults and records a linked release", async () => {
@@ -1477,7 +1499,7 @@ tasks:
     referenceSolution:
       finalOutput: hello
 `);
-    const standalone = createUiServer({
+    const standalone = createEvalsServer({
       root: dir,
       cliPath: join(process.cwd(), "packages", "cli", "dist", "cli.js"),
     });
@@ -1522,6 +1544,80 @@ tasks:
     expect(deleted.response.status).toBe(200);
     const results = await json("/api/results");
     expect(results.body.results.some((result) => result.bundle === run.bundle)).toBe(false);
+  });
+
+  it("returns the compare report when regressions make the CLI exit non-zero", async () => {
+    const wrongAgent = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ output: "always wrong" }));
+    });
+    await new Promise((resolve) => wrongAgent.listen(0, "127.0.0.1", resolve));
+    const targetId = "wrong-http-regression-test";
+    const suiteId = "compare-regression-test";
+    const targetPath = join(process.cwd(), "targets", `${targetId}.yaml`);
+    const suitePath = join(process.cwd(), "suites", `${suiteId}.yaml`);
+    const suiteBody = [
+      "schemaVersion: \"1.0\"",
+      `id: ${suiteId}`,
+      "title: Compare regression test",
+      "suiteKind: regression",
+      "tasks:",
+      "  - id: greeting",
+      "    title: Greeting",
+      "    turns:",
+      "      - content: Say hello.",
+      "    graders:",
+      "      - type: text",
+      "        op: exact",
+      "        value: hello",
+      "    referenceSolution:",
+      "      finalOutput: hello",
+      "",
+    ].join("\n");
+    let baselineBundle;
+    let candidateBundle;
+    try {
+      await writeFile(suitePath, suiteBody, "utf8");
+      const createdTarget = await json("/api/targets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: targetId,
+          title: "Wrong agent",
+          adapter: "http-json",
+          baseUrl: `http://127.0.0.1:${wrongAgent.address().port}`,
+        }),
+      });
+      expect(createdTarget.response.status).toBe(201);
+
+      const baseline = await startRunWith({ suite: `suites/${suiteId}.yaml`, target: "targets/fixture.yaml" });
+      expect(baseline.summary.passAt1).toBe(1);
+      baselineBundle = baseline.bundle;
+      const candidate = await startRunWith({ suite: `suites/${suiteId}.yaml`, target: `targets/${targetId}.yaml` });
+      expect(candidate.summary.passAt1).toBeLessThan(1);
+      candidateBundle = candidate.bundle;
+
+      const compared = await json("/api/compare", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ bundles: [baselineBundle, candidateBundle] }),
+      });
+      expect(compared.response.status).toBe(200);
+      expect(compared.body.ok).toBe(false);
+      expect(compared.body.data.report.transitions.some((transition) => /regress/.test(transition.classification))).toBe(true);
+      expect(compared.body.data.runs).toHaveLength(2);
+    } finally {
+      await new Promise((resolve) => wrongAgent.close(() => resolve()));
+      await rm(targetPath, { force: true });
+      await rm(suitePath, { force: true });
+      for (const bundle of [baselineBundle, candidateBundle]) {
+        if (bundle) {
+          const index = bundles.indexOf(bundle);
+          if (index >= 0) bundles.splice(index, 1);
+          await rm(join(process.cwd(), "results", bundle), { recursive: true, force: true });
+        }
+      }
+    }
   });
 });
 
@@ -1646,12 +1742,13 @@ describe("EVL-08 standalone authoring API", () => {
     expect(invalid.body.diagnostics).toContainEqual(expect.objectContaining({ code: "MISSING_ID" }));
   });
 
-  it("serves the console suite authoring view", async () => {
-    const html = await (await fetch(`${baseUrl}/`)).text();
-    expect(html).toContain('src="/wire-suite.js"');
-    const script = await (await fetch(`${baseUrl}/wire-suite.js`)).text();
-    expect(script).toContain("suite authoring");
-    expect(script).toContain("saveSuiteDraft");
+  it("retires the bundled suite authoring UI while keeping the authoring API", async () => {
+    const retired = await fetch(`${baseUrl}/wire-suite.js`);
+    expect(retired.status).toBe(404);
+    expect(retired.headers.get("content-type")).toContain("application/json");
+    const suites = await json("/api/suites");
+    expect(suites.response.status).toBe(200);
+    expect(Array.isArray(suites.body.suites)).toBe(true);
   });
 
   it("plans a two-arm experiment through the UI API", async () => {
@@ -1770,8 +1867,8 @@ describe("EVL-26 standalone cockpit completion", () => {
     const rootA = await makeWorkspace();
     const rootB = await makeWorkspace();
     const cliPath = join(process.cwd(), "packages/cli/dist/cli.js");
-    const serverA = createUiServer({ root: rootA, cliPath });
-    const serverB = createUiServer({ root: rootB, cliPath });
+    const serverA = createEvalsServer({ root: rootA, cliPath });
+    const serverB = createEvalsServer({ root: rootB, cliPath });
     try {
       await Promise.all([
         new Promise((resolve) => serverA.listen(0, "127.0.0.1", resolve)),
@@ -1820,18 +1917,15 @@ describe("EVL-26 standalone cockpit completion", () => {
     }
   }, 60_000);
 
-  it("serves the console without legacy assets or fallback routes", async () => {
-    const page = await fetch(`${baseUrl}/`);
-    expect(page.status).toBe(200);
-    const html = await page.text();
-    expect(html).toContain('src="/wire-suite.js"');
-    expect(html).toContain('src="/wire-evidence.js"');
-    const runsScript = await (await fetch(`${baseUrl}/wire-runs.js`)).text();
-    expect(runsScript).toContain("/api/targets/preview");
-    const evidenceScript = await (await fetch(`${baseUrl}/wire-evidence.js`)).text();
-    expect(evidenceScript).toContain("/api/captures/review");
-    for (const path of ["/app.js", "/styles.css", "/console/", "/anything"]) {
-      expect((await fetch(`${baseUrl}${path}`)).status).toBe(404);
+  it("serves only the headless API without UI assets or SPA fallback", async () => {
+    const evidence = await json("/api/captures/review?runId=missing&taskId=missing&trial=1");
+    expect(evidence.response.status).toBeGreaterThanOrEqual(400);
+    expect(evidence.response.headers.get("content-type")).toContain("application/json");
+    for (const path of ["/", "/wire-suite.js", "/wire-evidence.js", "/wire-runs.js", "/app.js", "/styles.css", "/console/", "/anything"]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(await response.json()).toEqual({ error: "not found" });
     }
   });
 });

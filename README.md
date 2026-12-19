@@ -10,8 +10,8 @@ Spectra runs versioned YAML or JSON suites against real agents, grades every tri
 - **Multiple target adapters:** Evaluate agents via `agent-server`, `http-json`, `cli-process`, `model-direct`, or offline `fixture` replay.
 - **Portable evidence bundles:** Every run writes a self-contained bundle with manifests, suite snapshots, streamed `trials.jsonl`, summaries, and SHA-256 checksums.
 - **Regression gating:** Compare runs against baselines and fail CI with deterministic exit codes on regressions.
-- **Agent profiles & provider setup:** Apply declarative eval agent profiles and configure model providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, OpenCode, or custom endpoints) directly from the UI.
-- **Local UI & managed server:** Inspect runs and manage profiles in a local web UI, or spin up a local managed Agent Server stack with a single command.
+- **Agent profiles & provider setup:** Apply declarative eval agent profiles and configure model providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, OpenCode, or custom endpoints) through the CLI or headless API.
+- **Headless server & managed runtime:** Inspect runs and manage profiles through the `evals serve` HTTP API (with the hosted Spectra frontend or your own client), or spin up a local managed Agent Server stack with a single command.
 
 ## Example
 
@@ -57,15 +57,13 @@ A passing run exits `0`; the bundle contains `manifest.json`, `suite.snapshot.js
 
 Requires Node.js 24+ and pnpm.
 
-Start the local web UI from a clone:
+Start the headless API server from a clone:
 
 ```bash
 pnpm install
 pnpm build
-pnpm ui
+pnpm serve
 ```
-
-Open `http://127.0.0.1:4320` to connect an agent server, configure a model provider, open a profile, and run suites.
 
 Or install the CLI globally and scaffold a standalone workspace:
 
@@ -73,16 +71,16 @@ Or install the CLI globally and scaffold a standalone workspace:
 npm i -g @kasitek/evals-cli
 evals init my-evals
 cd my-evals
-evals ui
+evals serve
 ```
 
-`evals ui` serves the packaged UI and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere.
+`evals serve` exposes the standalone evaluation API on `http://127.0.0.1:4320` and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere, `--port`/`--host` to bind, and `EVALS_API_TOKEN` (legacy alias `EVALS_UI_TOKEN`) to require a bearer token. The server is headless: it ships no browser UI, redirects or SPA fallback. Non-API paths return JSON 404. Connect the hosted Spectra frontend (or your own client) to the API, or use the CLI and REST endpoints directly. To allow browser-direct connections from a hosted origin, set `EVALS_CORS_ORIGINS` to a comma-separated allowlist.
 
 ## Agent profiles
 
-Agent profiles are stored assets: create or edit one in the UI (**Agents → New profile**),
-import/export portable bundles (folder or zip: `manifest.json` + `documents/`), and deploy
-the same stored profile to any connected server.
+Agent profiles are stored assets: manage them through the CLI or `evals serve` API at
+`/api/agent-profiles`, import/export portable bundles (folder or zip: `manifest.json` +
+`documents/`), and deploy the same stored profile to any connected server.
 
 ```bash
 evals profile list
@@ -103,10 +101,10 @@ features, tool references, credential slots, documents) and every attempt is rec
 The same packages run against local SQLite/filesystem or hosted Postgres and S3-compatible storage. A Docker Compose path is included:
 
 ```bash
-EVALS_UI_TOKEN="$(openssl rand -hex 24)" docker compose up --build
+EVALS_API_TOKEN="$(openssl rand -hex 24)" docker compose up --build
 ```
 
-Open `http://127.0.0.1:4320`. The browser prompts for the API token on first use. The Compose stack starts the UI, Postgres, and SeaweedFS with an S3 bucket.
+The server listens on `http://127.0.0.1:4320`. Send `Authorization: Bearer $EVALS_API_TOKEN` on `/api/*` requests (or connect the hosted Spectra frontend directly to it). The Compose stack starts the headless API server, Postgres, and SeaweedFS with an S3 bucket.
 
 Hosted adapters activate automatically:
 
@@ -115,7 +113,7 @@ Hosted adapters activate automatically:
 | `EVALS_DATABASE_URL` or `DATABASE_URL` | Uses `PostgresEvalStore` with the same tables and migrations as SQLite. |
 | `EVALS_S3_BUCKET` | Uses `S3ArtifactStore` for run bundles and datasets. |
 | `EVALS_S3_ENDPOINT`, `EVALS_S3_REGION`, `EVALS_S3_ACCESS_KEY_ID`, `EVALS_S3_SECRET_ACCESS_KEY`, `EVALS_S3_FORCE_PATH_STYLE`, `EVALS_S3_PREFIX` | Point at AWS S3, Cloudflare R2, MinIO, or Garage. |
-| `EVALS_UI_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Terminate TLS at a reverse proxy in production. |
+| `EVALS_API_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Legacy alias: `EVALS_UI_TOKEN`. Terminate TLS at a reverse proxy in production. |
 | `EVALS_DATA_DIR` | Runtime data root for suites, profiles, targets, results, datasets, and `.runtime`. |
 
 Run `evals db import results` with the same environment to index existing bundles into Postgres. Artifacts can be listed and downloaded through `GET /api/runs/:id/artifacts` and `GET /api/runs/:id/artifact?path=...`, and datasets through `GET/POST /api/datasets` and `GET /api/datasets/:id/download`.
@@ -171,8 +169,9 @@ pnpm exec evals gate list --json
 pnpm exec evals triage list --json
 ```
 
-Open the console at `/` for Profiles → Plans → Run → Compare → Triage. See
-[Regression plans and controlled comparisons](docs/regression-plans.md)
+Use the CLI or the `/api/agent-profiles`, `/api/regression-plans`, `/api/plan-executions`,
+`/api/compare` and `/api/regression-triage` endpoints for Profiles → Plans → Run → Compare →
+Triage. See [Regression plans and controlled comparisons](docs/regression-plans.md)
 for the full quickstart, presets, baseline scope, gate rules, API/CLI reference, CI examples and
 scheduling/retention/recovery guidance.
 

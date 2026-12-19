@@ -39,12 +39,12 @@ importers:
       '@kasitek/evals-environments':
         specifier: workspace:*
         version: link:../environments
+      '@kasitek/evals-server':
+        specifier: workspace:*
+        version: link:../server
       '@kasitek/evals-targets':
         specifier: workspace:*
         version: link:../targets
-      '@kasitek/evals-ui':
-        specifier: workspace:*
-        version: link:../ui
 
   packages/contracts: {}
 
@@ -82,6 +82,18 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/server:
+    dependencies:
+      '@kasitek/evals-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@kasitek/evals-core':
+        specifier: workspace:*
+        version: link:../core
+      yaml:
+        specifier: ^2.8.1
+        version: 2.9.1
+
   packages/targets:
     dependencies:
       '@kasitek/evals-contracts':
@@ -90,18 +102,6 @@ importers:
       ajv:
         specifier: ^8.20.0
         version: 8.20.0
-      yaml:
-        specifier: ^2.8.1
-        version: 2.9.1
-
-  packages/ui:
-    dependencies:
-      '@kasitek/evals-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@kasitek/evals-core':
-        specifier: workspace:*
-        version: link:../core
       yaml:
         specifier: ^2.8.1
         version: 2.9.1

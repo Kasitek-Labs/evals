@@ -1,7 +1,8 @@
 {
-  "name": "@kasitek/evals-ui",
+  "name": "@kasitek/evals-server",
   "version": "0.2.0",
   "type": "module",
+  "description": "Headless HTTP API server for the standalone evaluation workspace.",
   "exports": {
     ".": {
       "types": "./server.d.ts",
@@ -10,8 +11,7 @@
   },
   "files": [
     "server.mjs",
-    "server.d.ts",
-    "public"
+    "server.d.ts"
   ],
   "dependencies": {
     "@kasitek/evals-contracts": "workspace:*",
@@ -22,7 +22,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Kasitek-Labs/evals.git",
-    "directory": "packages/ui"
+    "directory": "packages/server"
   },
   "homepage": "https://github.com/Kasitek-Labs/evals#readme",
   "bugs": {

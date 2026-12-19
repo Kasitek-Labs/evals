@@ -5,7 +5,7 @@
     "@kasitek/evals-environments": "0.2.0",
     "@kasitek/evals-targets": "0.2.0",
     "@kasitek/evals-cli": "0.2.0",
-    "@kasitek/evals-ui": "0.2.0"
+    "@kasitek/evals-server": "0.2.0"
   },
   "cliExitCodes": {
     "validate_smoke": 0,
@@ -1842,9 +1842,37 @@
   },
   "uiRequests": {
     "index": {
+      "status": 404,
+      "contentType": "application/json; charset=utf-8",
+      "body": {
+        "error": "not found"
+      }
+    },
+    "/api/capabilities": {
       "status": 200,
-      "contentType": "text/html; charset=utf-8",
-      "hasAppShell": true
+      "body": {
+        "apiVersion": "1.0",
+        "serverVersion": "0.2.0",
+        "mode": "standalone",
+        "directBrowserAccess": true,
+        "capabilities": [
+          "workspace",
+          "suites",
+          "targets",
+          "profiles",
+          "connections",
+          "datasets",
+          "runs",
+          "results",
+          "baselines",
+          "regressions",
+          "compare",
+          "captures",
+          "evidence",
+          "events",
+          "artifacts"
+        ]
+      }
     },
     "/api/health": {
       "status": 200,

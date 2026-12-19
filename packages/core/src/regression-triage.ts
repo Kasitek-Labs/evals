@@ -217,7 +217,7 @@ export interface TriageQueueItem {
   ageDays: number;
 }
 
-/** Summarize the triage queue with age and staleness for the console and CLI. */
+/** Summarize the triage queue with age and staleness for the API and CLI. */
 export async function regressionTriageQueue(
   store: EvalStore,
   options: { status?: RegressionRecord["status"]; now?: string; limit?: number } = {},

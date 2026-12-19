@@ -5,7 +5,7 @@ standalone and target-agnostic: Evals owns test definitions, orchestration, evid
 Agents owns execution and deployments through supported adapter APIs; Evals never mutates a live
 customer agent to prepare a test.
 
-The same concepts are visible in the console (`/`) and the CLI:
+The same concepts are exposed by the headless API and the CLI:
 
 | Concept | What it is |
 |---|---|
@@ -87,7 +87,7 @@ pnpm exec evals plan run plan-quick-smoke --target targets/fixture.yaml \
   --build-id agents-A --build-version 0.1.0 --build-runtime-version 1.0.0 --json
 ```
 
-To create a new profile from scratch, use the console **Agent profiles → New profile** flow, or:
+To create a new profile from scratch, use the `/api/agent-profiles` API or the CLI:
 
 ```bash
 evals profile create ./my-profile.json --suite my-suite --tag smoke --actor local-owner
@@ -255,7 +255,7 @@ Workspace-scoped endpoints (existing routes keep their shapes; release routes ar
   report shape.
 
 All mutating requests require an actor (defaults to `EVALS_ACTOR`/`local-owner`). Set
-`EVALS_UI_TOKEN` to require bearer authentication on `/api/*`. A non-local `EVALS_WORKSPACE_ID`
+`EVALS_API_TOKEN` to require bearer authentication on `/api/*`. A non-local `EVALS_WORKSPACE_ID`
 partitions plans and baselines.
 
 ## CI examples: PR smoke, nightly full run, pre-release
@@ -274,7 +274,7 @@ The same saved plans drive all three. See `examples/ci/`:
 
 - **Scheduling:** use the plan's `schedule` field (cron example `0 2 * * *`) to drive an external
   scheduler or CI cron. Evals does not run a background daemon; the schedule is declarative metadata
-  shown in the console and exported plans.
+  returned by the API and exported plans.
 - **Retention:** bundles live under `EVALS_RESULTS_DIR/runs/<runId>` and plans/verdicts/baselines in
   the store (`.runtime/evals.db` locally or Postgres/S3 hosted). Use `evals prune --days N
   --dry-run` before deleting expired bundles; database records are append-only by `runId` and
@@ -287,9 +287,9 @@ The same saved plans drive all three. See `examples/ci/`:
   retry with the current `expectedActiveId`. If a target is unavailable, fix the target and resume;
   the gate stays inconclusive until coverage is complete.
 
-## Console workflow
+## API workflow
 
-Open `/`:
+The headless API (and clients such as the hosted Spectra frontend) exposes:
 
 1. **Agent profiles**: search/filter, create from template or blank, edit guided JSON, save draft,
    publish revision, inspect diff/history, restore, duplicate, archive/unarchive, attach/detach
@@ -297,11 +297,11 @@ Open `/`:
 2. **Regression plans**: create from preset, preview matrix/cost/setup blockers, validate, run,
    inspect execution jobs and gate reasons, cancel/resume/rerun, export/import/duplicate/archive.
 3. **Compare**: controlled comparison matrix grouped by scope key, baseline resolution/gate preview,
-   promote/rollback modals with actor/reason; uncontrolled legacy suite baselines are clearly marked.
+   promote/rollback with actor/reason; uncontrolled legacy suite baselines are clearly marked.
 4. **Triage**: open → confirmed → resolved/waived with owner, notes, linked fix run and reopen.
 
-Loading, empty, blocker, stale reference, partial failure and missing-baseline states are rendered
-from real persisted API data. Raw control manifests stay behind detail views.
+Responses include empty, blocker, stale reference, partial failure and missing-baseline states from
+persisted data, and raw control manifests stay behind detail endpoints.
 
 ## Reference profiles and negative controls
 
@@ -317,7 +317,7 @@ against its fixture and verifies each suite rejects its negative control.
 
 - **Grading:** deterministic graders, hard gates, effect receipts and explicit assertions
   decide behavior; a plausible final answer cannot excuse duplicate actions or permission violations.
-- **Standalone cockpit:** the console and CLI complete the standalone regression workflow
+- **Standalone API and CLI:** the headless server API and CLI complete the standalone regression workflow
   without an Agents account, while reference profiles are easy to find for Agents users from
   `profiles/ref-*.json` and `suites/references/ref-*.yaml`; switching workspaces cannot reuse another
   workspace's baseline.

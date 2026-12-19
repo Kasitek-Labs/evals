@@ -68,10 +68,10 @@ timeoutMs: 60000
 });
 
 describe("CLI auxiliary commands", () => {
-  it("starts the local UI on an ephemeral port", async () => {
+  it("starts the headless API server on an ephemeral port", async () => {
     const child = spawn(process.execPath, [
       join(process.cwd(), "packages/cli/dist/cli.js"),
-      "ui",
+      "serve",
       "--port",
       "0",
     ], { stdio: ["ignore", "pipe", "pipe"] });
@@ -79,7 +79,7 @@ describe("CLI auxiliary commands", () => {
     child.stdout.on("data", (chunk) => { output += chunk.toString(); });
     child.stderr.on("data", (chunk) => { output += chunk.toString(); });
     const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline && !output.includes("localhost:")) {
+    while (Date.now() < deadline && !output.includes("http://127.0.0.1:")) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     child.kill("SIGINT");

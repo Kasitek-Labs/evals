@@ -7,7 +7,7 @@ supported where, based on the compatibility evidence in
 
 ## Support matrix
 
-| Capability | CLI standalone (`evals run`) | Local UI (standalone cockpit) | Injected embedded host | Remote worker |
+| Capability | CLI standalone (`evals run`) | Headless server API (`evals serve`) | Injected embedded host | Remote worker |
 | --- | --- | --- | --- | --- |
 | Compile frozen plan | ✓ | ✓ (plan preview) | ✓ | plan resolved by ID |
 | Execute trials | ✓ | ✓ | ✓ | ✓ (leased steps) |

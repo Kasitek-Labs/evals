@@ -73,21 +73,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start the hosted stack
         env:
-          EVALS_UI_TOKEN: ci-token
+          EVALS_API_TOKEN: ci-token
           POSTGRES_IMAGE: mirror.gcr.io/library/postgres:17-alpine
           SEAWEEDFS_IMAGE: mirror.gcr.io/chrislusf/seaweedfs:latest
           NODE_IMAGE: mirror.gcr.io/library/node:24-alpine
         run: docker compose up -d --build
       - name: Smoke test the hosted stack
         env:
-          EVALS_UI_TOKEN: ci-token
+          EVALS_API_TOKEN: ci-token
         run: |
           set -euo pipefail
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:4320/api/health >/dev/null; then break; fi
             sleep 2
           done
-          auth="authorization: Bearer ${EVALS_UI_TOKEN}"
+          auth="authorization: Bearer ${EVALS_API_TOKEN}"
           created=$(curl -fsS -X POST http://127.0.0.1:4320/api/runs \
             -H "$auth" -H 'content-type: application/json' \
             -d '{"suite":"suites/smoke/smoke.yaml","target":"targets/fixture.yaml","trials":1}')

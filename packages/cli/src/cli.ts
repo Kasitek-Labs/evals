@@ -251,7 +251,7 @@ function usage(): string {
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--json]
   evals health --target <file> [--json]
-  evals ui [--port 4320] [--host 127.0.0.1] [--data-dir DIR]
+  evals serve [--port 4320] [--host 127.0.0.1] [--data-dir DIR]
   evals init [dir] [--json]
   evals prune [--days 30] [--dry-run] [--json]
 
@@ -1881,20 +1881,21 @@ async function healthCommand(parsed: Parsed): Promise<number> {
   return result.ok ? 0 : 1;
 }
 
-async function uiCommand(parsed: Parsed): Promise<number> {
-  const port = Number(flag(parsed.flags, "port") ?? "4320");
+async function serveCommand(parsed: Parsed): Promise<number> {
+  const port = Number(flag(parsed.flags, "port") ?? process.env.EVALS_API_PORT ?? "4320");
   const host = flag(parsed.flags, "host") ?? "127.0.0.1";
   const root = resolve(flag(parsed.flags, "data-dir") ?? process.env.EVALS_DATA_DIR ?? process.cwd());
-  const { startUiServer } = await import("@kasitek/evals-ui");
-  const server = await startUiServer({
+  const { startEvalsServer } = await import("@kasitek/evals-server");
+  const server = await startEvalsServer({
     port,
     host,
     root,
     cliPath: fileURLToPath(import.meta.url),
   });
   const address = server.address();
-  console.log(`evals ui: http://127.0.0.1:${typeof address === "object" && address ? address.port : port}`);
+  console.log(`evals serve: http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${typeof address === "object" && address ? address.port : port}`);
   console.log(`data: ${root}`);
+  console.log("headless API only; connect a hosted frontend or use the REST API");
   await new Promise<void>((done) => {
     const stop = () => server.close(() => done());
     process.once("SIGINT", stop);
@@ -1934,10 +1935,10 @@ const INIT_GITIGNORE = `results/
 
 const INIT_README = `# Evals workspace
 
-Run the local UI:
+Start the headless API server:
 
 \`\`\`bash
-evals ui
+evals serve
 \`\`\`
 
 Run the starter suite against the fixture target:
@@ -1977,7 +1978,7 @@ async function initCommand(parsed: Parsed): Promise<number> {
     console.log(JSON.stringify({ ok: true, data: { root, created } }));
   } else {
     console.log(`initialized eval workspace at ${root} (${created} file(s) created)`);
-    console.log("next: evals ui");
+    console.log("next: evals serve");
   }
   return 0;
 }
@@ -3172,8 +3173,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return triageCommand(parsed);
     case "health":
       return healthCommand(parsed);
-    case "ui":
-      return uiCommand(parsed);
+    case "serve":
+      return serveCommand(parsed);
     case "init":
       return initCommand(parsed);
     case "prune":
