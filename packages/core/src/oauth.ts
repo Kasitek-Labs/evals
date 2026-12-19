@@ -154,7 +154,7 @@ export async function startOAuthConnection(options: {
         ...(options.connectionsPath ? { path: options.connectionsPath } : {}),
       });
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      response.end("<!doctype html><html><body style=\"font:15px system-ui;padding:40px\"><h1>Connected</h1><p>KasiTek Evals is authorized. You can close this window.</p></body></html>");
+      response.end("<!doctype html><html><body style=\"font:15px system-ui;padding:40px\"><h1>Connected</h1><p>Spectra is authorized. You can close this window.</p></body></html>");
       resolveComplete(result);
     } catch (error) {
       response.writeHead(400, { "content-type": "text/html; charset=utf-8" });

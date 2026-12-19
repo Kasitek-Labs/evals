@@ -3,16 +3,16 @@
 Standalone and embedded hosts execute the same frozen plans through the
 same engine (`packages/core/src/engine.ts`). This matrix records what is
 supported where, based on the compatibility evidence in
-`packages/core/test/compatibility-evidence.test.ts` (EVL-25).
+`packages/core/test/compatibility-evidence.test.ts`.
 
 ## Support matrix
 
-| Capability | CLI standalone (`evals run`) | Local UI (standalone cockpit) | Injected embedded host | Remote worker (EVL-24) |
+| Capability | CLI standalone (`evals run`) | Local UI (standalone cockpit) | Injected embedded host | Remote worker |
 | --- | --- | --- | --- | --- |
 | Compile frozen plan | ✓ | ✓ (plan preview) | ✓ | plan resolved by ID |
 | Execute trials | ✓ | ✓ | ✓ | ✓ (leased steps) |
 | Deterministic graders | ✓ | ✓ | ✓ | ✓ |
-| Rubric judge (qualified) | ✓ | host-configured | host-supplied | host-supplied on worker |
+| Rubric judge (qualified) | not wired in standalone CLI | host-configured | host-supplied | host-supplied on worker |
 | Outcome observations | target-dependent | target-dependent | host environment | worker environment |
 | Cancellation | admission stops, summary `cancelled` | admission stops | AbortSignal | admission closed + uncertain-outcome guard |
 | Portable report / CI verdict | ✓ | ✓ (compare views) | ✓ (library call) | receipts w/ digests |
@@ -27,12 +27,12 @@ which runs all three against one suite and compares outcomes trial-by-trial.
 
 - **No Agents required:** `@kasitek/evals-core` has no Agents dependencies;
   the embeddable example runs in a clean directory from the packed entry
-  point alone (EVL-27).
+  point alone.
 - **No standalone server required:** an injected `TrialHost` executes,
-  grades and cancels trials in-process (EVL-27 example, compatibility test).
+  grades and cancels trials in-process (compatibility example and test).
 - **No engine service required:** the remote worker contract runs against
   an in-process reference worker; a real deployment only swaps the
-  transport (EVL-24 example).
+  transport (remote worker example).
 
 ## Upgrade and rollback
 
@@ -45,7 +45,7 @@ which runs all three against one suite and compares outcomes trial-by-trial.
   older readers for their summary/trials; verification failures are
   reported, never silently green.
 - Incomplete or cancelled runs never produce a passing portable verdict:
-  coverage/eligibility gates (EVL-13/21) map them to `incomplete` /
+  coverage/eligibility gates map them to `incomplete` /
   `cancelled` / `invalid` with non-zero CI exit codes.
 
 ## Migration notes
@@ -54,6 +54,6 @@ which runs all three against one suite and compares outcomes trial-by-trial.
   dual-read support for `1.0` bundles during one minor cycle.
 - Worker protocol fields (attemptId, leaseEpoch, cursors) are additive;
   older workers reject unknown assignment fields rather than guessing.
-- Capability negotiation (EVL-07) is the admission contract: new target
+- Capability negotiation is the admission contract: new target
   capabilities are additive booleans with remedies; a target that cannot
   satisfy a required capability is blocked at compile time on every host.

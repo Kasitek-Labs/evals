@@ -313,15 +313,15 @@ restricted-tool denial. Each suite has at least one passing fixture and a negati
 deliberate plausible-but-wrong execution. `pnpm validate:references` validates every reference suite
 against its fixture and verifies each suite rejects its negative control.
 
-## EVL-15, EVL-26 and EVL-28 alignment
+## Regression alignment
 
-- **EVL-15 (grading):** deterministic graders, hard gates, effect receipts and explicit assertions
+- **Grading:** deterministic graders, hard gates, effect receipts and explicit assertions
   decide behavior; a plausible final answer cannot excuse duplicate actions or permission violations.
-- **EVL-26 (standalone cockpit):** the console and CLI complete the standalone regression workflow
+- **Standalone cockpit:** the console and CLI complete the standalone regression workflow
   without an Agents account, while reference profiles are easy to find for Agents users from
   `profiles/ref-*.json` and `suites/references/ref-*.yaml`; switching workspaces cannot reuse another
   workspace's baseline.
-- **EVL-28 (private vs public CI):** public examples use only synthetic profiles/fixtures and
+- **Private vs public CI:** public examples use only synthetic profiles/fixtures and
   deterministic fixture/HTTP test doubles. Private platform benchmarks stay outside this repository;
   workspace scoping and artifact allowlists keep private suites, credentials and evidence out of
   public CI. Cross-repo work needed from Agents (for example additional build metadata or isolated

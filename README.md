@@ -1,8 +1,8 @@
-# KasiTek Labs Evals
+# Spectra
 
 An open-source evaluation harness for testing AI agent behaviour, reliability, and performance.
 
-Evals runs versioned YAML or JSON suites against real agents, grades every trial, and writes portable evidence bundles for inspection and regression gating. It works with KasiTek Labs Agent Server as well as arbitrary HTTP agents, CLI processes, and direct model baselines.
+Spectra runs versioned YAML or JSON suites against real agents, grades every trial, and writes portable evidence bundles for inspection and regression gating. It works with KasiTek Labs Agent Server as well as arbitrary HTTP agents, CLI processes, and direct model baselines.
 
 ## Features
 
@@ -39,7 +39,19 @@ tasks:
 ```
 
 Validate suites offline against their reference solutions with `pnpm exec evals validate <suite>`.
-Synthetic multi-session memory scenarios live under `suites/memory/multi-session-scenarios.json`; validate and grade them offline with `pnpm validate:memory`, or drive and grade managed recall through a live Agents server with `ManagedMemoryAgentDriver` / `runManagedMemoryAgentSuite` (`AgentServerTargetAdapter.runMemoryTrial` runs one trial). See [docs/memory-fixtures.md](docs/memory-fixtures.md). Explicit-memory release evidence and the MEM-29 gate live in `evidence/memory-release/`; see [docs/memory-release-evidence.md](docs/memory-release-evidence.md).
+Synthetic multi-session memory scenarios live under `suites/memory/multi-session-scenarios.json`; validate and grade them offline with `pnpm validate:memory`, or drive and grade managed recall through a live Agents server with `ManagedMemoryAgentDriver` / `runManagedMemoryAgentSuite` (`AgentServerTargetAdapter.runMemoryTrial` runs one trial). See [docs/memory-fixtures.md](docs/memory-fixtures.md). Explicit-memory release evidence and its gate live in `evidence/memory-release/`; see [docs/memory-release-evidence.md](docs/memory-release-evidence.md).
+
+## Run an offline evaluation
+
+The deterministic `fixture` target needs no model provider, network or credentials. After `pnpm build`, run the smoke suite and inspect the bundle:
+
+```bash
+pnpm exec evals run suites/smoke/smoke.yaml --target targets/fixture.yaml --out /tmp/evals-smoke --no-db
+pnpm exec evals inspect /tmp/evals-smoke --failed
+pnpm exec evals report /tmp/evals-smoke --format table
+```
+
+A passing run exits `0`; the bundle contains `manifest.json`, `suite.snapshot.json`, `trials.jsonl`, `trajectories/`, `summary.json`, `qualification-summary.json`, `checksums.sha256` and `commit.json`. To see failure behavior without network access, change a grader in a copy of the suite so it cannot match the reference solution: the task records `passed: false`, `evals inspect ... --failed` exits `1`, and `evals report <bundle>` reports `verdict: "failed"` with exit `1`. A completed `evals run` itself exits `0` unless a hard-gate violation occurs (or `--baseline ... --fail-on-regression` detects a regression); use `report`, `inspect --failed` or a regression plan gate for CI gating. Bundles are written under `results/` only when you omit `--out` and `--no-db`; that directory is git-ignored except for its README.
 
 ## Getting started
 

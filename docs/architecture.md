@@ -106,4 +106,4 @@ Target YAML files remain the advanced CI/automation interface. They are no longe
 
 - Hosted multi-tenant control plane
 - Sandbox provisioning
-- LLM-as-judge implementation in `v0.1.0` (contract slot is reserved)
+- LLM-as-judge is opt-in only through an injected host-authorized rubric judge (`gradeTrialWithJudge`, embeddable engine or `evals judge calibrate`). The standalone CLI runner does not wire a judge provider, so required `llm_rubric` graders fail capability admission there.

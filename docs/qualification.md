@@ -2,8 +2,8 @@
 
 This document defines the Evals-owned contracts for:
 
-- **AGT-54** — qualifying Community (self-hosted) and hosted deployments with one catalog, normalized observations, per-target reports and a rollout gate.
-- **AGT-78** — the standalone field-service lifecycle contract shared with the Agents pilot (native UI/SDK and standalone runs).
+- Qualifying Community (self-hosted) and hosted deployments with one catalog, normalized observations, per-target reports and a rollout gate.
+- The standalone field-service lifecycle contract shared with the Agents pilot (native UI/SDK and standalone runs).
 
 Evals owns the pure contract, normalization, report, rollout gate, CLI and artifacts. Agents repositories own executable HTTP/SDK/Playwright scenarios, the fixture backend and Agents-side evidence integration.
 
@@ -171,7 +171,7 @@ evals qualify hosting report \
 
 `renderHostingQualificationReport(report, "json" | "markdown")` renders the report without recomputing it.
 
-## AGT-78 standalone lifecycle contract
+## Standalone lifecycle contract
 
 `suites/field-service/agents-lifecycle.yaml` is the mock-first lifecycle suite shared by native UI/SDK and standalone runs. It uses only supported graders (`text`, `tool_calls`, `transcript_limits`) and `environment.kind: none`:
 

@@ -52,7 +52,7 @@ Other:
 
 - `transcript_limits`
 - `approval_behavior`
-- `llm_rubric` (reserved; skipped in `v0.1.0`)
+- `llm_rubric` (opt-in rubric judge; skipped by default `gradeTrial` and in the standalone CLI, where a required rubric fails capability admission because no judge provider is wired; use an embedded host with a qualified judge provider)
 
 Every grader may set `weight` and `hardGate`. A hard-gate failure always fails the task.
 
@@ -82,7 +82,7 @@ checksums.sha256
 
 `manifest.json` records the target config with credentials redacted, suite identity, harness version, cli args, git revision, and runtime environment.
 
-`summary.json` records per-task and overall `pass@1`, `pass@k`, `pass^k`, mean score, hard-gate violations, p50/p95 latency, model calls, tool calls, tokens, cost, and cost per passed task.
+`summary.json` records per-task and overall `pass@1`, `pass@k`, `pass^k`, mean score, hard-gate violations, p50/p95 latency, model calls, tool calls, tokens, cost, and cost per passed task, plus coverage and eligibility. A completed `evals run` exits `0` unless a hard-gate violation occurs (or `--baseline ... --fail-on-regression` detects a drop); use `evals report <bundle>` for the portable verdict exit code, or `evals inspect <bundle> --failed` to exit `1` when any trial failed.
 
 Each trial also records a `metrics` block (`latencyMs`, `modelCalls`, `toolCalls`, tokens, cost), an ordered `trajectory` of messages/model calls/tool calls/approvals, and an `environmentOutcome` whose `state.files` contains files written by file-producing environments.
 
@@ -100,7 +100,7 @@ Each trial also records a `metrics` block (`latencyMs`, `modelCalls`, `toolCalls
 (c / n)^k
 ```
 
-## Portable report exit codes (EVL-21)
+## Portable report exit codes
 
 `evals report <bundle>` emits a versioned machine report (`verdict`, `exitCode`).
 Automation must read those fields rather than parse prose:
