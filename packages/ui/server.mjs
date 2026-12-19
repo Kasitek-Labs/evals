@@ -3515,11 +3515,11 @@ export function createUiServer(options = {}) {
         return send(response, 200, { code: result.code, output: result.stdout || result.stderr });
       }
       if (url.pathname.startsWith("/api/")) return send(response, 404, { error: "not found" });
-      if (url.pathname === "/console" || url.pathname === "/console/") {
-        const consoleIndex = join(publicDir, "console", "index.html");
-        if (!inside(publicDir, consoleIndex)) return send(response, 403, { error: "forbidden" });
+      if (url.pathname === "/") {
+        const indexFile = join(publicDir, "index.html");
+        if (!inside(publicDir, indexFile)) return send(response, 403, { error: "forbidden" });
         try {
-          const content = await readFile(consoleIndex);
+          const content = await readFile(indexFile);
           response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
           response.end(content);
           return;
@@ -3705,8 +3705,7 @@ async function resultDetailFor(root, bundle) {
 
 async function serveStaticFor(publicDir, request, response) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const path = url.pathname === "/" ? "/index.html" : url.pathname;
-  const file = join(publicDir, path);
+  const file = join(publicDir, url.pathname);
   if (!inside(publicDir, file)) {
     response.writeHead(403);
     response.end("forbidden");

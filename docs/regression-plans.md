@@ -5,7 +5,7 @@ standalone and target-agnostic: Evals owns test definitions, orchestration, evid
 Agents owns execution and deployments through supported adapter APIs; Evals never mutates a live
 customer agent to prepare a test.
 
-The same concepts are visible in the console (`/console/`) and the CLI:
+The same concepts are visible in the console (`/`) and the CLI:
 
 | Concept | What it is |
 |---|---|
@@ -289,7 +289,7 @@ The same saved plans drive all three. See `examples/ci/`:
 
 ## Console workflow
 
-Open `/console/` (or `/` for the legacy profile-first UI):
+Open `/`:
 
 1. **Agent profiles**: search/filter, create from template or blank, edit guided JSON, save draft,
    publish revision, inspect diff/history, restore, duplicate, archive/unarchive, attach/detach

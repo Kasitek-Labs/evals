@@ -84,15 +84,16 @@ async function restoreFile(path, backup) {
 }
 
 describe("Evals UI server", () => {
-  it("serves the profile-first cockpit and configuration", async () => {
+  it("serves only the console UI at the root and configuration", async () => {
     const page = await fetch(`${baseUrl}/`);
+    expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain("Spectra");
-    expect(html).toContain("Agent profiles");
-    expect(html).toContain("Connect a server");
-    expect(html).not.toContain('href="#/launch"');
-    expect(html).not.toContain('data-nav="runs"');
-    expect(html).not.toContain("Environment</h2>");
+    expect(html).toContain("<title>Spectra · Console</title>");
+    expect(html).toContain('src="/wire-boot.js"');
+    expect(html).not.toContain("/app.js");
+    for (const legacy of ["/app.js", "/styles.css", "/console/", "/console"]) {
+      expect((await fetch(`${baseUrl}${legacy}`)).status).toBe(404);
+    }
     const suites = await json("/api/suites");
     expect(suites.body.suites.some((suite) => suite.path === "suites/smoke/smoke.yaml")).toBe(true);
     const targets = await json("/api/targets");
@@ -1638,12 +1639,12 @@ describe("EVL-08 standalone authoring API", () => {
     expect(invalid.body.diagnostics).toContainEqual(expect.objectContaining({ code: "MISSING_ID" }));
   });
 
-  it("renders the suite authoring panel in the local UI", async () => {
-    const page = await fetch(`${baseUrl}/`);
-    const html = await page.text();
-    expect(html).toContain("Suite authoring");
-    expect(html).toContain('id="authoring-plan"');
-    expect(html).toContain('id="authoring-save"');
+  it("serves the console suite authoring view", async () => {
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    expect(html).toContain('src="/wire-suite.js"');
+    const script = await (await fetch(`${baseUrl}/wire-suite.js`)).text();
+    expect(script).toContain("suite authoring");
+    expect(script).toContain("saveSuiteDraft");
   });
 
   it("plans a two-arm experiment through the UI API", async () => {
@@ -1812,16 +1813,18 @@ describe("EVL-26 standalone cockpit completion", () => {
     }
   }, 60_000);
 
-  it("renders setup, capability preview and revision history controls in the local UI", async () => {
+  it("serves the console without legacy assets or fallback routes", async () => {
     const page = await fetch(`${baseUrl}/`);
+    expect(page.status).toBe(200);
     const html = await page.text();
-    expect(html).toContain('id="setup-panel"');
-    expect(html).toContain('id="capability-preview-button"');
-    expect(html).toContain('id="revision-history-button"');
-    const appJs = await (await fetch(`${baseUrl}/app.js`)).text();
-    expect(appJs).toContain("/api/setup/status");
-    expect(appJs).toContain("/api/targets/preview");
-    expect(appJs).toContain("/api/datasets/revisions");
-    expect(appJs).toContain("/api/captures/review");
+    expect(html).toContain('src="/wire-suite.js"');
+    expect(html).toContain('src="/wire-evidence.js"');
+    const runsScript = await (await fetch(`${baseUrl}/wire-runs.js`)).text();
+    expect(runsScript).toContain("/api/targets/preview");
+    const evidenceScript = await (await fetch(`${baseUrl}/wire-evidence.js`)).text();
+    expect(evidenceScript).toContain("/api/captures/review");
+    for (const path of ["/app.js", "/styles.css", "/console/", "/anything"]) {
+      expect((await fetch(`${baseUrl}${path}`)).status).toBe(404);
+    }
   });
 });
