@@ -89,8 +89,15 @@ describe("Evals UI server", () => {
     expect(page.status).toBe(200);
     const html = await page.text();
     expect(html).toContain("<title>Spectra · Console</title>");
+    expect(html).toContain('href="/favicon.svg"');
     expect(html).toContain('src="/wire-boot.js"');
     expect(html).not.toContain("/app.js");
+    const favicon = await fetch(`${baseUrl}/favicon.svg`);
+    expect(favicon.status).toBe(200);
+    expect(favicon.headers.get("content-type")).toContain("image/svg+xml");
+    const overview = await (await fetch(`${baseUrl}/wire-overview.js`)).text();
+    expect(overview).toContain('i("SpectraMark")');
+    expect(overview).not.toContain("Evals workspace");
     for (const legacy of ["/app.js", "/styles.css", "/console/", "/console"]) {
       expect((await fetch(`${baseUrl}${legacy}`)).status).toBe(404);
     }

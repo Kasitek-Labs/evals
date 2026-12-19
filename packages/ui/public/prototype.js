@@ -64,7 +64,7 @@ function toggleNav(){if(innerWidth<=940){let s=$('scene'),on=s.classList.toggle(
 function closeNav(){$('scene').classList.remove('open');$('scrim').classList.remove('show')}
 function go(page){closeBox();closeNav();state.page=page;render();window.scrollTo({top:0,behavior:'instant'})}
 function renderSidebar(){let cur=activeMap[state.page]||state.page;
- $('side').innerHTML='<div class="brand">'+i('Layers')+'<span>Spectra</span>'+gap+btn(i('PanelLeft'),'toggleNav()','btn icon side-toggle')+'</div>'+
+ $('side').innerHTML='<div class="brand">'+i('SpectraMark')+'<span>Spectra</span>'+gap+btn(i('PanelLeft'),'toggleNav()','btn icon side-toggle')+'</div>'+
   btn(i('Search')+'<span>Search</span>'+gap+'<kbd>⌘K</kbd>','openSearch()','flex search')+
   navGroups.map(g=>'<div class="nav-label">'+g.label+'</div><nav>'+g.items.map(([id,name,ic])=>
    '<button class="'+(cur===id?'active':'')+'" onclick="go(\''+id+'\')">'+i(ic)+'<span>'+name+'</span>'+(id==='regressions'&&openIssues()?'<span class="nav-count">'+openIssues()+'</span>':'')+'</button>').join('')+'</nav>').join('')+
