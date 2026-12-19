@@ -1545,6 +1545,80 @@ tasks:
     const results = await json("/api/results");
     expect(results.body.results.some((result) => result.bundle === run.bundle)).toBe(false);
   });
+
+  it("returns the compare report when regressions make the CLI exit non-zero", async () => {
+    const wrongAgent = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ output: "always wrong" }));
+    });
+    await new Promise((resolve) => wrongAgent.listen(0, "127.0.0.1", resolve));
+    const targetId = "wrong-http-regression-test";
+    const suiteId = "compare-regression-test";
+    const targetPath = join(process.cwd(), "targets", `${targetId}.yaml`);
+    const suitePath = join(process.cwd(), "suites", `${suiteId}.yaml`);
+    const suiteBody = [
+      "schemaVersion: \"1.0\"",
+      `id: ${suiteId}`,
+      "title: Compare regression test",
+      "suiteKind: regression",
+      "tasks:",
+      "  - id: greeting",
+      "    title: Greeting",
+      "    turns:",
+      "      - content: Say hello.",
+      "    graders:",
+      "      - type: text",
+      "        op: exact",
+      "        value: hello",
+      "    referenceSolution:",
+      "      finalOutput: hello",
+      "",
+    ].join("\n");
+    let baselineBundle;
+    let candidateBundle;
+    try {
+      await writeFile(suitePath, suiteBody, "utf8");
+      const createdTarget = await json("/api/targets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: targetId,
+          title: "Wrong agent",
+          adapter: "http-json",
+          baseUrl: `http://127.0.0.1:${wrongAgent.address().port}`,
+        }),
+      });
+      expect(createdTarget.response.status).toBe(201);
+
+      const baseline = await startRunWith({ suite: `suites/${suiteId}.yaml`, target: "targets/fixture.yaml" });
+      expect(baseline.summary.passAt1).toBe(1);
+      baselineBundle = baseline.bundle;
+      const candidate = await startRunWith({ suite: `suites/${suiteId}.yaml`, target: `targets/${targetId}.yaml` });
+      expect(candidate.summary.passAt1).toBeLessThan(1);
+      candidateBundle = candidate.bundle;
+
+      const compared = await json("/api/compare", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ bundles: [baselineBundle, candidateBundle] }),
+      });
+      expect(compared.response.status).toBe(200);
+      expect(compared.body.ok).toBe(false);
+      expect(compared.body.data.report.transitions.some((transition) => /regress/.test(transition.classification))).toBe(true);
+      expect(compared.body.data.runs).toHaveLength(2);
+    } finally {
+      await new Promise((resolve) => wrongAgent.close(() => resolve()));
+      await rm(targetPath, { force: true });
+      await rm(suitePath, { force: true });
+      for (const bundle of [baselineBundle, candidateBundle]) {
+        if (bundle) {
+          const index = bundles.indexOf(bundle);
+          if (index >= 0) bundles.splice(index, 1);
+          await rm(join(process.cwd(), "results", bundle), { recursive: true, force: true });
+        }
+      }
+    }
+  });
 });
 
 describe("EVL-08 standalone authoring API", () => {

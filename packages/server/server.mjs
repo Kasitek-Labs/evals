@@ -2934,8 +2934,21 @@ export function createEvalsServer(options = {}) {
           return join(resultsDir, id);
         });
         const result = await runCliJson(root, ["compare", ...bundles, "--format", "json"]);
-        if (result.code !== 0) throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
-        return send(response, 200, JSON.parse(result.stdout));
+        // `compare --format json` exits 1 when candidate runs regress even though
+        // the JSON report is complete and valid; accept that report as a 200.
+        if (result.code !== 0 && result.code !== 1) {
+          throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        }
+        let payload;
+        try {
+          payload = JSON.parse(result.stdout);
+        } catch {
+          throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        }
+        if (result.code === 1 && (!payload || typeof payload !== "object" || typeof payload.ok !== "boolean")) {
+          throw Object.assign(new Error(result.stderr || "compare failed"), { statusCode: 500 });
+        }
+        return send(response, 200, payload);
       }
       if (url.pathname === "/api/validate" && request.method === "POST") {
         const input = await body(request);
