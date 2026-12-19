@@ -59,7 +59,7 @@ async function wireFetch(path, opts = {}) {
   const body = opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body;
   const res = await fetch(path, { ...opts, headers, ...(body !== undefined ? { body } : {}) });
   if (res.status === 401 && !token) {
-    const entered = window.prompt("Evals API token");
+    const entered = window.prompt("Spectra API token");
     if (entered) { try { localStorage.setItem("evals-token", entered); } catch {} return wireFetch(path, opts); }
   }
   return res;

@@ -1,4 +1,4 @@
-/* Wired console — boot against the local Evals workspace API. */
+/* Wired console — boot against the local Spectra workspace API. */
 (async function wireBoot() {
   try {
     const savedShade = Number(localStorage.getItem("evals-console-shade"));

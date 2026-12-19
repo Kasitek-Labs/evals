@@ -9,7 +9,7 @@ async function refreshData() {
 function accountModal() {
   const root = state._workspace?.root || "local workspace";
   openModal(modalHead("Local owner", "Local-only workspace") +
-    '<p class="muted" style="margin-bottom:14px">This cockpit reads and writes the local Evals workspace at <span class="mono">' + esc(root) + '</span>. No hosted account or tenant isolation is configured.</p>' +
+    '<p class="muted" style="margin-bottom:14px">This cockpit reads and writes the local Spectra workspace at <span class="mono">' + esc(root) + '</span>. No hosted account or tenant isolation is configured.</p>' +
     '<div class="workspace-menu">' + btn(i("Settings") + "Workspace settings", "closeBox();go('settings')") + btn(i("BookOpen") + "Documentation", "closeBox();go('docs')") + btn(i("ExternalLink") + "CLI quickstart", "closeBox();go('docs')") + "</div>", "medium");
 }
 function workspaceModal() {
@@ -21,7 +21,7 @@ function workspaceModal() {
 function switchWorkspace() { closeBox(); toast("Local-only mode exposes a single workspace"); }
 function renderSidebar() {
   const cur = activeMap[state.page] || state.page;
-  $("side").innerHTML = '<div class="brand">' + i("Layers") + "<span>Spectra</span>" + gap + btn(i("PanelLeft"), "toggleNav()", "btn icon side-toggle") + "</div>" +
+  $("side").innerHTML = '<div class="brand">' + i("SpectraMark") + "<span>Spectra</span>" + gap + btn(i("PanelLeft"), "toggleNav()", "btn icon side-toggle") + "</div>" +
     btn(i("Search") + "<span>Search</span>" + gap + "<kbd>⌘K</kbd>", "openSearch()", "flex search") +
     navGroups.map((g) => '<div class="nav-label">' + g.label + "</div><nav>" + g.items.map(([id, name, ic]) =>
       '<button class="' + (cur === id ? "active" : "") + '" onclick="go(\'' + id + '\')">' + i(ic) + "<span>" + name + "</span>" + (id === "regressions" && openIssues() ? '<span class="nav-count">' + openIssues() + "</span>" : "") + "</button>").join("") + "</nav>").join("") +
@@ -112,7 +112,7 @@ function settingChanged(label, value) { toast(label + " set to " + value + " · 
 function settingsHTML() {
   const ws = state._workspace || {}, shade = state.shade || 100;
   const active = (state._baselines || []).filter((b) => b.isActive);
-  return '<header class="page-head"><div><h1>Settings</h1><p>Real workspace location, storage paths and local-only constraints for this Evals server.</p></div><div class="rowflex">' + btn("Switch workspace...", "workspaceModal()", "btn") + btn(i("RefreshCw") + "Reset appearance", "resetSettings()", "btn") + "</div></header>" +
+  return '<header class="page-head"><div><h1>Settings</h1><p>Real workspace location, storage paths and local-only constraints for this Spectra server.</p></div><div class="rowflex">' + btn("Switch workspace...", "workspaceModal()", "btn") + btn(i("RefreshCw") + "Reset appearance", "resetSettings()", "btn") + "</div></header>" +
     '<div class="callout warn" style="margin-bottom:16px">' + i("AlertTriangle") + "<div><strong>Local-only mode.</strong> This workspace has no tenant isolation, hosted access control or centralized retention. Protect the data directory and keep confidential datasets scoped to this machine.</div></div>" +
     '<div class="split wide-left"><div class="stack">' +
     '<section class="panel"><div class="panel-head"><h2>Workspace</h2>' + gap + '<span class="badge good">' + i("Globe") + esc(ws.name || state.workspace) + '</span></div><div class="panel-body"><div class="form-grid"><div class="field"><label>Workspace name</label><input value="' + esc(ws.name || state.workspace) + '" readonly></div><div class="field"><label>Data directory</label><input value="' + esc(ws.root || "—") + '" readonly></div><div class="field"><label>Mode</label><input value="' + esc(ws.mode || "local-only") + ' · single user" readonly></div><div class="field"><label>Active baselines</label><input value="' + esc(active.length ? active.map((b) => `${b.suiteId}: ${b.label}`).join(", ") : "none") + '" readonly></div></div><div class="callout info tiny" style="margin-top:12px">' + i("Info") + "<div>The server exposes a single local workspace. Workspace switching is not implemented; restart the server with a different data root to change it.</div></div></div></section>" +

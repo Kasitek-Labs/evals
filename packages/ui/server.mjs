@@ -715,7 +715,7 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/workspace" && request.method === "GET") {
         return send(response, 200, {
           workspace: {
-            name: basename(root) || "local-workspace",
+            name: "Local workspace",
             root,
             mode: "local-only",
             resultsDir: join(root, "results"),
@@ -2475,13 +2475,13 @@ export function createUiServer(options = {}) {
       if (url.pathname === "/api/settings/mcp-connections/oauth/callback" && request.method === "GET") {
         const page = (status, message) => {
           response.writeHead(status, { "content-type": "text/html; charset=utf-8" });
-          response.end(`<!doctype html><title>Kasitek Evals</title><body style="font-family:system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><p>${message}</p><script>setTimeout(() => window.close(), 800)</script></body>`);
+          response.end(`<!doctype html><title>Spectra</title><body style="font-family:system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><p>${message}</p><script>setTimeout(() => window.close(), 800)</script></body>`);
         };
         const state = url.searchParams.get("state") ?? "";
         const pending = MCP_OAUTH_PENDING.get(state);
         MCP_OAUTH_PENDING.delete(state);
         if (url.searchParams.get("error")) return page(400, `Sign-in failed: ${url.searchParams.get("error_description") ?? url.searchParams.get("error")}`);
-        if (!pending || pending.expiresAt < Date.now()) return page(400, "Sign-in expired — start again from Evals Settings.");
+        if (!pending || pending.expiresAt < Date.now()) return page(400, "Sign-in expired — start again from Spectra Settings.");
         const iss = url.searchParams.get("iss");
         if (iss && iss !== pending.issuer) return page(400, "Sign-in failed: issuer mismatch.");
         const code = url.searchParams.get("code");
@@ -2783,7 +2783,7 @@ export function createUiServer(options = {}) {
           schemaVersion: "1.0",
           id: `task-${slug}`,
           title: String(rawTask.title),
-          description: String(input.description ?? rawTask.description ?? "Task created from the Evals UI"),
+          description: String(input.description ?? rawTask.description ?? "Task created from the Spectra UI"),
           suiteKind: "capability",
           tags: Array.isArray(input.tags) ? input.tags.map(String) : (Array.isArray(rawTask.tags) ? rawTask.tags : ["single-task"]),
           tasks: [{ ...rawTask, id: slug }],
@@ -2923,7 +2923,7 @@ export function createUiServer(options = {}) {
             schemaVersion: "1.0",
             id: "selected-tasks",
             title: selected.length === 1 ? String(selected[0].title ?? selected[0].id) : `Selected tasks (${selected.length})`,
-            description: "Tasks selected in the Evals UI",
+            description: "Tasks selected in the Spectra UI",
             suiteKind: "capability",
             tags: ["selected"],
             tasks: selected,
@@ -3715,7 +3715,16 @@ async function serveStaticFor(publicDir, request, response) {
     const info = await stat(file);
     if (!info.isFile()) throw new Error("not found");
     const content = await readFile(file);
-    const type = extname(file) === ".html" ? "text/html; charset=utf-8" : extname(file) === ".css" ? "text/css; charset=utf-8" : extname(file) === ".js" ? "text/javascript; charset=utf-8" : "application/octet-stream";
+    const type = {
+      ".html": "text/html; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".png": "image/png",
+      ".ico": "image/x-icon",
+      ".woff2": "font/woff2",
+    }[extname(file)] ?? "application/octet-stream";
     response.writeHead(200, { "content-type": type, "cache-control": "no-store" });
     response.end(content);
   } catch {
