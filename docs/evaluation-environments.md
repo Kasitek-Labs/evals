@@ -5,10 +5,16 @@ regression plan is executed. They keep the portable contract separate from host-
 definitions and plans contain ids and approved references only, never credentials, secret values or
 executable shell text.
 
-> **Current scope:** the schema, revisioned persistence, workspace connections and vault lifecycle,
-> host capability resolution and offline plan preview are implemented. Preview performs zero
-> provisioning, deployments or model calls. Runtime allocation/teardown and automated Nexus runs are
-> implemented in the next phase and are not triggered by preview commands.
+> **Current scope:** the evals side implements all four phases: versioned definitions and revisions,
+> workspace connections and vault lifecycle, offline preview, host lifecycle (capability discovery,
+> leases, fencing, cleanup verification, reconciliation and quarantine), local Docker/Podman
+> execution, read-only connected verification, persistent-server verified reset, environment-backed
+> regression plan orchestration, the common runtime adapter contract (Codex, OpenCode, HTTP/Agno and
+> Nexus), and the versioned hosted/private host protocol interface. Preview performs zero
+> provisioning, deployments or model calls. Hosted Spectra UI/workflows live in `kastek` #119 and
+> consume this interface. Real external integrations, live runtime smokes and real container
+> rehearsals are opt-in and remain unverified until run on hosts with the required images, engines
+> and test accounts; see [Limits and unverified items](#limits-and-unverified-items).
 
 ## Lifecycles
 
@@ -120,6 +126,8 @@ Example capability file:
       "resetModes": ["none", "fresh", "verified-reset"],
       "approvedImages": ["sha256:1111111111111111"],
       "approvedRuntimeRefs": ["ghcr.io/kasitek/evals-runtime:agent"],
+      "postgresImage": "postgres:16-alpine",
+      "postgresImageDigest": "sha256:2222222222222222",
       "approvedConnections": ["conn-crm-test"],
       "availableSecretRefs": ["vault:test-api-key"],
       "maxConcurrency": 4,
@@ -142,6 +150,8 @@ Example host binding file:
       "adapter": "nexus-agent-server",
       "imageDigest": "sha256:1111111111111111",
       "secretRefs": ["vault:test-api-key"],
+      "credentialRefs": { "crm-api-key": "vault:test-api-key" },
+      "providerConnectionRef": "conn-provider-test",
       "approved": true
     }
   ]
@@ -151,6 +161,10 @@ Example host binding file:
 Bindings store secret **references** only (names/URIs such as `vault:...` or `env:...`); inline
 secret values and credential fields are rejected. The runner must report every referenced name in
 `availableSecretRefs`. Missing or malformed host files fail closed as missing capabilities/bindings.
+Optional host-local binding fields map profile credential slots (`credentialRefs`), select the
+approved model-provider connection configured on fresh runtimes (`providerConnectionRef`), select an
+existing agent (`agentId`) for connected mode, or identify an explicitly registered evaluation-only
+server (`persistentServerId`). None of these fields may contain secret values.
 
 ## Plan reference and offline preview
 
@@ -182,6 +196,10 @@ Preview blockers include:
 - Unapproved image digests, runtime references and connections
 - Missing secret references, unapproved or mismatched host bindings, runtime pin mismatches
 - Connected target mismatches, ambiguous targets and target/environment conflicts
+- Controlled comparison attempted on a connected environment
+  (`connected_controlled_comparison_unverified`, a blocker because build pins and per-arm isolation
+  cannot be proven on an existing agent)
+- Provider connection missing, cross-workspace, wrong kind, revoked, expired, unhealthy or untested
 - Missing or identical comparison builds, missing build pins, baseline profile pin problems
 - Tool connection/effect/fixture/required-binding blockers
 - Environment or plan cost budgets exceeded (using declared cost-per-execution estimates)
@@ -296,3 +314,278 @@ configuration.
 - `POST /api/regression-plans/preview` returns the plan preview with `environment` when referenced
 
 Existing plan/profile/suite/run APIs and CLI behavior are unchanged when a plan has no environment.
+
+## Host lifecycle, leases and reconciliation
+
+Execution uses a host-side lifecycle manager that is deliberately outside the portable engine import
+graph. `EnvironmentHostManager` implements:
+
+1. **Capability discovery** — `discover()` reports runner id, placement, lifecycles, adapters,
+   capabilities, reset modes, approved image digests/runtime refs, approved connections, available
+   secret references, concurrency and cost estimates. Requested combinations are resolved before
+   scheduling; ambiguous or unavailable runners are never substituted.
+2. **Reservation** — `reserve()` persists a lease (`reserved`) with workspace, environment revision,
+   execution, job, arm, attempt, owner, epoch, TTL, scope id, provider and cleanup status. Repeated
+   reserve calls for the same active scope/job/arm/attempt return the existing lease.
+3. **Prepare and readiness** — `prepare()` is idempotent per lease and moves it through `preparing` to
+   `ready` only after adapter readiness/identity verification and expected build digest/id checks.
+   Partial startup failures clean up owned resources or quarantine them if cleanup cannot be verified.
+4. **Invocation fencing** — `invoke()` requires the current owner/epoch, marks the lease `invoking`,
+   runs the adapter invocation and re-checks fencing before committing `evidence`. Stale workers whose
+   lease was reassigned or cancelled are rejected (`ENVIRONMENT_LEASE_FENCED`).
+5. **Evidence and release** — `snapshotEvidence()` collects adapter evidence and sanitizes credential
+   fields. `release()` snapshots redacted evidence before teardown, cleans only owned resources, and
+   records `cleaned` only after cleanup verification. Cleanup failures mark the lease failed,
+   quarantine the scope/provider resource and block release eligibility.
+6. **Reconciliation** — `reconcile()` cleans expired/abandoned/failed leases, quarantines cleanup
+   failures and reports remaining leaked resources. `inventory()` lists active/total leases, all
+   resources, leaked resources and active quarantines.
+7. **Quarantine and retry** — active quarantines block new reservations for the affected provider
+   resource/scope. `retryCleanup()` re-runs verified cleanup and marks the quarantine released only
+   after cleanup succeeds; failed retries stay quarantined. Persistent-server quarantine retry
+   requires a host-injected driver and fails closed without one.
+
+Lease owner, epoch, heartbeat, expiry, attempt, provider, resource ids and cleanup status are persisted
+in `eval_environment_leases` (SQLite schema v9 and the matching Postgres migration). Quarantines live
+in `eval_environment_quarantines` and external effect receipts in `eval_external_operation_receipts`.
+Workspace ownership is enforced on every lease read/cancel/retry/release step. Activity is bounded by
+runner `maxConcurrency`; expired leases are reassigned with a new epoch so old owners cannot write.
+
+Host credentials are never persisted on leases. `resolveLeaseCredentials()` is restricted to the
+current owner/epoch; adapters keep generated credentials in host-side memory only. Evidence snapshots,
+job attempts, execution records and portable definitions never contain credential values.
+
+### Local Docker/Podman adapter
+
+`LocalContainerHostAdapter` provisions ephemeral Nexus runtimes around the container CLI. It defaults
+to `podman`; set `EVALS_CONTAINER_COMMAND` to select `docker` or `podman`. The child process inherits
+only `PATH`/`HOME` plus an explicit allowlist (`DOCKER_HOST`, `CONTAINER_HOST`, `XDG_RUNTIME_DIR`,
+`TMPDIR`), never the developer's full environment.
+
+- Runtime artifacts must be immutable: `runtimeRef` plus a `sha256:` `runtimeDigest` listed in
+  `approvedImages` (and `runtimeRef` listed in `approvedRuntimeRefs` when configured). A plan arm's
+  build `imageDigest` overrides the effective environment digest for that arm after preview
+  resolution. Missing, malformed, unapproved or mismatched digests fail closed before provisioning.
+- Postgres is digest-pinned too: host capabilities declare `postgresImageDigest` (required for local
+  ephemeral execution) and optionally `postgresImage` (default `postgres:16-alpine`). A missing or
+  mismatched digest fails closed.
+- Each derived scope gets its own network (`evals-net-<slug>`), three volumes (Postgres, files,
+  knowledge), Postgres container/database and runtime container, all labeled with the lease and owned
+  scope. Ports publish to `127.0.0.1` only. Containers use resource limits (`--cpus`, `--memory`,
+  `--pids-limit`), `--read-only` + tmpfs for the runtime, `--cap-drop ALL`,
+  `--security-opt no-new-privileges`, closed registration and scoped runtime credentials.
+- Readiness checks only accept loopback endpoints and verify `GET /health` and `GET /ready`, matching
+  the observed build digest/id against the requested pins before invocation. A missing or mismatched
+  digest fails closed.
+- Development-only local source builds (`localSourceBuild` adapter option) build an image, inspect
+  its actual digest, record it in `identity.buildDigest`/evidence `localBuiltDigest`, and still require
+  that digest to be explicitly allowed (`approvedImages` or `allowUnapprovedLocalBuild` / 
+  `EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD=true`). Production paths use approved digest-pinned artifacts.
+- Cleanup removes only `owned` resources for that lease and then runs label-scoped verification over
+  containers, networks and volumes. Lingering resources or a failed verification command mark cleanup
+  failed, keep host credentials until a later verified retry and quarantine the lease; unrelated
+  workloads are never listed for deletion or removed.
+
+### Connected mode
+
+`ConnectedEnvironmentHostAdapter` is read-only. It requires the connection to be approved on the
+runner and an explicit selected `agentId` (host binding `agentId`), verifies workspace connection
+health/test state and configuration fingerprint, and checks `/health`, `/v1/auth/me` and the selected
+agent through read-only `GET` calls. It never deploys profiles, changes configuration, resets servers,
+deletes customer data or writes business records. Connected leases own no resources
+(`cleanupStatus: "not_owned"`), resolve the scoped invocation credential host-side, and disclose
+unverifiable conditions.
+
+Because build pins and per-arm isolation cannot be proven on an existing agent, connected
+environments cannot produce controlled plan comparisons. Offline preview blocks them with
+`connected_controlled_comparison_unverified`; execution also rejects them before starting any arm
+(`CONNECTED_AGENT_CHANGE_UNSUPPORTED`, `CONNECTED_CONTROLLED_COMPARISON_UNSUPPORTED`). Connected
+evidence records `mutationsPerformed: 0`, `profileDeployments: 0`, `resetsPerformed: 0` and
+`controlledComparisonEligible: false`.
+
+### Persistent evaluation servers
+
+Persistent environments require `testOnly: true`, `reset: { mode: "verified-reset" }` and a runtime or
+connection reference. A host-injected `PersistentServerManager` registers explicitly test-only servers
+with a `PersistentServerDriver`; CLI/standalone local execution has no injected driver and fails closed
+(`PERSISTENT_NOT_REGISTERED` / `PERSISTENT_DRIVER_REQUIRED` on quarantine retry).
+
+Registration requires the declared capabilities, an explicit connection/runtime reference and an
+active-quarantine check. Leases are exclusive unless the registration proves isolated namespaces.
+Before each trial the driver verifies empty state, then seeds test data, invokes, and resets after the
+trial. A dirty pre-state, failed reset or missing capability creates an active quarantine and fails the
+lease; release eligibility stays blocked (`isReleaseEligible`) until a verified `retryReset()` clears
+the quarantine. Driver host-target resolution can supply connection credentials host-side without
+persisting them; credentials remain in host memory.
+
+## Scoped state, test accounts and external effects
+
+`deriveEnvironmentScope()` derives a stable scope id and namespace from workspace, environment
+revision, execution, arm, profile, suite, case and repetition. Child tasks derive a nested child scope
+that inherits identity labels but not state. `ScopedStateStore` proves trial isolation (including
+cross-trial memory/namespace denial). A new execution id gives a rerun fresh state; a resumed attempt
+can reuse its scope only when the existing lease/attempt is safe.
+
+`TestAccountBindingManager` resolves approved, tested workspace connections for a scope with
+allowlisted tools/scopes, redacted receipts and host-only secret values. Write/irreversible bindings
+require explicit `approvedForTest`; tool/MCP connections must restrict allowed tools. Verification
+re-runs non-mutating probes and detects tool schema drift; cleanup returns a redacted receipt and marks
+run-owned bindings cleaned or failed.
+
+`ExternalOperationTracker` persists an intent receipt before an external write, deduplicates by
+idempotency key, verifies committed effects before retrying, enforces call/cost limits, blocks
+unapproved irreversible destinations and production/protected tenants, cleans up with a separate
+cleanup identity, reconciles pending receipts, and quarantines dirty accounts. These building blocks
+are tested with deterministic adapters; live integrations still require real approved test accounts.
+
+## Environment-backed regression plans
+
+An environment-backed plan executes fresh paired arms per matrix job through
+`runEnvironmentPlanJob`:
+
+- The **baseline arm** runs first in its own derived scope/lease, using the pinned baseline build
+  (platform-release) or pinned `baselineProfileRevision` (agent-change).
+- The **candidate arm** runs next in a separate scope/lease with the candidate build/profile revision.
+  Both arms deploy the published profile revision into their own authorized scope, resolve host-only
+  credentials/provider configuration, capture redacted deployment/evidence receipts, and clean up
+  independently.
+- Job results persist both arm records (`environmentExecutions`) with arm, scope, lease, provider,
+  phase, cleanup status/reset status, observed identity, endpoint, deployment receipt and redacted
+  evidence. The fresh baseline run id is linked to the job and used by the gate before evaluation;
+  candidate and baseline results go through the existing manifests, comparison and gate rules.
+- Any arm failure, cleanup failure or missing evidence fails the job closed (never a passing release).
+  Cancellation, error messages, evidence and logs redact resolved secret values.
+- Because the paired baseline is fresh, `evals plan baseline` is rejected for environment-backed
+  plans (exit 2); `evals plan run` exits `0` pass, `1` behavioral failure, `3` inconclusive/blocked.
+  Active approved baselines are never promoted automatically.
+
+See [Regression plans](regression-plans.md#evaluation-environments) for the plan/evidence contract.
+
+## Runtime adapter contract (Codex, OpenCode, HTTP/Agno, Nexus)
+
+`packages/contracts/src/environment-host.ts` defines the versioned adapter contract (`1.0`):
+capabilities, immutable version resolution, workspace setup, invocation, cancellation, evidence
+collection and cleanup. Framework-specific configuration stays inside adapters; the portable engine
+and grading use the same normalized `TrialExecution` and redacted `RuntimeEvidence` semantics.
+
+`packages/targets/src/runtime-adapters.ts` implements:
+
+- **`CodexRuntimeAdapter` and `OpenCodeRuntimeAdapter`** — run the CLI in an isolated task workspace
+  with pinned CLI versions, clean seeded files, minimal environment (`HOME`/`TMPDIR` set to the
+  workspace, no inherited developer env), redacted stdout/transcript parsing, tool-call/approval/test
+  results, filesystem diffs, cancellation and workspace cleanup. `approved-only` network mode fails
+  closed because these CLI adapters cannot enforce destination allowlists; use a host/container
+  network policy for that.
+- **`HttpAgentRuntimeAdapter`** (`http-json` or `agno`) — an independent HTTP agent adapter that needs
+  no Nexus installation or container. It verifies readiness/version, restricts approved destinations,
+  sends the versioned invocation payload (`protocolVersion`, `scopeId`, `taskId`, turns, cwd, network),
+  redacts outputs/tool calls, enforces timeout/cost limits, supports cancellation and marks unavailable
+  observations explicitly.
+- **`NexusAgentServerRuntimeAdapter`** — wraps the existing agent-server target adapter with isolated
+  workspace and evidence semantics.
+
+`assertAdapterCapabilities()` rejects unsupported requirements before launch, and
+`runRuntimeAdapterConformance()` exercises contract version, version resolution, capabilities,
+workspace setup, invocation, cancellation and cleanup. Resource limits are passed to adapters and
+enforced by host/container policies; unsupported combinations fail closed rather than running with
+weaker isolation. Arbitrary customer code belongs on explicitly authorized private/local execution,
+not shared managed workers.
+
+## Hosted and private Spectra host protocol
+
+The versioned host interface consumed by hosted Spectra (#119) lives in
+`packages/contracts/src/environment-host.ts`, `packages/core/src/hosted-host-protocol.ts` and the
+environment-host API routes. Protocol version `1.0` defines host hello (placement, capabilities,
+quotas), lease request/status/cancel/renew, quota updates, secret-reference resolution and audit
+events over an `EnvironmentHostTransport`.
+
+- `HostProtocolEndpoint` (host side) validates protocol version, workspace ownership, environment
+  revision, quotas, lease fencing and environment capability; it reserves/prepares through the host
+  manager, returns redacted leases/evidence, emits audit events and resolves only `secretRef` names
+  through a host-local callback. Raw bearer/basic/`sk-` values are denied; responses carry status and
+  masked values only. Missing/fenced leases are denied. Quota updates reject invalid values.
+- `HostedEnvironmentController` (controller side) negotiates host placement/capabilities, requests,
+  renews and cancels leases, updates quotas, resolves secret references and rejects forbidden secret
+  fields or credential material in host responses. Negotiation never moves a private workload to
+  managed compute; a placement mismatch is a compatibility blocker.
+- Workspace, sign-in, hosted runner pairing and UI journeys are owned by #119; evals exposes this
+  interface and does not duplicate those systems. Secret references resolve only on the authorized
+  execution host. Local/private runs keep private data local and continue to work without hosted
+  sign-in.
+
+## Lifecycle CLI and headless API
+
+```bash
+evals environment leases [--execution ID] [--phase PHASE] [--cleanup-status STATUS] [--json]
+evals environment lease <leaseId> [--json]
+evals environment lease-cancel <leaseId> [--epoch N] [--reason TEXT] [--actor WHO] [--json]
+evals environment lease-retry-cleanup <leaseId> [--actor WHO] [--json]
+evals environment inventory [--json]
+evals environment reconcile [--actor WHO] [--json]
+evals environment quarantine list [--status active|released] [--json]
+evals environment quarantine show <quarantineId> [--json]
+evals environment quarantine retry-reset <quarantineId> [--actor WHO] [--json]
+```
+
+`inventory` and `reconcile` exit `1` when leaked resources remain; `lease-retry-cleanup` and
+`quarantine retry-reset` exit `1` when cleanup is still failing. Persistent quarantine retry requires
+a host-injected persistent-server driver and fails closed in the standalone CLI.
+
+Headless routes under `/api/environment-host`:
+`GET /inventory`, `POST /reconcile`, `GET /leases`, `GET /leases/:id`,
+`POST /leases/:id/{cancel,retry-cleanup}`, `GET /quarantines`, `GET /quarantines/:id`,
+`POST /quarantines/:id/retry-reset`. Every route enforces workspace scoping (`?workspace=` or
+`EVALS_WORKSPACE_ID`, default `local`); cross-workspace ids return 404. Persistent quarantine retry
+returns 409 `PERSISTENT_DRIVER_REQUIRED`. Fencing conflicts return 409 `ENVIRONMENT_LEASE_FENCED`.
+The server loads host files from `.runtime/host-capabilities.json` and `.runtime/host-bindings.json`
+(or `EVALS_HOST_CAPABILITIES_FILE` / `EVALS_HOST_BINDINGS_FILE`).
+
+## Rehearsals and CI
+
+- `pnpm rehearse:environments` runs the deterministic environment rehearsal. It starts the real CLI
+  (`environment save`, `profile create`, `plan preview`, `plan run`, lifecycle/quarantine/inventory
+  commands) against a temporary SQLite store and a fake container CLI (test double) that launches a
+  loopback Nexus-compatible runtime per arm. It proves zero container commands during preview, fresh
+  baseline/candidate arms in isolated scopes, faulty build B failing `assign-technician` while
+  `confirm-work-order` passes, fixed build C passing, no automatic baseline promotion, and a forced
+  cleanup failure flowing through quarantine, leak inventory and verified retry to zero leaks. Use
+  `--json` or `--report FILE` for a machine-readable report.
+- `pnpm rehearse:environments:containers` is the opt-in real container rehearsal. It requires
+  `EVALS_REAL_CONTAINER_REHEARSAL=1`, `EVALS_REHEARSAL_RUNTIME_REF`,
+  `EVALS_REHEARSAL_RUNTIME_DIGEST` (`sha256:<64 hex>`),
+  `EVALS_REHEARSAL_POSTGRES_IMAGE_DIGEST` (`sha256:<64 hex>`) and optionally
+  `EVALS_REHEARSAL_POSTGRES_IMAGE` and `EVALS_CONTAINER_COMMAND`. It provisions a real isolated
+  runtime through the host manager, verifies loopback readiness/observed build digest and scoped
+  credential auth, captures redacted evidence, destroys owned resources and verifies zero leaks and
+  quarantines. It performs no profile deployment or model calls and exits `2` fail-closed when opt-in or
+  approved digests are missing.
+- `examples/ci/environments.yml` shows CI wiring: a PR job runs the deterministic rehearsal and
+  uploads its report; an opt-in `workflow_dispatch` job runs the real container rehearsal from
+  repository variables with no credentials in portable files. Existing plan CI examples cover
+  platform-release gates with exit codes `0` pass, `1` behavioral failure and `3` inconclusive.
+  Environment plan runs can use the same JSON output/artifact pattern; upload only restricted evidence
+  and reports, never credential values.
+
+## Limits and unverified items
+
+The following remain fail-closed or unverified until exercised on real infrastructure; the issue
+definition-of-done items that depend on them are left unchecked:
+
+- Real container rehearsal and local source builds were not run against a real approved runtime image
+  in the development environment used for this change (Docker daemon unavailable; Podman present but
+  no approved evals runtime image/credentials). The script and adapter fail closed on missing
+  digest/config.
+- Postgres-backed store integration tests require `EVALS_TEST_DATABASE_URL` (not set in this
+  environment); SQLite tests and migrations are covered locally.
+- Live test accounts (model provider, API-key tool, OAuth MCP server), real external writes/cleanup
+  receipts and paid inference are not exercised by deterministic tests. Use approved test accounts and
+  dedicated test projects/inboxes; cleanup failures quarantine the account and block release.
+- Hosted Spectra UI/workflows, sign-in, private runner pairing and browser journeys live in `kastek`
+  #119 and are not verified here; evals-side host protocol tests cover negotiation, lease, quota,
+  secret-reference redaction, cancellation and fencing.
+- Live Codex/OpenCode binaries, real Agno/HTTP agents and real Nexus image smoke tests are not run
+  here; adapter conformance tests use deterministic command/HTTP doubles and mark unavailable
+  observations explicitly.
+- Persistent-server workflows require a host-injected driver; the standalone CLI intentionally fails
+  closed without one.
+

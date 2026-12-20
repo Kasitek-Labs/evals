@@ -58,11 +58,45 @@ used for controlled release decisions.
 
 Plans may optionally reference a versioned evaluation environment (`environment: { id, revision?,
 runnerId? }`) for connected, ephemeral or persistent runtimes. The definition, tool policy, host
-binding/capability contract, offline preview blockers and CLI/API flows are documented in
-[Evaluation environments](evaluation-environments.md). Legacy plans without an `environment` field
-keep their existing target semantics and content hashes. Preview resolution is offline and performs
-zero provisioning, deployments or model calls; launch captures the resolved environment snapshot on
-the execution record.
+binding/capability contract, host lifecycle, local container adapter, runtime adapters and CLI/API
+flows are documented in [Evaluation environments](evaluation-environments.md). Legacy plans without
+an `environment` field keep their existing target semantics and content hashes. Preview resolution is
+offline and performs zero provisioning, deployments or model calls; launch captures the resolved
+environment snapshot on the execution record (`environment`, never credentials).
+
+### Environment-controlled comparisons
+
+- **Fresh paired arms:** every environment-backed matrix job first runs a fresh baseline arm in its
+  own derived scope/lease, then runs the candidate arm in a separate scope/lease. The baseline arm uses
+  the pinned baseline build (`comparisons.baseline.build` / `target.baselineBuild`) for
+  `platform-release`, or the pinned `baselineProfileRevision` for `agent-change`. Both arms deploy the
+  pinned profile revision into scope, resolve host-only credentials/provider configuration, capture
+  redacted deployment/evidence receipts and clean up independently.
+- **Evidence:** job attempts and records include `baselineRunId` (fresh baseline run) and
+  `environmentExecutions` entries per arm with arm, environment revision, scope/namespace, lease id,
+  provider, phase, cleanup status, observed identity/build digest, endpoint, deployment receipt and
+  redacted evidence. The gate compares the fresh baseline run to the candidate run through existing
+  manifests, coverage, flaky and verdict semantics. Failures attach arm records to persisted attempts.
+- **No auto-promotion:** fresh baseline arms never move the active approved baseline. Explicit
+  promotion/rollback remains the only way to change an approved baseline. Because paired baselines are
+  fresh, `evals plan baseline` is rejected for environment plans (exit 2).
+- **Connected environments:** read-only connected verification cannot prove immutable build pins or
+  per-arm isolation, so preview blocks controlled comparisons with
+  `connected_controlled_comparison_unverified` and execution rejects them before any arm starts
+  (`CONNECTED_CONTROLLED_COMPARISON_UNSUPPORTED` / `CONNECTED_AGENT_CHANGE_UNSUPPORTED`). Connected
+  evidence discloses `controlledComparisonEligible: false` and zero deployments/resets/mutations.
+- **Fail closed:** provisioning, readiness, deployment, invocation, evidence or cleanup failure fails
+  the job; cleanup failure quarantines the lease and blocks reuse until verified retry. Infrastructure
+  failure never yields a passing release.
+- **CLI/CI:** `evals environment preflight <id> --plan <planId> --json` performs offline readiness
+  checks; `evals plan preview <planId> --json` shows runner, baseline/candidate builds, lifecycle,
+  expected trials, resource limits, estimates and blockers; `evals plan run <planId> --json` returns
+  exit `0` pass, `1` behavioral failure, `3` inconclusive/blocked. Use `evals environment leases`,
+  `inventory`, `reconcile` and `quarantine ...` for cleanup diagnostics. `pnpm rehearse:environments`
+  exercises the complete deterministic CLI workflow with a test-double container CLI; see
+  [`evidence/issue-137/deterministic-environment-rehearsal.json`](../evidence/issue-137/deterministic-environment-rehearsal.json).
+  `pnpm rehearse:environments:containers` is the opt-in real container lifecycle rehearsal (requires
+  approved runtime/Postgres digests and a real engine).
 
 ## Quickstart: blank workspace to first verified fix
 
@@ -268,9 +302,9 @@ All mutating requests require an actor (defaults to `EVALS_ACTOR`/`local-owner`)
 `EVALS_API_TOKEN` to require bearer authentication on `/api/*`. A non-local `EVALS_WORKSPACE_ID`
 partitions plans and baselines.
 
-## CI examples: PR smoke, nightly full run, pre-release
+## CI examples: PR smoke, nightly full run, pre-release, environments
 
-The same saved plans drive all three. See `examples/ci/`:
+The same saved plans drive all three plan examples. See `examples/ci/`:
 
 - `pr-smoke.yml`: runs `plan-quick-smoke` against the candidate build and fails the check when the
   gate is `fail`/`inconclusive` (exit codes 1/3). Approve baselines out of band or pin an approved
@@ -279,6 +313,11 @@ The same saved plans drive all three. See `examples/ci/`:
   concise summary and restricted artifact paths.
 - `pre-release.yml`: pre-release full plan plus evidence bundle upload; a failing gate prevents
   release.
+- `environments.yml`: runs `pnpm rehearse:environments` on pull requests and uploads the
+  machine-readable rehearsal report; an opt-in `workflow_dispatch` job runs the real container
+  rehearsal from approved repository variables. Host capabilities/bindings files are host-local runner
+  configuration and must never contain credentials; environment-backed plan runs follow the same
+  `--json` + stable exit-code + restricted artifact pattern.
 
 ### Scheduling, retention, cleanup and recovery
 
@@ -349,3 +388,20 @@ against its fixture and verifies each suite rejects its negative control.
   `9752b8a5d9c8e81bc18b60f52520d7b5e6040435` and a faulty build whose isolated runtime drops agent
   instructions. It includes build IDs, commands, controlled scope keys, gate reasons, model-call
   evidence and sanitized console screenshots under [`evidence/issue-131/screenshots/`](../evidence/issue-131/screenshots/).
+
+## Rehearsal evidence (issue #137)
+
+- **Deterministic environment rehearsal:** `pnpm rehearse:environments --report
+  evidence/issue-137/deterministic-environment-rehearsal.json` runs the CLI end-to-end against a
+  temporary SQLite store and a test-double container CLI with loopback Nexus-compatible runtimes. It
+  records zero container commands during preview, isolated baseline/candidate arm scopes and leases,
+  faulty build B failing `assign-technician` at the gate, fixed build C passing, no automatic baseline
+  promotion, and cleanup-failure quarantine followed by verified retry cleanup to zero leaks.
+- **Opt-in real container rehearsal:** `pnpm rehearse:environments:containers` requires
+  `EVALS_REAL_CONTAINER_REHEARSAL=1`, approved runtime/Postgres digests and a real Podman/Docker
+  engine. It verifies real host-lifecycle provisioning, loopback readiness/build identity, scoped
+  credential resolution/redaction, evidence capture, cleanup verification and zero-leak inventory. It
+  has not been run against an approved runtime image in this environment and remains an unchecked
+  definition-of-done item along with live external integration, credential-lifecycle and hosted parity
+  walkthroughs (see [Limits and unverified items](evaluation-environments.md#limits-and-unverified-items)).
+

@@ -24,7 +24,9 @@
     "validate:memory": "node scripts/validate-memory-scenarios.mjs suites/memory/multi-session-scenarios.json",
     "validate:memory-release": "node scripts/validate-memory-release-evidence.mjs evidence/memory-release/evidence.json --json",
     "validate:references": "node scripts/validate-reference-profiles.mjs",
-    "rehearse:plans": "node scripts/rehearse-release-plans.mjs"
+    "rehearse:plans": "node scripts/rehearse-release-plans.mjs",
+    "rehearse:environments": "node scripts/rehearse-environments.mjs",
+    "rehearse:environments:containers": "node scripts/rehearse-environments-containers.mjs"
   },
   "devDependencies": {
     "@kasitek/evals-cli": "workspace:*",
