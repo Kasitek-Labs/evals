@@ -15,6 +15,7 @@ export * from "./model-direct.js";
 export * from "./judge.js";
 export * from "./template.js";
 export * from "./trajectory.js";
+export * from "./runtime-adapters.js";
 
 export type TargetFactory = (config: TargetConfig) => TargetAdapter;
 

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
   BaselineResolution,
+  EnvironmentArmExecutionRecord,
+  EvaluationEnvironmentPreview,
   GateCaseResult,
   GateConfirmation,
   GateExpectedCase,
@@ -36,11 +38,16 @@ export interface PlanJobRunResult {
   runId: string;
   bundleDir?: string;
   summary?: RunSummary;
+  /** Fresh baseline arm run executed by an environment-backed controlled comparison. */
+  baselineRunId?: string;
+  /** Redacted host-managed arm records (leases, deployment, evidence, cleanup). */
+  environmentExecutions?: EnvironmentArmExecutionRecord[];
 }
 
 export interface PlanJobContext {
   executionId: string;
   workspaceId: string;
+  actor: string;
   plan: RegressionPlan;
   planRevision: number;
   planHash: string;
@@ -55,6 +62,8 @@ export interface PlanJobContext {
     scopeKey?: string;
     status: BaselineResolution["status"];
   };
+  /** Resolved environment snapshot for environment-backed plans (never credentials). */
+  environment?: EvaluationEnvironmentPreview;
   signal?: AbortSignal;
 }
 
@@ -77,6 +86,10 @@ export interface RunPlanExecutionOptions {
   onProgress?: (execution: PlanExecutionRecord) => void;
   /** Optional caller-supplied execution id (used by the API to return immediately). */
   executionId?: string;
+  /** Declared host capabilities used to resolve an environment reference offline before launch. */
+  hostCapabilities?: import("@kasitek/evals-contracts").EvaluationHostCapability[];
+  /** Host-only environment bindings used to resolve an environment reference offline before launch. */
+  hostBindings?: import("@kasitek/evals-contracts").EvaluationEnvironmentHostBinding[];
 }
 
 export interface RerunPlanExecutionOptions extends Omit<RunPlanExecutionOptions, "idempotencyKey" | "plan"> {
@@ -518,9 +531,17 @@ async function prepareExecution(input: {
   maxCostUsd?: number;
   now: string;
   executionId?: string;
+  hostCapabilities?: import("@kasitek/evals-contracts").EvaluationHostCapability[];
+  hostBindings?: import("@kasitek/evals-contracts").EvaluationEnvironmentHostBinding[];
 }): Promise<{ execution: PlanExecutionRecord; profiles: Map<string, StoredAgentProfile> }> {
   const { store, plan, planRecord, workspaceId, suites, build, actor, now } = input;
-  const preview = await previewRegressionPlan(store, planRecord, { suites, workspaceId, build });
+  const preview = await previewRegressionPlan(store, planRecord, {
+    suites,
+    workspaceId,
+    build,
+    ...(input.hostCapabilities ? { hostCapabilities: input.hostCapabilities } : {}),
+    ...(input.hostBindings ? { hostBindings: input.hostBindings } : {}),
+  });
   if (!preview.ok) {
     const messages = preview.missingSetup.map((blocker) => `${blocker.code}: ${blocker.message}`).join("; ");
     throw Object.assign(new Error(`plan is not ready to execute: ${messages}`), {
@@ -567,6 +588,7 @@ async function prepareExecution(input: {
     jobs,
     baselinePins,
     target: plan.target,
+    ...(preview.environment ? { environment: preview.environment } : {}),
     actor,
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     ...(input.parentExecutionId ? { parentExecutionId: input.parentExecutionId } : {}),
@@ -693,6 +715,7 @@ async function executeJobs(input: {
         const result = await runJob({
           executionId: execution.id,
           workspaceId: execution.workspaceId,
+          actor: execution.actor,
           plan,
           planRevision: execution.planRevision,
           planHash: execution.planHash,
@@ -709,6 +732,7 @@ async function executeJobs(input: {
               status: pin.status,
             },
           } : {}),
+          ...(execution.environment ? { environment: execution.environment } : {}),
           ...(input.signal ? { signal: input.signal } : {}),
         });
         const summary = result.summary ?? await store.getSummary(result.runId);
@@ -717,10 +741,24 @@ async function executeJobs(input: {
         attempt.runId = result.runId;
         if (result.bundleDir) attempt.bundleDir = result.bundleDir;
         if (summary) attempt.summary = summary;
+        if (result.baselineRunId) {
+          attempt.baselineRunId = result.baselineRunId;
+          jobRecord.baselineRunId = result.baselineRunId;
+          if (pin) {
+            pin.status = "resolved";
+            pin.runId = result.baselineRunId;
+            delete pin.baselineId;
+            delete pin.reason;
+          }
+        }
+        if (result.environmentExecutions?.length) {
+          attempt.environmentExecutions = result.environmentExecutions;
+          jobRecord.environmentExecutions = result.environmentExecutions;
+        }
         jobRecord.status = "completed";
         jobRecord.runId = result.runId;
         if (result.bundleDir) jobRecord.bundleDir = result.bundleDir;
-        if (pin?.runId) jobRecord.baselineRunId = pin.runId;
+        if (!result.baselineRunId && pin?.runId) jobRecord.baselineRunId = pin.runId;
         if (pin?.scopeKey) jobRecord.baselineScopeKey = pin.scopeKey;
         jobRecord.error = undefined;
         await persist();
@@ -736,6 +774,11 @@ async function executeJobs(input: {
         attempt.completedAt = clock();
         attempt.error = message;
         attempt.infraError = infra;
+        const environmentExecutions = (error as { environmentExecutions?: EnvironmentArmExecutionRecord[] } | undefined)?.environmentExecutions;
+        if (environmentExecutions?.length) {
+          attempt.environmentExecutions = environmentExecutions;
+          jobRecord.environmentExecutions = environmentExecutions;
+        }
         jobRecord.error = message;
         await persist();
         if (input.signal?.aborted) {
@@ -849,6 +892,8 @@ export async function runPlanExecution(options: RunPlanExecutionOptions): Promis
     ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
     ...(options.executionId ? { executionId: options.executionId } : {}),
+    ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
+    ...(options.hostBindings ? { hostBindings: options.hostBindings } : {}),
     now: nowIso(clock),
   });
   return executeJobs({
@@ -960,6 +1005,8 @@ export async function rerunPlanExecution(options: RerunPlanExecutionOptions): Pr
     ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
     ...(options.newExecutionId ? { executionId: options.newExecutionId } : {}),
+    ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
+    ...(options.hostBindings ? { hostBindings: options.hostBindings } : {}),
     now: nowIso(clock),
   });
   // Reuse parent baseline pins where the fresh resolution is missing/incompatible for known-good.

@@ -13,6 +13,7 @@ import type {
 import type { ArtifactStore } from "./artifacts/types.js";
 import { validateAgentProfile, type AgentProfile } from "./profiles.js";
 import { sha256Json } from "./provenance.js";
+import { parseProfileConnectionRequirements } from "./workspace-connections.js";
 import type { EvalStore } from "./store/types.js";
 
 export const PROFILE_BUNDLE_LIMITS = {
@@ -193,6 +194,7 @@ function buildContents(
   limits: ProfileBundleLimits,
 ): ProfileBundleContents {
   assertNoCredentialValues(manifest);
+  if (manifest.requires) parseProfileConnectionRequirements(manifest.requires);
   const profile = validateAgentProfile(manifest.profile);
   for (const path of referencedDocumentPaths(profile)) {
     if (!documents.has(path)) throw new Error(`bundle is missing referenced document: ${path}`);
@@ -584,9 +586,11 @@ export function validateStoredProfileDraft(raw: unknown): StoredAgentProfileDraf
   let requires: FeatureRequirements | undefined;
   if (raw.requires !== undefined) {
     if (!isRecord(raw.requires)) throw new Error("requires must be an object");
+    const connectionRequirements = parseProfileConnectionRequirements(raw.requires);
     requires = {
       ...(Array.isArray(raw.requires.features) ? { features: raw.requires.features.map(String).filter(Boolean) } : {}),
       ...(Array.isArray(raw.requires.toolRefs) ? { toolRefs: raw.requires.toolRefs.map(String).filter(Boolean) } : {}),
+      ...connectionRequirements,
     };
   }
 

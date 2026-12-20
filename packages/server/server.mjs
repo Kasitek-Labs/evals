@@ -190,6 +190,14 @@ function storePathFor(root) {
   return join(root, ".runtime", "evals.db");
 }
 
+function hostCapabilitiesPath(root) {
+  return process.env.EVALS_HOST_CAPABILITIES_FILE?.trim() || join(root, ".runtime", "host-capabilities.json");
+}
+
+function hostBindingsPath(root) {
+  return process.env.EVALS_HOST_BINDINGS_FILE?.trim() || join(root, ".runtime", "host-bindings.json");
+}
+
 async function openEvalStore(root) {
   return core.createEvalStore({ path: storePathFor(root) });
 }
@@ -260,6 +268,16 @@ function apiErrorStatus(error) {
   if (code === "BASELINE_NOT_FOUND") return 404;
   if (code === "PROFILE_EXISTS") return 409;
   if (code === "PLAN_NO_JOBS") return 400;
+  if (code === "ENVIRONMENT_WORKSPACE_MISMATCH") return 403;
+  if (code === "ENVIRONMENT_ARCHIVED") return 409;
+  if (code === "ENVIRONMENT_NOT_FOUND" || code === "ENVIRONMENT_LEASE_NOT_FOUND" || code === "QUARANTINE_NOT_FOUND") return 404;
+  if (code === "ENVIRONMENT_CLEANUP_FAILED" || code === "ENVIRONMENT_QUARANTINED" || code === "ENVIRONMENT_LEASE_FENCED" || code === "ENVIRONMENT_LEASE_INACTIVE" || code === "ENVIRONMENT_NOT_READY" || code === "ENVIRONMENT_BUILD_MISMATCH" || code === "ENVIRONMENT_BUILD_UNVERIFIED" || code === "PERSISTENT_QUARANTINED" || code === "PERSISTENT_BUSY") return 409;
+  if (code === "ENV_HOST_CREDENTIALS_UNAVAILABLE" || code === "ENV_HOST_ADAPTER_MISSING" || code === "ENV_HOST_UNAVAILABLE" || code === "ENV_HOST_LIFECYCLE_UNSUPPORTED" || code === "ENV_HOST_ADAPTER_UNSUPPORTED" || code === "PERSISTENT_DRIVER_REQUIRED") return 400;
+  if (code === "CONNECTION_NOT_FOUND") return 404;
+  if (code === "CONNECTION_WORKSPACE_MISMATCH" || code === "CONNECTION_PERMISSION_DENIED") return 403;
+  if (code === "CONNECTION_EXISTS" || code === "CONNECTION_NAME_CONFLICT" || code === "CONNECTION_IN_USE") return 409;
+  if (code === "CONNECTION_REVOKED" || code === "CONNECTION_EXPIRED" || code === "CONNECTION_UNHEALTHY" || code === "CONNECTION_NOT_VERIFIED") return 409;
+  if (code === "ENVIRONMENT_INVALID" || code === "ENVIRONMENT_UNSAFE_VALUE" || code === "ENVIRONMENT_UNSAFE_FIELD" || code === "ENVIRONMENT_BINDING_INVALID" || code === "ENVIRONMENT_BINDING_UNSAFE" || code === "ENVIRONMENT_CAPABILITY_INVALID" || code === "ENVIRONMENT_REVISION_CONFLICT") return 400;
   const message = error instanceof Error ? error.message : String(error);
   if (/not found/i.test(message)) return 404;
   if (/already exists/i.test(message)) return 409;
@@ -334,10 +352,108 @@ async function previewPlanFor(root, store, input) {
   const rawPlan = record ?? core.normalizeRegressionPlan(input && typeof input === "object" && input.plan !== undefined ? input.plan : input);
   const suites = await loadWorkspaceSuiteSpecs(root);
   const connections = await core.loadConnections(connectionsPath(root)).catch(() => []);
+  const [hostCapabilities, hostBindings] = await Promise.all([
+    core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
+    core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
+  ]);
   return core.previewRegressionPlan(store, rawPlan, {
     suites,
     connections,
+    ...(hostCapabilities.length ? { hostCapabilities } : {}),
+    ...(hostBindings.length ? { hostBindings } : {}),
     workspaceId: process.env.EVALS_WORKSPACE_ID?.trim() || "local",
+  });
+}
+
+async function preflightEnvironmentFor(root, store, id, input = {}) {
+  const revision = input.revision !== undefined ? Number(input.revision) : undefined;
+  const record = await store.getEvaluationEnvironment(id, revision);
+  const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+  if (!record || record.workspaceId !== workspaceId) {
+    throw Object.assign(new Error(`evaluation environment not found: ${id}`), { statusCode: 404 });
+  }
+  const planId = input.planId ?? input.plan;
+  if (planId) {
+    const planRecord = await store.getRegressionPlan(String(planId));
+    if (!planRecord) throw Object.assign(new Error(`regression plan not found: ${planId}`), { statusCode: 404 });
+    const preview = await previewPlanFor(root, store, {
+      ...planRecord,
+      plan: { ...planRecord.plan, environment: { id, ...(revision !== undefined ? { revision } : {}) } },
+    });
+    return { ok: preview.ok, environment: preview.environment, preview };
+  }
+  const definition = core.normalizeEvaluationEnvironmentDefinition(record.definition, { workspaceId: record.workspaceId });
+  const [hostCapabilities, hostBindings] = await Promise.all([
+    core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
+    core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
+  ]);
+  const scoped = hostCapabilities
+    .filter((capability) => !capability.workspaceId || capability.workspaceId === record.workspaceId)
+    .sort((a, b) => a.runnerId.localeCompare(b.runnerId));
+  const compatible = scoped.filter((capability) =>
+    capability.adapters.includes(definition.adapter.id)
+    && capability.lifecycles.includes(definition.lifecycle)
+    && (definition.adapter.capabilities ?? []).every((required) => (capability.capabilities ?? []).includes(required)));
+  const available = compatible.filter((capability) => capability.available);
+  const capable = available.filter((capability) =>
+    (definition.lifecycle !== "persistent" || (capability.resetModes ?? []).includes("verified-reset"))
+    && (definition.lifecycle === "connected"
+      || ((!definition.runtimeDigest || (capability.approvedImages ?? []).includes(definition.runtimeDigest))
+        && (!definition.runtimeRef || (capability.approvedRuntimeRefs ?? []).includes(definition.runtimeRef)))));
+  const blockers = [];
+  if (record.status === "archived") blockers.push({ code: "environment_archived", message: "environment is archived" });
+  else if (record.status === "draft") blockers.push({ code: "environment_not_published", message: "environment is a draft" });
+  if (hostCapabilities.length === 0) blockers.push({ code: "host_capabilities_missing", message: "no host capabilities are declared for this host" });
+  else if (compatible.length === 0) blockers.push({ code: "runner_not_found", message: "no approved runner supports this lifecycle, adapter and capabilities" });
+  else if (available.length === 0) blockers.push({ code: "runner_unavailable", message: "no compatible approved runner is available" });
+  else if (capable.length === 0) blockers.push({ code: "runner_not_found", message: "no approved runner supports this lifecycle, adapter, reset mode and image pin" });
+  else if (capable.length > 1) blockers.push({ code: "runner_ambiguous", message: `multiple approved runners (${capable.map((capability) => capability.runnerId).join(", ")}) support this environment` });
+  const runners = capable.length ? capable : (available.length ? available : compatible);
+  if (definition.lifecycle === "connected" && !runners.some((capability) => (capability.approvedConnections ?? []).includes(definition.connectionRef))) {
+    blockers.push({ code: "connection_not_approved", message: `connection ${definition.connectionRef} is not approved` });
+  }
+  const matchingBindings = hostBindings.filter((entry) => entry.environmentId === record.id && (entry.environmentRevision === undefined || entry.environmentRevision === record.revision));
+  if (hostBindings.some((entry) => entry.environmentId === record.id) && matchingBindings.length === 0) {
+    blockers.push({ code: "host_binding_revision_mismatch", message: `no host binding matches revision ${record.revision}` });
+  } else if (matchingBindings.length > 1) {
+    blockers.push({ code: "host_binding_ambiguous", message: "multiple host bindings match this environment revision" });
+  }
+  const binding = matchingBindings.length === 1 ? matchingBindings[0] : undefined;
+  if (binding?.approved === false) blockers.push({ code: "host_binding_not_approved", message: "host binding is not approved" });
+  if (binding?.adapter && binding.adapter !== definition.adapter.id) blockers.push({ code: "host_binding_adapter_mismatch", message: `host binding adapter ${binding.adapter} does not match ${definition.adapter.id}` });
+  if (binding?.imageDigest && definition.runtimeDigest && binding.imageDigest !== definition.runtimeDigest) blockers.push({ code: "runtime_pin_mismatch", message: "host binding digest does not match the environment pin" });
+  if (binding?.connectionRef && definition.connectionRef && binding.connectionRef !== definition.connectionRef) blockers.push({ code: "host_binding_connection_mismatch", message: "host binding connection does not match the environment" });
+  for (const secretRef of binding?.secretRefs ?? []) {
+    if (!runners.some((capability) => (capability.availableSecretRefs ?? []).includes(secretRef))) {
+      blockers.push({ code: "secret_missing", message: `secret reference ${secretRef} is not available on a compatible runner` });
+    }
+  }
+  const connectionResult = await core.resolveEnvironmentConnections({
+    store,
+    definition,
+    profiles: [],
+    workspaceId: record.workspaceId,
+    capability: runners[0],
+    binding,
+    environmentId: record.id,
+  });
+  blockers.push(...connectionResult.blockers);
+  return { ok: blockers.length === 0, record, compatibleRunners: capable.map((capability) => capability.runnerId), blockers, connections: connectionResult.connections };
+}
+
+async function environmentHostManagerFor(root, store, workspaceId, actor) {
+  const [capabilities, bindings] = await Promise.all([
+    core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
+    core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
+  ]);
+  return core.createBuiltInEnvironmentHostManager({
+    store,
+    workspaceId,
+    actor,
+    capabilities,
+    bindings,
+    ...(process.env.EVALS_CONTAINER_COMMAND?.trim() ? { containerCommand: process.env.EVALS_CONTAINER_COMMAND.trim() } : {}),
+    ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
   });
 }
 
@@ -3297,7 +3413,352 @@ export function createEvalsServer(options = {}) {
         }
       }
 
+      // ----- Workspace connections API -----
+      if (url.pathname === "/api/workspace-connections" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+        const connections = await store.listWorkspaceConnections({
+          workspaceId,
+          ...(url.searchParams.get("kind") ? { kind: url.searchParams.get("kind") } : {}),
+          ...(url.searchParams.get("status") ? { status: url.searchParams.get("status") } : {}),
+          includeAllStatuses: url.searchParams.get("includeAll") === "true" || url.searchParams.get("includeAll") === "1" || url.searchParams.get("all") === "true",
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 200) || 200)),
+        });
+        return send(response, 200, { connections: connections.map(core.publicWorkspaceConnection) });
+      }
+      if (url.pathname === "/api/workspace-connections" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const raw = input.connection && typeof input.connection === "object" ? input.connection : input;
+          const result = await core.createWorkspaceConnection(store, { ...raw, workspaceId: raw.workspaceId ?? workspaceId }, {
+            workspaceId,
+            actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || undefined,
+          });
+          return send(response, 201, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/workspace-connections/audit" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+        const events = await store.listWorkspaceConnectionAudits({
+          workspaceId,
+          ...(url.searchParams.get("connectionId") ? { connectionId: url.searchParams.get("connectionId") } : {}),
+          ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") } : {}),
+        });
+        return send(response, 200, { events });
+      }
+      const workspaceConnectionRoute = url.pathname.match(/^\/api\/workspace-connections\/([^/]+)(?:\/(rotate|reauthorize|revoke|test|audit|dependencies))?$/);
+      if (workspaceConnectionRoute) {
+        const connectionId = decodeURIComponent(workspaceConnectionRoute[1]);
+        const action = workspaceConnectionRoute[2] ?? "";
+        const store = await getStore();
+        try {
+          const workspaceId = process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+          if (action === "" && request.method === "GET") {
+            const record = await store.getWorkspaceConnection(connectionId);
+            if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "workspace connection not found" });
+            return send(response, 200, { connection: core.publicWorkspaceConnection(record) });
+          }
+          if (action === "" && (request.method === "PUT" || request.method === "PATCH")) {
+            const input = await body(request);
+            const actorWorkspaceId = String(input.workspaceId ?? workspaceId);
+            const actor = {
+              workspaceId: actorWorkspaceId,
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const { actor: _actor, permissions: _permissions, ...update } = input;
+            const result = await core.updateWorkspaceConnection(store, connectionId, update, actor);
+            return send(response, 200, result);
+          }
+          if (action === "" && request.method === "DELETE") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.deleteWorkspaceConnection(store, connectionId, { actor, force: input.force === true });
+            return send(response, 200, result);
+          }
+          if (action === "rotate" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const secret = String(input.secret ?? input.apiKey ?? "");
+            const result = await core.rotateWorkspaceConnectionSecret(store, connectionId, { secret, actor });
+            return send(response, 200, result);
+          }
+          if (action === "reauthorize" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.reauthorizeWorkspaceConnection(store, connectionId, {
+              actor,
+              ...(typeof input.secret === "string" || typeof input.apiKey === "string" ? { secret: String(input.secret ?? input.apiKey) } : {}),
+              ...(Array.isArray(input.scopes) ? { scopes: input.scopes.map(String) } : {}),
+              ...(input.expiresAt === null ? { expiresAt: null } : typeof input.expiresAt === "string" ? { expiresAt: input.expiresAt } : {}),
+              ...(typeof input.accountId === "string" ? { accountId: input.accountId } : {}),
+              ...(typeof input.tenantId === "string" ? { tenantId: input.tenantId } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (action === "revoke" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.revokeWorkspaceConnection(store, connectionId, {
+              actor,
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (action === "test" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.testWorkspaceConnection(store, connectionId, {
+              actor,
+              ...(Array.isArray(input.allowedDestinations) ? { allowedDestinations: input.allowedDestinations.map(String) } : {}),
+              ...(input.timeoutMs !== undefined ? { timeoutMs: Number(input.timeoutMs) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (action === "audit" && request.method === "GET") {
+            const events = await store.listWorkspaceConnectionAudits({ workspaceId, connectionId });
+            return send(response, 200, { events });
+          }
+          if (action === "dependencies" && request.method === "GET") {
+            const record = await store.getWorkspaceConnection(connectionId);
+            if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "workspace connection not found" });
+            const dependencies = await core.findWorkspaceConnectionDependencies(store, workspaceId, connectionId);
+            return send(response, 200, { dependencies });
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
+      // ----- Environment host lifecycle API -----
+      if (url.pathname === "/api/environment-host/inventory" && request.method === "GET") {
+        try {
+          const store = await getStore();
+          const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const actor = String(url.searchParams.get("actor") ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+          return send(response, 200, { inventory: await manager.inventory() });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environment-host/reconcile" && request.method === "POST") {
+        try {
+          const store = await getStore();
+          const input = await body(request);
+          const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+          return send(response, 200, { result: await manager.reconcile() });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environment-host/leases" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+        const leases = await store.listEnvironmentLeases({
+          workspaceId,
+          ...(url.searchParams.get("execution") ? { executionId: url.searchParams.get("execution") } : {}),
+          ...(url.searchParams.get("phase") ? { phase: url.searchParams.get("phase") } : {}),
+          ...(url.searchParams.get("cleanupStatus") ? { cleanupStatus: url.searchParams.get("cleanupStatus") } : {}),
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 100) || 100)),
+        });
+        return send(response, 200, { leases });
+      }
+      const hostLeaseRoute = url.pathname.match(/^\/api\/environment-host\/leases\/([^/]+)(?:\/(cancel|retry-cleanup))?$/);
+      if (hostLeaseRoute) {
+        try {
+          const store = await getStore();
+          const leaseId = decodeURIComponent(hostLeaseRoute[1]);
+          const action = hostLeaseRoute[2] ?? "";
+          const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const existing = await store.getEnvironmentLease(leaseId);
+          if (!existing || existing.workspaceId !== workspaceId) return send(response, 404, { error: "environment lease not found" });
+          if (action === "" && request.method === "GET") return send(response, 200, { lease: existing });
+          const input = request.method === "POST" ? await body(request) : {};
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+          if (action === "cancel" && request.method === "POST") {
+            const result = await manager.cancelLease({
+              leaseId,
+              ...(input.epoch !== undefined ? { epoch: Number(input.epoch) } : {}),
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+              actor,
+            });
+            return send(response, 200, result);
+          }
+          if (action === "retry-cleanup" && request.method === "POST") {
+            const result = await manager.retryCleanup({ leaseId, actor });
+            return send(response, result.released ? 200 : 409, result);
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environment-host/quarantines" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+        const status = url.searchParams.get("status");
+        const quarantines = await store.listEnvironmentQuarantines({
+          workspaceId,
+          ...(status ? { status } : {}),
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 100) || 100)),
+        });
+        return send(response, 200, { quarantines });
+      }
+      const hostQuarantineRoute = url.pathname.match(/^\/api\/environment-host\/quarantines\/([^/]+)(?:\/(retry-reset))?$/);
+      if (hostQuarantineRoute) {
+        try {
+          const store = await getStore();
+          const quarantineId = decodeURIComponent(hostQuarantineRoute[1]);
+          const action = hostQuarantineRoute[2] ?? "";
+          const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const record = await store.getEnvironmentQuarantine(quarantineId);
+          if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "environment quarantine not found" });
+          if (action === "" && request.method === "GET") return send(response, 200, { quarantine: record });
+          if (action === "retry-reset" && request.method === "POST") {
+            const input = await body(request);
+            if (record.provider.startsWith("persistent:")) {
+              return send(response, 409, {
+                error: "persistent quarantine reset requires a host-injected persistent-server driver",
+                code: "PERSISTENT_DRIVER_REQUIRED",
+              });
+            }
+            if (!record.leaseId) return send(response, 409, { error: "quarantine has no linked lease to clean up" });
+            const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+            const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+            const result = await manager.retryCleanup({ leaseId: record.leaseId, actor });
+            return send(response, result.released ? 200 : 409, result);
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
       // ----- Regression plans API -----
+      // ----- Evaluation environments API -----
+      if (url.pathname === "/api/environments" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+        const environments = await store.listEvaluationEnvironments({
+          workspaceId,
+          includeArchived: url.searchParams.get("includeArchived") === "true" || url.searchParams.get("includeArchived") === "1",
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 200) || 200)),
+        });
+        return send(response, 200, { environments });
+      }
+      if (url.pathname === "/api/environments" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const raw = input.definition ?? input;
+          const result = await core.saveEvaluationEnvironment(store, raw, {
+            workspaceId,
+            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(input.note ? { note: String(input.note) } : {}),
+            ...(input.status ? { status: String(input.status) } : {}),
+            ...(input.expectedRevision !== undefined ? { expectedRevision: Number(input.expectedRevision) } : {}),
+          });
+          return send(response, result.createdRevision ? 201 : 200, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environments/preflight" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const id = String(input.id ?? "").trim();
+          if (!id) return send(response, 400, { error: "id is required" });
+          const result = await preflightEnvironmentFor(root, store, id, input);
+          return send(response, 200, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      const environmentRoute = url.pathname.match(/^\/api\/environments\/([^/]+)(?:\/(revisions|preflight|archive))?$/);
+      if (environmentRoute) {
+        const environmentId = decodeURIComponent(environmentRoute[1]);
+        const rest = environmentRoute[2] ?? "";
+        const store = await getStore();
+        try {
+          if (rest === "" && request.method === "GET") {
+            const revRaw = url.searchParams.get("revision");
+            const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+            const record = await store.getEvaluationEnvironment(environmentId, revRaw !== null ? Number(revRaw) : undefined);
+            if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "evaluation environment not found" });
+            return send(response, 200, { record });
+          }
+          if (rest === "" && (request.method === "PUT" || request.method === "PATCH")) {
+            const input = await body(request);
+            const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+            const raw = input.definition && typeof input.definition === "object" ? { ...input.definition, id: environmentId } : { ...input, id: environmentId };
+            const result = await core.saveEvaluationEnvironment(store, raw, {
+              workspaceId,
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(input.note ? { note: String(input.note) } : {}),
+              ...(input.status ? { status: String(input.status) } : {}),
+              ...(input.expectedRevision !== undefined ? { expectedRevision: Number(input.expectedRevision) } : {}),
+            });
+            return send(response, result.createdRevision ? 201 : 200, result);
+          }
+          if (rest === "revisions" && request.method === "GET") {
+            const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+            const revisions = await store.listEvaluationEnvironmentRevisions(environmentId);
+            if (revisions.length === 0 || revisions[0].workspaceId !== workspaceId) return send(response, 404, { error: "evaluation environment not found" });
+            return send(response, 200, { revisions });
+          }
+          if (rest === "archive" && request.method === "POST") {
+            const input = await body(request);
+            const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+            const record = await core.archiveEvaluationEnvironment(store, environmentId, {
+              workspaceId,
+              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+            });
+            return send(response, 200, { record });
+          }
+          if (rest === "preflight" && request.method === "POST") {
+            const input = await body(request);
+            const result = await preflightEnvironmentFor(root, store, environmentId, input);
+            return send(response, 200, result);
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
       if (url.pathname === "/api/regression-plans/presets" && request.method === "GET") {
         return send(response, 200, { presets: core.regressionPlanPresets() });
       }

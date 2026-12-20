@@ -1,0 +1,62 @@
+name: Evals environment regression
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_real_container:
+        description: Run the opt-in real container lifecycle rehearsal
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  deterministic-environment-rehearsal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Run deterministic environment plan rehearsal
+        run: pnpm rehearse:environments --report environment-rehearsal.json
+      - name: Publish environment rehearsal report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-environment-rehearsal
+          path: environment-rehearsal.json
+          retention-days: 30
+
+  real-container-rehearsal:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_real_container
+    runs-on: ubuntu-latest
+    env:
+      EVALS_REAL_CONTAINER_REHEARSAL: "1"
+      EVALS_CONTAINER_COMMAND: docker
+      EVALS_REHEARSAL_RUNTIME_REF: ${{ vars.EVALS_REHEARSAL_RUNTIME_REF }}
+      EVALS_REHEARSAL_RUNTIME_DIGEST: ${{ vars.EVALS_REHEARSAL_RUNTIME_DIGEST }}
+      EVALS_REHEARSAL_POSTGRES_IMAGE: ${{ vars.EVALS_REHEARSAL_POSTGRES_IMAGE }}
+      EVALS_REHEARSAL_POSTGRES_IMAGE_DIGEST: ${{ vars.EVALS_REHEARSAL_POSTGRES_IMAGE_DIGEST }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Run opt-in real container lifecycle rehearsal
+        run: pnpm rehearse:environments:containers --report real-container-rehearsal.json
+      - name: Publish real container rehearsal report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-real-container-rehearsal
+          path: real-container-rehearsal.json
+          retention-days: 14

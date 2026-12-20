@@ -29,6 +29,10 @@ import {
   suiteCaseIds,
 } from "./manifest.js";
 import { sha256Json, suiteHash as hashSuite } from "./provenance.js";
+import {
+  normalizeRegressionPlanEnvironmentRef,
+  resolveEvaluationEnvironmentPreview,
+} from "./evaluation-environments.js";
 import type { EvalStore } from "./store/types.js";
 
 export const DEFAULT_GATE_RULES: GateRules = {
@@ -130,6 +134,7 @@ export function normalizeRegressionPlan(raw: unknown, options: { id?: string; no
   }
   const concurrency = Math.max(1, Math.min(32, Math.floor(Number(value.concurrency ?? 2) || 2)));
   const repetitions = Math.max(1, Math.min(50, Math.floor(Number(value.repetitions ?? 1) || 1)));
+  const environment = normalizeRegressionPlanEnvironmentRef(value.environment);
   const plan: RegressionPlan = {
     schemaVersion: "1.0",
     id,
@@ -143,6 +148,7 @@ export function normalizeRegressionPlan(raw: unknown, options: { id?: string; no
       ...(value.baselineSource?.knownGoodBuildId ? { knownGoodBuildId: String(value.baselineSource.knownGoodBuildId) } : {}),
     },
     target: normalizeTarget(value.target),
+    ...(environment ? { environment } : {}),
     gateRules: normalizeGateRules(value.gateRules),
     concurrency,
     repetitions,
@@ -305,6 +311,10 @@ export interface PreviewPlanOptions {
   build?: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo>;
   /** Allow baseline candidate runs (for example `plan baseline`) before an approved baseline exists. */
   allowMissingBaseline?: boolean;
+  /** Declared host runner capabilities for offline environment resolution. Never triggers provisioning. */
+  hostCapabilities?: import("@kasitek/evals-contracts").EvaluationHostCapability[];
+  /** Host-only environment bindings for offline environment resolution. Never contains secret values. */
+  hostBindings?: import("@kasitek/evals-contracts").EvaluationEnvironmentHostBinding[];
 }
 
 function suiteMap(input: PreviewPlanOptions["suites"]): Map<string, SuiteSpec> {
@@ -335,9 +345,10 @@ export async function previewRegressionPlan(
   let resolvedBaselines = 0;
   let anyBaselineExpected = false;
   const suiteDiffs: SuiteCaseDiff[] = [];
+  const resolvedEntries: Array<{ entry: RegressionPlanProfileEntry; profile: StoredAgentProfile }> = [];
   const workspaceId = options.workspaceId ?? defaultWorkspaceId();
   const target = plan.target;
-  if (!target.targetId && !target.targetPath && !target.connectionId) {
+  if (!plan.environment && !target.targetId && !target.targetPath && !target.connectionId) {
     missingSetup.push({ code: "target_missing", message: "plan has no target, target path, or connection", remedy: "Select a target or Agents connection in the plan target settings." });
   }
   if (target.connectionId && options.connections && !options.connections.some((connection) => connection.id === target.connectionId)) {
@@ -349,6 +360,8 @@ export async function previewRegressionPlan(
       : target.build,
     target.targetId ?? "unknown",
   );
+  const buildPinned = Boolean(options.build?.buildId || target.build?.buildId);
+  const baselineBuild = target.baselineBuild?.buildId ? normalizeBuildInfo(target.baselineBuild) : undefined;
   const criticalTags = new Set(plan.gateRules.criticalTags);
   const mandatoryTags = new Set(plan.gateRules.mandatoryTags);
   const mandatoryCases = new Set(plan.gateRules.mandatoryCases);
@@ -387,6 +400,7 @@ export async function previewRegressionPlan(
         remedy: "Restore the profile or replace it in the plan.",
       });
     }
+    resolvedEntries.push({ entry, profile });
     const latest = await store.getAgentProfile(entry.profileId);
     if (entry.profileRevision !== undefined && latest && latest.revision > entry.profileRevision) {
       staleProfiles.push({ profileId: entry.profileId, plannedRevision: entry.profileRevision, latestRevision: latest.revision });
@@ -566,8 +580,29 @@ export async function previewRegressionPlan(
         return acc;
       }, { common: [], changed: [], added: [], removed: [] })
     : undefined;
-  const estimatedCostUsd = matrix.length * (options.costPerExecutionUsd ?? 0);
-  if (plan.maxCostUsd !== undefined && estimatedCostUsd > plan.maxCostUsd) {
+  let environmentPreview: PlanPreview["environment"];
+  if (plan.environment) {
+    const resolved = await resolveEvaluationEnvironmentPreview({
+      store,
+      plan,
+      workspaceId,
+      build,
+      buildPinned,
+      ...(baselineBuild ? { baselineBuild } : {}),
+      entries: resolvedEntries,
+      expectedTrials: matrix.length,
+      ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
+      ...(options.hostBindings ? { hostBindings: options.hostBindings } : {}),
+      ...(options.costPerExecutionUsd !== undefined ? { costPerExecutionUsd: options.costPerExecutionUsd } : {}),
+    });
+    environmentPreview = resolved.preview;
+    missingSetup.push(...resolved.blockers);
+    warnings.push(...resolved.warnings);
+  }
+  const estimatedCostUsd = plan.environment
+    ? (environmentPreview?.estimatedCostUsd ?? matrix.length * (options.costPerExecutionUsd ?? 0))
+    : matrix.length * (options.costPerExecutionUsd ?? 0);
+  if (plan.maxCostUsd !== undefined && estimatedCostUsd > plan.maxCostUsd && !plan.environment) {
     warnings.push({
       code: "cost_limit_exceeded",
       message: `estimated cost $${estimatedCostUsd.toFixed(4)} exceeds plan limit $${plan.maxCostUsd.toFixed(4)}`,
@@ -594,6 +629,7 @@ export async function previewRegressionPlan(
       scopeKeys: [...new Set(scopeKeys)],
     },
     ...(changedCases ? { changedCases } : {}),
+    ...(environmentPreview ? { environment: environmentPreview } : {}),
   };
 }
 
