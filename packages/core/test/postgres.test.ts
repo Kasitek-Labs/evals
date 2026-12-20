@@ -8,7 +8,7 @@ describe.skipIf(!url)("PostgresEvalStore", () => {
     const store = new PostgresEvalStore({ connectionString: url });
     await store.init();
     const pool = (store as unknown as { pool: { query(sql: string): Promise<unknown> } }).pool;
-    await pool.query("truncate eval_suite_snapshots, eval_runs, eval_results, eval_traces, eval_baselines, eval_regressions, eval_annotations, eval_datasets, eval_agent_profiles, eval_agent_profile_deployments");
+    await pool.query("truncate eval_suite_snapshots, eval_runs, eval_results, eval_traces, eval_baselines, eval_regressions, eval_annotations, eval_datasets, eval_agent_profiles, eval_agent_profile_deployments, eval_environments");
     try {
       await store.saveSuiteSnapshot({
         suiteHash: "hash",
@@ -173,6 +173,40 @@ describe.skipIf(!url)("PostgresEvalStore", () => {
       });
       expect(await store.listProfileDeployments({ profileId: "faq-agent" })).toHaveLength(1);
       expect((await store.listProfileDeployments({ connectionId: "conn-1" }))[0]?.agentId).toBe("agent-1");
+
+      const environmentDefinition = {
+        schemaVersion: "1.0" as const,
+        id: "env-pg",
+        name: "Postgres environment",
+        workspaceId: "ws-pg",
+        lifecycle: "ephemeral" as const,
+        adapter: { id: "nexus-agent-server" },
+        runtimeRef: "ghcr.io/kasitek/evals-runtime:agent",
+        runtimeDigest: "sha256:pg",
+      };
+      const environmentRecord = {
+        id: "env-pg",
+        revision: 1,
+        contentHash: "env-hash-pg",
+        status: "published" as const,
+        workspaceId: "ws-pg",
+        definition: environmentDefinition,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      await store.saveEvaluationEnvironment(environmentRecord);
+      await store.saveEvaluationEnvironment({
+        ...environmentRecord,
+        revision: 2,
+        contentHash: "env-hash-pg-2",
+        status: "archived",
+        archivedAt: "2026-01-02T00:00:00.000Z",
+      });
+      expect((await store.getEvaluationEnvironment("env-pg"))?.revision).toBe(2);
+      expect((await store.getEvaluationEnvironment("env-pg", 1))?.contentHash).toBe("env-hash-pg");
+      expect((await store.listEvaluationEnvironments({ workspaceId: "ws-pg" }))).toHaveLength(0);
+      expect((await store.listEvaluationEnvironments({ workspaceId: "ws-pg", includeArchived: true }))[0]?.status).toBe("archived");
+      expect((await store.listEvaluationEnvironmentRevisions("env-pg")).map((record) => record.revision)).toEqual([1, 2]);
     } finally {
       store.close();
     }

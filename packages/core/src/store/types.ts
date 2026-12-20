@@ -3,6 +3,8 @@ import type {
   BaselineEvent,
   BaselineRecord,
   DatasetRecord,
+  EvaluationEnvironmentFilter,
+  EvaluationEnvironmentRecord,
   GateVerdict,
   PlanExecutionRecord,
   ProfileDeploymentRecord,
@@ -166,6 +168,10 @@ export interface EvalStore {
   getRegressionPlan(planId: string, revision?: number): Promise<RegressionPlanRecord | undefined>;
   listRegressionPlans(filter?: PlanRecordFilter): Promise<RegressionPlanRecord[]>;
   listRegressionPlanRevisions(planId: string): Promise<RegressionPlanRecord[]>;
+  saveEvaluationEnvironment(record: EvaluationEnvironmentRecord): Promise<void>;
+  getEvaluationEnvironment(environmentId: string, revision?: number): Promise<EvaluationEnvironmentRecord | undefined>;
+  listEvaluationEnvironments(filter?: EvaluationEnvironmentFilter): Promise<EvaluationEnvironmentRecord[]>;
+  listEvaluationEnvironmentRevisions(environmentId: string): Promise<EvaluationEnvironmentRecord[]>;
   savePlanExecution(record: PlanExecutionRecord): Promise<void>;
   getPlanExecution(id: string): Promise<PlanExecutionRecord | undefined>;
   listPlanExecutions(filter?: PlanExecutionFilter): Promise<PlanExecutionRecord[]>;

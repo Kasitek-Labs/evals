@@ -5,6 +5,8 @@ import type {
   BaselineEvent,
   BaselineRecord,
   DatasetRecord,
+  EvaluationEnvironmentFilter,
+  EvaluationEnvironmentRecord,
   GateVerdict,
   PlanExecutionRecord,
   ProfileDeploymentRecord,
@@ -41,7 +43,7 @@ import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 import type { StoredToolConfig } from "../tool-configs.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
   create table if not exists schema_migrations (
@@ -300,6 +302,21 @@ const SCHEMA = `
     primary key (plan_id, revision)
   );
   create index if not exists eval_regression_plans_plan_idx on eval_regression_plans(plan_id, revision desc);
+  create table if not exists eval_environments (
+    environment_id text not null,
+    revision integer not null,
+    content_hash text not null,
+    status text not null,
+    workspace_id text not null,
+    spec_json jsonb not null,
+    created_at text not null,
+    updated_at text not null,
+    created_by text,
+    archived_at text,
+    note text,
+    primary key (environment_id, revision)
+  );
+  create index if not exists eval_environments_environment_idx on eval_environments(environment_id, revision desc);
   create table if not exists eval_plan_executions (
     execution_id text primary key,
     plan_id text not null,
@@ -1215,6 +1232,71 @@ export class PostgresEvalStore implements EvalStore {
       ...(value.note ? { note: String(value.note) } : {}),
       ...(value.source_preset ? { sourcePreset: String(value.source_preset) } : {}),
     };
+  }
+
+  async saveEvaluationEnvironment(record: EvaluationEnvironmentRecord): Promise<void> {
+    await this.query(`
+      insert into eval_environments(environment_id, revision, content_hash, status, workspace_id, spec_json, created_at, updated_at, created_by, archived_at, note)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(environment_id, revision) do update set
+        content_hash = excluded.content_hash,
+        status = excluded.status,
+        workspace_id = excluded.workspace_id,
+        spec_json = excluded.spec_json,
+        updated_at = excluded.updated_at,
+        created_by = excluded.created_by,
+        archived_at = excluded.archived_at,
+        note = excluded.note
+    `, [
+      record.id,
+      record.revision,
+      record.contentHash,
+      record.status,
+      record.workspaceId,
+      JSON.stringify(record),
+      record.createdAt,
+      record.updatedAt,
+      record.createdBy ?? null,
+      record.archivedAt ?? null,
+      record.note ?? null,
+    ]);
+  }
+
+  async getEvaluationEnvironment(environmentId: string, revision?: number): Promise<EvaluationEnvironmentRecord | undefined> {
+    const rows = revision !== undefined
+      ? await this.query("select spec_json from eval_environments where environment_id = ? and revision = ?", [environmentId, revision])
+      : await this.query("select spec_json from eval_environments where environment_id = ? order by revision desc limit 1", [environmentId]);
+    return rows[0] ? jsonValue<EvaluationEnvironmentRecord>(rows[0].spec_json, undefined as unknown as EvaluationEnvironmentRecord) : undefined;
+  }
+
+  async listEvaluationEnvironments(filter: EvaluationEnvironmentFilter = {}): Promise<EvaluationEnvironmentRecord[]> {
+    const args: unknown[] = [];
+    let where = "";
+    if (filter.workspaceId) {
+      where = "where workspace_id = ?";
+      args.push(filter.workspaceId);
+    }
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const rows = await this.query(`select spec_json from eval_environments ${where} order by environment_id, revision desc`, args);
+    const latest = new Map<string, EvaluationEnvironmentRecord>();
+    for (const value of rows) {
+      const record = jsonValue<EvaluationEnvironmentRecord>(value.spec_json, undefined as unknown as EvaluationEnvironmentRecord);
+      if (record?.id && !latest.has(record.id)) latest.set(record.id, record);
+    }
+    return [...latest.values()]
+      .filter((record) => {
+        if (filter.status) return record.status === filter.status;
+        return filter.includeArchived === true || record.status !== "archived";
+      })
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .slice(0, limit);
+  }
+
+  async listEvaluationEnvironmentRevisions(environmentId: string): Promise<EvaluationEnvironmentRecord[]> {
+    const rows = await this.query("select spec_json from eval_environments where environment_id = ? order by revision asc", [environmentId]);
+    return rows
+      .map((value) => jsonValue<EvaluationEnvironmentRecord>(value.spec_json, undefined as unknown as EvaluationEnvironmentRecord))
+      .filter((record): record is EvaluationEnvironmentRecord => Boolean(record?.id));
   }
 
   async savePlanExecution(record: PlanExecutionRecord): Promise<void> {

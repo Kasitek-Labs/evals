@@ -9,6 +9,10 @@ import type {
   TaskSpec,
 } from "./index.js";
 import type { ExperimentalVariable } from "./index.js";
+import type {
+  EvaluationEnvironmentPreview,
+  RegressionPlanEnvironmentRef,
+} from "./environments.js";
 
 export type ProfileLifecycleStatus = "draft" | "published" | "archived";
 
@@ -265,6 +269,8 @@ export interface RegressionPlan {
   profiles: RegressionPlanProfileEntry[];
   baselineSource: RegressionPlanBaselineSource;
   target: RegressionPlanTarget;
+  /** Optional evaluation environment reference. Legacy plans omit this and keep their existing target semantics. */
+  environment?: RegressionPlanEnvironmentRef;
   gateRules: GateRules;
   concurrency: number;
   repetitions: number;
@@ -312,6 +318,9 @@ export interface PlanPreviewBlocker {
   profileId?: string;
   suiteId?: string;
   caseId?: string;
+  environmentId?: string;
+  runnerId?: string;
+  tool?: string;
   remedy?: string;
 }
 
@@ -341,6 +350,8 @@ export interface PlanPreview {
     added: string[];
     removed: string[];
   };
+  /** Present only when the plan references an evaluation environment. */
+  environment?: EvaluationEnvironmentPreview;
 }
 
 export type PlanJobStatus = "queued" | "running" | "completed" | "failed" | "skipped" | "cancelled";
@@ -392,6 +403,8 @@ export interface PlanExecutionRecord {
     reason?: string;
   }>;
   target: RegressionPlanTarget;
+  /** Resolved environment snapshot pinned at launch. Never contains credentials. */
+  environment?: EvaluationEnvironmentPreview;
   actor: string;
   idempotencyKey?: string;
   parentExecutionId?: string;
