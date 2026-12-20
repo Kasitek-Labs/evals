@@ -1,0 +1,36 @@
+{
+  "name": "@kasitek/evals-host",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Versioned host adapter facade over the canonical evals engine for hosted products.",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kasitek/evals-contracts": "workspace:*",
+    "@kasitek/evals-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kasitek-Labs/evals.git",
+    "directory": "packages/host"
+  },
+  "homepage": "https://github.com/Kasitek-Labs/evals#readme",
+  "bugs": {
+    "url": "https://github.com/Kasitek-Labs/evals/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

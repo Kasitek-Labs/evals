@@ -82,6 +82,15 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/host:
+    dependencies:
+      '@kasitek/evals-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@kasitek/evals-core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/server:
     dependencies:
       '@kasitek/evals-contracts':

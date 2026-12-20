@@ -17,11 +17,11 @@ const scopeDir = join(consumerDir, "node_modules", "@kasitek");
 await mkdir(packDir, { recursive: true });
 await mkdir(scopeDir, { recursive: true });
 
-for (const filter of ["@kasitek/evals-contracts", "@kasitek/evals-core"]) {
+for (const filter of ["@kasitek/evals-contracts", "@kasitek/evals-core", "@kasitek/evals-host"]) {
   run("pnpm", ["--filter", filter, "pack", "--pack-destination", packDir], { cwd: root });
 }
 const packs = await readdir(packDir);
-for (const [pkg, prefix] of [["evals-contracts", "kasitek-evals-contracts-"], ["evals-core", "kasitek-evals-core-"]]) {
+for (const [pkg, prefix] of [["evals-contracts", "kasitek-evals-contracts-"], ["evals-core", "kasitek-evals-core-"], ["evals-host", "kasitek-evals-host-"]]) {
   const tarball = packs.find((name) => name.startsWith(prefix) && name.endsWith(".tgz"));
   if (!tarball) throw new Error(`missing packed tarball for ${pkg}`);
   const destination = join(scopeDir, pkg);
@@ -66,7 +66,23 @@ const trial = await executeTrial(compiled.plan, { taskId: "t1", trial: 1 }, {
 });
 if (typeof evaluationEngine.summarize !== "function") throw new Error("missing engine summarize");
 const rootModule = await import("@kasitek/evals-core");
-console.log(JSON.stringify({ ok: true, passed: trial.passed, score: trial.score, recorded, rootExport: typeof rootModule.EvalRunner }));
+const host = await import("@kasitek/evals-host");
+const hostedSuite = { id: "consumer-host", name: "Consumer host", version: 1, cases: [{ id: "t1", title: "One", input: "hi", expected: "ok" }] };
+const hostedTarget = { id: "host-fixture", name: "Host fixture", kind: "fixture", config: { variant: "good" } };
+const hostedCompiled = host.compileHostedPlan({ suite: hostedSuite, target: hostedTarget, now: "2026-12-15T00:00:00.000Z" });
+if (!hostedCompiled.ok || !hostedCompiled.plan) throw new Error("host compile failed: " + JSON.stringify(hostedCompiled.blockers));
+const recordedHost = [];
+const hostedTrial = await host.executeHostedTrial({
+  storage: { recordTrial(t) { recordedHost.push(t.trialId); } },
+  network: { policy: { allowHttpTargets: false, allowPrivateTargets: false, timeoutMs: 1000 }, fetch, lookup: async () => [] },
+  credentials: { async resolve() { return null; } },
+}, { plan: hostedCompiled.plan, runId: "host-run", suite: hostedSuite, target: hostedTarget, taskId: "t1", trial: 1 });
+const outcome = host.hostedTrialOutcome(hostedTrial);
+if (outcome.status !== "passed" || outcome.actual !== "ok") throw new Error("host outcome mismatch: " + JSON.stringify(outcome));
+const evidence = host.createSpectraEvidenceV1({ exportedAt: "2026-12-15T00:00:02.000Z", run: { id: "host-run" }, trials: [outcome.canonical], events: [], comparison: null });
+const migrated = host.migrateSpectraEvidenceV1ToV2(JSON.stringify(evidence), { migratedAt: "2026-12-15T00:00:03.000Z" });
+if (!host.isSpectraEvidenceV2(migrated) || host.readSpectraEvidence(JSON.stringify(evidence)).schemaVersion !== "spectra.evidence.v1") throw new Error("evidence compatibility failed");
+console.log(JSON.stringify({ ok: true, passed: trial.passed, score: trial.score, recorded, rootExport: typeof rootModule.EvalRunner, hostOutcome: outcome.status, hostRecorded: recordedHost, hostMigrated: migrated.schemaVersion }));
 `;
 await writeFile(join(consumerDir, "consumer.mjs"), consumerScript, "utf8");
 
@@ -83,7 +99,7 @@ try {
   await chmod(consumerDir, 0o755);
 }
 const result = JSON.parse(output.trim());
-if (!result.ok || !result.passed || result.score !== 1 || result.recorded?.[0] !== "t1:1" || result.rootExport !== "function") {
+if (!result.ok || !result.passed || result.score !== 1 || result.recorded?.[0] !== "t1:1" || result.rootExport !== "function" || result.hostOutcome !== "passed" || result.hostRecorded?.[0] !== "t1:1" || result.hostMigrated !== "spectra.evidence.v2") {
   throw new Error(`engine consumer check failed: ${output}`);
 }
-console.log(`engine consumer: ok (packed @kasitek/evals-core/engine, no CLI/DB/server, root export intact)`);
+console.log(`engine consumer: ok (packed @kasitek/evals-core/engine and @kasitek/evals-host, no CLI/DB/server, root export intact)`);

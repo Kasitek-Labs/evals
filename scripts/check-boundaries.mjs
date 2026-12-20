@@ -9,6 +9,7 @@ const packagesDir = join(root, "packages");
 const packageDeps = {
   "@kasitek/evals-contracts": [],
   "@kasitek/evals-core": ["@kasitek/evals-contracts"],
+  "@kasitek/evals-host": ["@kasitek/evals-contracts", "@kasitek/evals-core"],
   "@kasitek/evals-environments": ["@kasitek/evals-contracts"],
   "@kasitek/evals-targets": ["@kasitek/evals-contracts"],
   "@kasitek/evals-cli": [

@@ -41,7 +41,7 @@ import { summarizeRun } from "./stats.js";
 import { trialDimensions } from "./dimensions.js";
 import { classifyTrialFailure } from "./failure.js";
 import { getPath } from "./path.js";
-import { datasetAssetDigest, frozenPlanDigest, graderDigest, sha256Json } from "./provenance.js";
+import { datasetAssetDigest, frozenPlanDigest, graderDigest, sha256Json, suiteHash } from "./provenance.js";
 import { compareSummaries, type Comparison } from "./compare.js";
 
 export class BudgetExceededError extends Error {
@@ -763,5 +763,7 @@ export const evaluationEngine: EvaluationEngine = {
   summarize: summarizePlan,
   compare: comparePlans,
 };
+
+export { sha256Json, suiteHash, frozenPlanDigest, graderDigest, gradeTrial };
 
 export type { EvidenceSink, TrialBudgetCheck, TargetConfig };

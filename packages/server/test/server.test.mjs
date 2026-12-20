@@ -1531,6 +1531,98 @@ tasks:
     }
   });
 
+  it("supports simple suite baseline approval, resolution and rollback", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-baseline-data-"));
+    await mkdir(join(dir, "suites"), { recursive: true });
+    await mkdir(join(dir, "targets"), { recursive: true });
+    await writeFile(join(dir, "targets", "fixture.yaml"), await readFile(join(process.cwd(), "targets", "fixture.yaml")));
+    await writeFile(join(dir, "suites", "smoke.yaml"), `schemaVersion: "1.0"
+id: baseline-simple
+title: Simple baseline
+suiteKind: capability
+tasks:
+  - id: hello
+    title: Hello
+    turns:
+      - content: Say hello.
+    graders:
+      - type: text
+        op: contains
+        value: hello
+    referenceSolution:
+      finalOutput: hello
+`);
+    const standalone = createEvalsServer({
+      root: dir,
+      cliPath: join(process.cwd(), "packages", "cli", "dist", "cli.js"),
+    });
+    await new Promise((resolve) => standalone.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${standalone.address().port}`;
+    const api = async (path, init) => {
+      const response = await fetch(`${base}${path}`, init);
+      return { status: response.status, body: await response.json() };
+    };
+    const runOnce = async () => {
+      const created = await api("/api/runs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ suite: "suites/smoke.yaml", target: "targets/fixture.yaml", trials: 1 }),
+      });
+      const id = created.body.id;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const current = await api(`/api/runs/${id}`);
+        if (current.body.summary) return current.body.summary.runId;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error("run did not complete");
+    };
+    try {
+      const firstRun = await runOnce();
+      const secondRun = await runOnce();
+      const firstBaseline = await api("/api/baselines", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ suiteId: "baseline-simple", runId: firstRun, label: "first" }),
+      });
+      expect(firstBaseline.status).toBe(201);
+      const approved = await api("/api/baselines/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runId: secondRun, label: "second", reason: "approved simple baseline" }),
+      });
+      expect(approved.status).toBe(200);
+      expect(approved.body.baseline.runId).toBe(secondRun);
+      const resolved = await api(`/api/baselines/resolve?runId=${encodeURIComponent(secondRun)}`);
+      expect(resolved.status).toBe(200);
+      expect(resolved.body.resolution.status).toBe("resolved");
+      expect(resolved.body.resolution.baseline.runId).toBe(secondRun);
+      const rolledBack = await api("/api/baselines/rollback", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          scopeKey: "suite:baseline-simple",
+          toBaselineId: firstBaseline.body.baseline.id,
+          reason: "restore first run",
+          actor: "test-owner",
+        }),
+      });
+      expect(rolledBack.status).toBe(200);
+      expect(rolledBack.body.baseline.runId).toBe(firstRun);
+      const history = await api("/api/baselines/history?scopeKey=suite%3Abaseline-simple");
+      expect(history.body.active.runId).toBe(firstRun);
+      expect(history.body.events.some((event) => event.reason === "restore first run")).toBe(true);
+      const missingReason = await api("/api/baselines/rollback", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scopeKey: "suite:baseline-simple", toBaselineId: firstBaseline.body.baseline.id }),
+      });
+      expect(missingReason.status).toBe(400);
+    } finally {
+      await new Promise((resolve) => standalone.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("compares selected bundles and deletes a run", async () => {
     const run = await startRun();
     const compared = await json("/api/compare", {
@@ -1783,6 +1875,59 @@ describe("EVL-26 standalone cockpit completion", () => {
     expect(typeof status.body.ready).toBe("boolean");
     const cliStep = status.body.steps.find((s) => s.id === "cli");
     expect(cliStep.detail).toContain("evals report");
+  });
+
+  it("authors, reads, updates and deletes direct server targets without exposing API keys", async () => {
+    const id = `evl26-target-${Date.now()}`;
+    const created = await json("/api/targets", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        target: {
+          id,
+          title: "EVL26 HTTP target",
+          adapter: "http-json",
+          baseUrl: "https://agent.example.test/respond",
+          apiKey: "sentinel-target-key",
+          request: { method: "POST", path: "/respond", bodyTemplate: { prompt: "{{prompt}}" } },
+          response: { outputPath: "output" },
+        },
+      }),
+    });
+    expect(created.response.status).toBe(201);
+    expect(created.body.target.path).toBe(`targets/${id}.yaml`);
+
+    const detail = await json(`/api/targets/${id}`);
+    expect(detail.response.status).toBe(200);
+    expect(detail.body.config.baseUrl).toBe("https://agent.example.test/respond");
+    expect(detail.body.config.hasApiKey).toBe(true);
+    expect(JSON.stringify(detail.body)).not.toContain("sentinel-target-key");
+
+    const updated = await json(`/api/targets/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        target: {
+          title: "EVL26 HTTP target edited",
+          adapter: "http-json",
+          baseUrl: "https://agent2.example.test/respond",
+          request: { method: "POST" },
+          response: { outputPath: "answer" },
+        },
+      }),
+    });
+    expect(updated.response.status).toBe(200);
+    expect(updated.body.target.title).toBe("EVL26 HTTP target edited");
+    const detailAfter = await json(`/api/targets/${id}`);
+    expect(detailAfter.body.config.baseUrl).toBe("https://agent2.example.test/respond");
+    expect(detailAfter.body.config.hasApiKey).toBe(true);
+    expect(JSON.stringify(detailAfter.body)).not.toContain("sentinel-target-key");
+
+    const deleted = await json(`/api/targets/${id}`, { method: "DELETE" });
+    expect(deleted.response.status).toBe(200);
+    expect(deleted.body.deleted).toBe(true);
+    const missing = await json(`/api/targets/${id}`);
+    expect(missing.response.status).toBe(404);
   });
 
   it("previews target capabilities and blocks required tool assertions the target cannot satisfy", async () => {

@@ -41,6 +41,39 @@ function inside(base, candidate) {
   return path === root || path.startsWith(`${root}${sep}`);
 }
 
+function normalizeTargetPayload(input) {
+  const raw = input.target && typeof input.target === "object" ? input.target : input;
+  const config = Object.fromEntries(Object.entries(raw).filter(([key]) => TARGET_CONFIG_KEYS.has(key)));
+  if (typeof config.id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(config.id)) {
+    return { error: "id must match ^[a-z0-9][a-z0-9._-]{0,119}$" };
+  }
+  if (typeof config.title !== "string" || !config.title.trim() || config.title.length > 200) {
+    return { error: "title is required" };
+  }
+  if (!Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_CAPABILITIES, config.adapter)) {
+    return { error: "adapter must be fixture, agent-server, http-json, cli-process, or model-direct" };
+  }
+  if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
+    return { error: `${config.adapter} requires baseUrl` };
+  }
+  if (config.adapter === "agent-server" && !config.agentId) {
+    return { error: "agent-server requires agentId" };
+  }
+  if (config.adapter === "cli-process" && !config.command) {
+    return { error: "cli-process requires command" };
+  }
+  if (config.adapter === "model-direct" && (!config.model || !["openai", "anthropic"].includes(config.provider))) {
+    return { error: "model-direct requires model and provider (openai or anthropic)" };
+  }
+  return { config };
+}
+
+function publicTargetConfig(config) {
+  if (!config || typeof config !== "object") return {};
+  const { apiKey, ...rest } = config;
+  return { ...rest, hasApiKey: Boolean(apiKey) };
+}
+
 async function jsonFile(path) {
   return JSON.parse(await readFile(path, "utf8"));
 }
@@ -166,6 +199,31 @@ async function profileSuiteId(root, profileId) {
   return detail.suite?.id ?? null;
 }
 
+async function resolveActiveBaselineForScope(store, scopeKey) {
+  const direct = await store.getActiveBaseline(scopeKey);
+  if (direct) return direct;
+  const alias = /^suite:(.+)$/.exec(scopeKey);
+  if (!alias) return undefined;
+  const baselines = await store.listBaselines({ suiteId: alias[1], limit: 1000 });
+  return baselines.find((record) => record.isActive);
+}
+
+async function baselineHistoryForScope(store, scopeKey) {
+  const history = await core.baselineHistory(store, scopeKey);
+  const alias = /^suite:(.+)$/.exec(scopeKey);
+  if (!alias || history.baselines.length > 0) return history;
+  const baselines = await store.listBaselines({ suiteId: alias[1], limit: 1000 });
+  if (baselines.length === 0) return history;
+  const scopeKeys = new Set(baselines.map((record) => record.scopeKey));
+  const events = (await store.listBaselineEvents()).filter((event) => scopeKeys.has(event.scopeKey));
+  return {
+    scopeKey,
+    active: baselines.find((record) => record.isActive) ?? null,
+    baselines,
+    events,
+  };
+}
+
 async function resolveRunRef(store, resultsDir, ref) {
   let record = await store.getRun(ref);
   if (!record) {
@@ -214,6 +272,7 @@ function sendApiError(response, error) {
   const payload = { error: message };
   if (error && typeof error === "object") {
     if (Array.isArray(error.blockers) && error.blockers.length) payload.blockers = error.blockers;
+    if (Array.isArray(error.issues) && error.issues.length) payload.issues = error.issues;
     if (error.code) payload.code = error.code;
   }
   return send(response, apiErrorStatus(error), payload);
@@ -1330,29 +1389,9 @@ export function createEvalsServer(options = {}) {
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root, url.searchParams.get("enriched") === "1") });
       if (url.pathname === "/api/targets" && request.method === "POST") {
         const input = await body(request);
-        const raw = input.target && typeof input.target === "object" ? input.target : input;
-        const config = Object.fromEntries(Object.entries(raw).filter(([key]) => TARGET_CONFIG_KEYS.has(key)));
-        if (typeof config.id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(config.id)) {
-          return send(response, 400, { error: "id must match ^[a-z0-9][a-z0-9._-]{0,119}$" });
-        }
-        if (typeof config.title !== "string" || !config.title.trim() || config.title.length > 200) {
-          return send(response, 400, { error: "title is required" });
-        }
-        if (!Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_CAPABILITIES, config.adapter)) {
-          return send(response, 400, { error: "adapter must be fixture, agent-server, http-json, cli-process, or model-direct" });
-        }
-        if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
-          return send(response, 400, { error: `${config.adapter} requires baseUrl` });
-        }
-        if (config.adapter === "agent-server" && !config.agentId) {
-          return send(response, 400, { error: "agent-server requires agentId" });
-        }
-        if (config.adapter === "cli-process" && !config.command) {
-          return send(response, 400, { error: "cli-process requires command" });
-        }
-        if (config.adapter === "model-direct" && (!config.model || !["openai", "anthropic"].includes(config.provider))) {
-          return send(response, 400, { error: "model-direct requires model and provider (openai or anthropic)" });
-        }
+        const normalized = normalizeTargetPayload(input);
+        if (normalized.error) return send(response, 400, { error: normalized.error });
+        const config = normalized.config;
         const existing = (await listTargetsFor(root)).find((target) => target.id === config.id);
         if (existing) return send(response, 409, { error: `target ${config.id} already exists` });
         const targetPath = join(root, "targets", `${config.id}.yaml`);
@@ -1370,6 +1409,63 @@ export function createEvalsServer(options = {}) {
             example: false,
           },
         });
+      }
+      if (url.pathname.startsWith("/api/targets/") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
+        const entry = (await listTargetsFor(root, true)).find((target) => target.id === id);
+        if (!entry?.path) return send(response, 404, { error: "target not found" });
+        const targetAbs = resolve(root, entry.path);
+        if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+        try {
+          const config = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+          return send(response, 200, { target: entry, config: publicTargetConfig(config) });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/targets/") && request.method === "PUT") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
+        const entry = (await listTargetsFor(root)).find((target) => target.id === id);
+        if (!entry?.path) return send(response, 404, { error: "target not found" });
+        const targetAbs = resolve(root, entry.path);
+        if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+        const input = await body(request);
+        const raw = input.target && typeof input.target === "object" ? input.target : input;
+        let existingConfig = {};
+        try {
+          existingConfig = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+        } catch {
+          existingConfig = {};
+        }
+        const merged = { ...raw, id };
+        if (!Object.prototype.hasOwnProperty.call(merged, "apiKey") && typeof existingConfig.apiKey === "string") {
+          merged.apiKey = existingConfig.apiKey;
+        }
+        const normalized = normalizeTargetPayload({ target: merged });
+        if (normalized.error) return send(response, 400, { error: normalized.error });
+        const config = normalized.config;
+        await mkdir(dirname(targetAbs), { recursive: true });
+        await writeFile(targetAbs, stringifyYaml(config), "utf8");
+        return send(response, 200, {
+          target: {
+            path: entry.path,
+            id: config.id,
+            title: config.title,
+            adapter: config.adapter,
+            capabilities: TARGET_ADAPTER_CAPABILITIES[config.adapter],
+            internal: config.adapter === "fixture",
+            example: Boolean(entry.example),
+          },
+        });
+      }
+      if (url.pathname.startsWith("/api/targets/") && request.method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
+        const entry = (await listTargetsFor(root)).find((target) => target.id === id);
+        if (!entry?.path) return send(response, 404, { error: "target not found" });
+        const targetAbs = resolve(root, entry.path);
+        if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+        await rm(targetAbs, { force: true });
+        return send(response, 200, { ok: true, deleted: true, id });
       }
 
       if (url.pathname === "/api/targets/preview" && request.method === "POST") {
@@ -1475,7 +1571,7 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         const scopeKeyParam = url.searchParams.get("scopeKey");
         if (scopeKeyParam) {
-          const history = await core.baselineHistory(store, scopeKeyParam);
+          const history = await baselineHistoryForScope(store, scopeKeyParam);
           return send(response, 200, { ...history, baselines: history.baselines, active: history.active, history: history.baselines });
         }
         const all = url.searchParams.get("all") === "1";
@@ -1484,7 +1580,7 @@ export function createEvalsServer(options = {}) {
         const scoped = all
           ? records
           : suiteId
-            ? records.filter((record) => record.scopeKey === `suite:${suiteId}`)
+            ? records
             : records.filter((record) => record.scopeKey.startsWith("suite:"));
         const active = all ? (records.find((record) => record.isActive) ?? null) : (scoped.find((record) => record.isActive) ?? null);
         return send(response, 200, { baselines: scoped, active, history: scoped });
@@ -3434,8 +3530,27 @@ export function createEvalsServer(options = {}) {
           if (runId) {
             const run = await store.getRun(runId);
             if (!run) return send(response, 404, { error: "run not found" });
-            const resolution = await core.resolveBaselineForRun(store, run);
-            return send(response, 200, { resolution });
+            try {
+              const resolution = await core.resolveBaselineForRun(store, run);
+              return send(response, 200, { resolution });
+            } catch (error) {
+              const scopeKey = `suite:${run.suiteId}`;
+              const activeSimple = await store.getActiveBaseline(scopeKey);
+              const blockers = activeSimple ? [] : ["No active baseline exists for this suite"];
+              return send(response, 200, {
+                resolution: activeSimple
+                  ? {
+                      status: run.status === "completed" ? "resolved" : "incompatible",
+                      runId: run.runId,
+                      suiteId: run.suiteId,
+                      scopeKey,
+                      baseline: activeSimple,
+                      blockers: run.status === "completed" ? [] : [`run status is ${run.status}`],
+                      ...(run.status === "completed" ? {} : { reason: `run status is ${run.status}` }),
+                    }
+                  : { status: "missing", runId: run.runId, suiteId: run.suiteId, scopeKey, reason: blockers[0], blockers },
+              });
+            }
           }
           const scope = scopeFromInput(Object.fromEntries(url.searchParams.entries()));
           if (!scope) return send(response, 400, { error: "runId or workspaceId, subjectId, axis, suiteId, fingerprint are required" });
@@ -3502,6 +3617,33 @@ export function createEvalsServer(options = {}) {
           }
           return send(response, 200, result);
         } catch (error) {
+          const runId = String(input.runId ?? "").trim();
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+          const reason = String(input.reason ?? "");
+          if (url.pathname.endsWith("/approve") && runId && reason.trim()) {
+            const run = await store.getRun(runId);
+            if (!run) return send(response, 404, { error: "run not found" });
+            if (run.status !== "completed") return send(response, 400, { error: "only completed runs can become baselines" });
+            const scopeKey = `suite:${run.suiteId}`;
+            const active = await store.getActiveBaseline(scopeKey);
+            if (input.expectedActiveId !== undefined && (active?.id ?? null) !== input.expectedActiveId) {
+              return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "Active baseline changed concurrently" } });
+            }
+            const baseline = await store.setBaseline({
+              scopeKey,
+              suiteId: run.suiteId,
+              runId,
+              label: String(input.label ?? `${runId.slice(0, 8)}`),
+              ...(input.note ? { note: String(input.note) } : {}),
+              approvedBy: actor,
+              actor,
+              reason,
+              ...(active ? { previousBaselineId: active.id } : {}),
+              expectedActiveId: active?.id ?? null,
+              eventAction: "approved",
+            });
+            return send(response, 200, { baseline, previous: active ?? null, event: null });
+          }
           return sendApiError(response, error);
         }
       }
@@ -3510,10 +3652,49 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         try {
           let scope = scopeFromInput(input, true);
-          if (!scope && input.scopeKey) {
-            const active = await store.getActiveBaseline(String(input.scopeKey));
+          const scopeKey = input.scopeKey ? String(input.scopeKey) : "";
+          let simpleActive = null;
+          let resolvedScopeKey = scopeKey;
+          if (!scope && scopeKey) {
+            const active = await resolveActiveBaselineForScope(store, scopeKey);
             if (!active) return send(response, 404, { error: "no active baseline exists for this scope" });
+            resolvedScopeKey = active.scopeKey;
             scope = core.baselineScopeFromRecord(active);
+            if (!scope) simpleActive = active;
+          }
+          if (!scope && simpleActive) {
+            const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+            const reason = String(input.reason ?? "");
+            if (!reason.trim()) return send(response, 400, { error: "reason is required" });
+            const history = await store.listBaselines({ scopeKey: resolvedScopeKey, limit: 1000 });
+            const target = input.toBaselineId
+              ? history.find((entry) => entry.id === String(input.toBaselineId))
+              : input.toRunId
+                ? history.find((entry) => entry.runId === String(input.toRunId))
+                : history.find((entry) => entry.id !== simpleActive.id && entry.isActive === false && entry.createdAt <= simpleActive.createdAt);
+            if (!target) {
+              return send(response, 404, { error: { code: "BASELINE_NOT_FOUND", message: "rollback target baseline not found in this scope" } });
+            }
+            if (target.id === simpleActive.id || (target.runId === simpleActive.runId && target.label === simpleActive.label)) {
+              return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "rollback target is already the active baseline" } });
+            }
+            if (input.expectedActiveId !== undefined && simpleActive.id !== String(input.expectedActiveId)) {
+              return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "Active baseline changed concurrently" } });
+            }
+            const baseline = await store.setBaseline({
+              scopeKey: resolvedScopeKey,
+              suiteId: simpleActive.suiteId,
+              runId: target.runId,
+              label: target.label,
+              ...(target.note ? { note: target.note } : {}),
+              approvedBy: actor,
+              actor,
+              reason,
+              previousBaselineId: simpleActive.id,
+              expectedActiveId: simpleActive.id,
+              eventAction: "rolled_back",
+            });
+            return send(response, 200, { baseline, previous: simpleActive, event: null });
           }
           if (!scope) return send(response, 400, { error: "scope or scopeKey is required" });
           const result = await core.rollbackBaseline(store, {
@@ -3533,13 +3714,13 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         const scopeKey = url.searchParams.get("scopeKey");
         if (!scopeKey) return send(response, 400, { error: "scopeKey is required" });
-        return send(response, 200, await core.baselineHistory(store, scopeKey));
+        return send(response, 200, await baselineHistoryForScope(store, scopeKey));
       }
       if (url.pathname === "/api/baselines/show" && request.method === "GET") {
         const store = await getStore();
         const scopeKey = url.searchParams.get("scopeKey");
         if (scopeKey) {
-          return send(response, 200, await core.baselineHistory(store, scopeKey));
+          return send(response, 200, await baselineHistoryForScope(store, scopeKey));
         }
         const scope = scopeFromInput(Object.fromEntries(url.searchParams.entries()), true);
         if (!scope) return send(response, 400, { error: "scopeKey or a complete scope is required" });

@@ -95,10 +95,12 @@ function registerBuiltins(): void {
 
   register("text", (grader, options) => {
     if (grader.type !== "text") return skipped("not a text grader");
-    const value = textValue(options.execution, grader.scope);
+    const rawValue = textValue(options.execution, grader.scope);
+    const value = grader.trim ? rawValue.trim() : rawValue;
     const caseSensitive = grader.caseSensitive ?? (grader.op === "exact");
     const haystack = caseSensitive ? value : value.toLowerCase();
-    const values = Array.isArray(grader.value) ? grader.value.map(String) : [String(grader.value)];
+    const rawValues = Array.isArray(grader.value) ? grader.value.map(String) : [String(grader.value)];
+    const values = grader.trim ? rawValues.map((item) => item.trim()) : rawValues;
     const needles = caseSensitive ? values : values.map((item) => item.toLowerCase());
     let ok = false;
     let detail = "";
