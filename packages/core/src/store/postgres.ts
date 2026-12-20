@@ -7,6 +7,9 @@ import type {
   DatasetRecord,
   EvaluationEnvironmentFilter,
   EvaluationEnvironmentRecord,
+  EnvironmentLeaseRecord,
+  EnvironmentQuarantineRecord,
+  ExternalOperationReceipt,
   GateVerdict,
   PlanExecutionRecord,
   ProfileDeploymentRecord,
@@ -40,6 +43,9 @@ import type {
   SetBaselineInput,
   WorkspaceConnectionAuditFilter,
   WorkspaceConnectionFilter,
+  EnvironmentLeaseFilter,
+  EnvironmentQuarantineFilter,
+  ExternalOperationReceiptFilter,
 } from "./types.js";
 
 import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
@@ -48,7 +54,7 @@ import type { StoredWorkspaceConnection } from "../workspace-connections.js";
 import type { StoredToolConfig } from "../tool-configs.js";
 
 const { Pool } = pg;
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const SCHEMA = `
   create table if not exists schema_migrations (
@@ -342,6 +348,45 @@ const SCHEMA = `
         record_json jsonb not null
       );
       create index if not exists eval_workspace_connection_audits_connection_idx on eval_workspace_connection_audits(connection_id, at desc);
+      create table if not exists eval_environment_leases (
+        lease_id text primary key,
+        workspace_id text not null,
+        execution_id text not null,
+        job_id text not null,
+        provider text not null,
+        phase text not null,
+        cleanup_status text not null,
+        expires_at text not null,
+        record_json jsonb not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create index if not exists eval_environment_leases_exec_idx on eval_environment_leases(execution_id, created_at);
+      create index if not exists eval_environment_leases_workspace_idx on eval_environment_leases(workspace_id, phase);
+      create table if not exists eval_environment_quarantines (
+        id text primary key,
+        workspace_id text not null,
+        provider text not null,
+        resource_id text not null,
+        status text not null,
+        record_json jsonb not null,
+        created_at text not null,
+        updated_at text not null
+      );
+      create index if not exists eval_environment_quarantines_resource_idx on eval_environment_quarantines(provider, resource_id, status);
+      create table if not exists eval_external_operation_receipts (
+        id text primary key,
+        workspace_id text not null,
+        scope_id text not null,
+        service text not null,
+        idempotency_key text not null,
+        status text not null,
+        record_json jsonb not null,
+        created_at text not null,
+        updated_at text not null,
+        unique(workspace_id, service, idempotency_key)
+      );
+      create index if not exists eval_external_operation_receipts_scope_idx on eval_external_operation_receipts(scope_id, service);
   create table if not exists eval_plan_executions (
     execution_id text primary key,
     plan_id text not null,
@@ -1379,6 +1424,92 @@ export class PostgresEvalStore implements EvalStore {
     const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
     const rows = await this.query(`select record_json from eval_workspace_connection_audits ${where} order by at desc, id desc limit ?`, [...args, limit]);
     return rows.map((value) => jsonValue<WorkspaceConnectionAuditEvent>(value.record_json, undefined as unknown as WorkspaceConnectionAuditEvent)).filter(Boolean);
+  }
+
+  async saveEnvironmentLease(record: EnvironmentLeaseRecord): Promise<void> {
+    await this.query(`
+      insert into eval_environment_leases(lease_id, workspace_id, execution_id, job_id, provider, phase, cleanup_status, expires_at, record_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(lease_id) do update set
+        phase = excluded.phase,
+        cleanup_status = excluded.cleanup_status,
+        expires_at = excluded.expires_at,
+        record_json = excluded.record_json,
+        updated_at = excluded.updated_at
+    `, [record.id, record.workspaceId, record.executionId, record.jobId, record.provider, record.phase, record.cleanupStatus, record.expiresAt, JSON.stringify(record), record.createdAt, record.updatedAt]);
+  }
+
+  async getEnvironmentLease(leaseId: string): Promise<EnvironmentLeaseRecord | undefined> {
+    const rows = await this.query("select record_json from eval_environment_leases where lease_id = ?", [leaseId]);
+    return rows[0] ? jsonValue<EnvironmentLeaseRecord | undefined>(rows[0].record_json, undefined) : undefined;
+  }
+
+  async listEnvironmentLeases(filter: EnvironmentLeaseFilter = {}): Promise<EnvironmentLeaseRecord[]> {
+    const clauses: string[] = [];
+    const args: unknown[] = [];
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.executionId) { clauses.push("execution_id = ?"); args.push(filter.executionId); }
+    if (filter.leaseId) { clauses.push("lease_id = ?"); args.push(filter.leaseId); }
+    if (filter.jobId) { clauses.push("job_id = ?"); args.push(filter.jobId); }
+    if (filter.provider) { clauses.push("provider = ?"); args.push(filter.provider); }
+    if (filter.phase) { clauses.push("phase = ?"); args.push(filter.phase); }
+    if (filter.cleanupStatus) { clauses.push("cleanup_status = ?"); args.push(filter.cleanupStatus); }
+    if (filter.expiredBefore) { clauses.push("expires_at < ?"); args.push(filter.expiredBefore); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(2000, filter.limit ?? 500));
+    const rows = await this.query(`select record_json from eval_environment_leases ${where} order by created_at asc limit ?`, [...args, limit]);
+    return rows.map((value) => jsonValue<EnvironmentLeaseRecord | undefined>(value.record_json, undefined)).filter((value): value is EnvironmentLeaseRecord => Boolean(value));
+  }
+
+  async saveEnvironmentQuarantine(record: EnvironmentQuarantineRecord): Promise<void> {
+    await this.query(`
+      insert into eval_environment_quarantines(id, workspace_id, provider, resource_id, status, record_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set status = excluded.status, record_json = excluded.record_json, updated_at = excluded.updated_at
+    `, [record.id, record.workspaceId, record.provider, record.resourceId, record.status, JSON.stringify(record), record.createdAt, record.updatedAt]);
+  }
+
+  async getEnvironmentQuarantine(id: string): Promise<EnvironmentQuarantineRecord | undefined> {
+    const rows = await this.query("select record_json from eval_environment_quarantines where id = ?", [id]);
+    return rows[0] ? jsonValue<EnvironmentQuarantineRecord | undefined>(rows[0].record_json, undefined) : undefined;
+  }
+
+  async listEnvironmentQuarantines(filter: EnvironmentQuarantineFilter = {}): Promise<EnvironmentQuarantineRecord[]> {
+    const clauses: string[] = [];
+    const args: unknown[] = [];
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.provider) { clauses.push("provider = ?"); args.push(filter.provider); }
+    if (filter.resourceId) { clauses.push("resource_id = ?"); args.push(filter.resourceId); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(2000, filter.limit ?? 500));
+    const rows = await this.query(`select record_json from eval_environment_quarantines ${where} order by created_at desc limit ?`, [...args, limit]);
+    return rows.map((value) => jsonValue<EnvironmentQuarantineRecord | undefined>(value.record_json, undefined)).filter((value): value is EnvironmentQuarantineRecord => Boolean(value));
+  }
+
+  async saveExternalOperationReceipt(record: ExternalOperationReceipt): Promise<void> {
+    await this.query(`
+      insert into eval_external_operation_receipts(id, workspace_id, scope_id, service, idempotency_key, status, record_json, created_at, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(workspace_id, service, idempotency_key) do update set
+        status = excluded.status,
+        record_json = excluded.record_json,
+        updated_at = excluded.updated_at
+    `, [record.id, record.workspaceId, record.scopeId, record.service, record.idempotencyKey, record.status, JSON.stringify(record), record.createdAt, record.updatedAt]);
+  }
+
+  async listExternalOperationReceipts(filter: ExternalOperationReceiptFilter = {}): Promise<ExternalOperationReceipt[]> {
+    const clauses: string[] = [];
+    const args: unknown[] = [];
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.scopeId) { clauses.push("scope_id = ?"); args.push(filter.scopeId); }
+    if (filter.service) { clauses.push("service = ?"); args.push(filter.service); }
+    if (filter.idempotencyKey) { clauses.push("idempotency_key = ?"); args.push(filter.idempotencyKey); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(2000, filter.limit ?? 500));
+    const rows = await this.query(`select record_json from eval_external_operation_receipts ${where} order by updated_at desc limit ?`, [...args, limit]);
+    return rows.map((value) => jsonValue<ExternalOperationReceipt | undefined>(value.record_json, undefined)).filter((value): value is ExternalOperationReceipt => Boolean(value));
   }
 
   async savePlanExecution(record: PlanExecutionRecord): Promise<void> {

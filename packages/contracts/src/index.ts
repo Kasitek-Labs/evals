@@ -1,6 +1,7 @@
 import type { PlanWarning } from "./capabilities.js";
 import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
 import type { ProfileConnectionBinding, ProfileConnectionRequirement } from "./connections.js";
+export * from "./environment-host.js";
 
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
 export const BUNDLE_SCHEMA_VERSION = "1.0" as const;

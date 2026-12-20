@@ -13,6 +13,7 @@ import type {
   EvaluationEnvironmentPreview,
   RegressionPlanEnvironmentRef,
 } from "./environments.js";
+import type { EnvironmentArmExecutionRecord } from "./environment-host.js";
 
 export type ProfileLifecycleStatus = "draft" | "published" | "archived";
 
@@ -368,6 +369,8 @@ export interface PlanJobAttempt {
   summary?: RunSummary;
   baselineRunId?: string;
   baselineScopeKey?: string;
+  /** Host-managed environment arm executions (redacted; no credentials). */
+  environmentExecutions?: EnvironmentArmExecutionRecord[];
 }
 
 export interface PlanJobRecord {
@@ -379,6 +382,7 @@ export interface PlanJobRecord {
   error?: string;
   baselineRunId?: string;
   baselineScopeKey?: string;
+  environmentExecutions?: EnvironmentArmExecutionRecord[];
   skipReason?: string;
 }
 

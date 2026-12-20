@@ -516,6 +516,10 @@ const BINDING_KEYS = new Set([
   "imageDigest",
   "runtimeRef",
   "secretRefs",
+  "credentialRefs",
+  "providerConnectionRef",
+  "agentId",
+  "persistentServerId",
   "connectionRef",
   "connectionMappings",
   "workdir",
@@ -561,6 +565,26 @@ export function normalizeHostBinding(raw: unknown): EvaluationEnvironmentHostBin
     }
     binding.secretRefs = secretRefs;
   }
+  if (raw.credentialRefs !== undefined) {
+    if (!isRecord(raw.credentialRefs)) throw new EvaluationEnvironmentError("ENVIRONMENT_BINDING_INVALID", "credentialRefs must be an object mapping slot names to secret references");
+    const refs: Record<string, string> = {};
+    for (const [slot, ref] of Object.entries(raw.credentialRefs)) {
+      if (!slot.trim() || typeof ref !== "string" || !ref.trim()) {
+        throw new EvaluationEnvironmentError("ENVIRONMENT_BINDING_INVALID", "credentialRefs must map credential slot names to non-empty secret references");
+      }
+      if (INLINE_SECRET_PATTERNS.some((pattern) => pattern.test(ref)) || /\s/.test(ref) || ref.length > 512) {
+        throw new EvaluationEnvironmentError("ENVIRONMENT_BINDING_UNSAFE", "credentialRefs must store secret references only, not secret values");
+      }
+      refs[slot.trim()] = ref.trim();
+    }
+    if (Object.keys(refs).length) binding.credentialRefs = refs;
+  }
+  const providerConnectionRef = optionalString(raw.providerConnectionRef, "providerConnectionRef");
+  if (providerConnectionRef) binding.providerConnectionRef = providerConnectionRef;
+  const agentId = optionalString(raw.agentId, "agentId");
+  if (agentId) binding.agentId = agentId;
+  const persistentServerId = optionalString(raw.persistentServerId, "persistentServerId");
+  if (persistentServerId) binding.persistentServerId = persistentServerId;
   const connectionRef = optionalString(raw.connectionRef, "connectionRef");
   if (connectionRef) binding.connectionRef = connectionRef;
   if (raw.connectionMappings !== undefined) {
@@ -607,6 +631,11 @@ function normalizeHostCapability(raw: unknown, index: number): EvaluationHostCap
   }
   const approvedImages = optionalStringArray(raw.approvedImages, `host capability[${index}].approvedImages`);
   const approvedRuntimeRefs = optionalStringArray(raw.approvedRuntimeRefs, `host capability[${index}].approvedRuntimeRefs`);
+  const postgresImage = optionalString(raw.postgresImage, `host capability[${index}].postgresImage`);
+  const postgresImageDigest = optionalString(raw.postgresImageDigest, `host capability[${index}].postgresImageDigest`);
+  if (postgresImageDigest !== undefined && !/^sha256:[a-f0-9]{8,64}$/i.test(postgresImageDigest)) {
+    throw new EvaluationEnvironmentError("ENVIRONMENT_CAPABILITY_INVALID", `host capability[${index}].postgresImageDigest must be an immutable sha256 digest`);
+  }
   const approvedConnections = optionalStringArray(raw.approvedConnections, `host capability[${index}].approvedConnections`);
   const availableSecretRefs = optionalStringArray(raw.availableSecretRefs, `host capability[${index}].availableSecretRefs`);
   const maxConcurrency = optionalNumber(raw.maxConcurrency, `host capability[${index}].maxConcurrency`, { integer: true, positive: true });
@@ -622,6 +651,8 @@ function normalizeHostCapability(raw: unknown, index: number): EvaluationHostCap
     ...(resetModes?.length ? { resetModes } : {}),
     ...(approvedImages?.length ? { approvedImages } : {}),
     ...(approvedRuntimeRefs?.length ? { approvedRuntimeRefs } : {}),
+    ...(postgresImage ? { postgresImage } : {}),
+    ...(postgresImageDigest ? { postgresImageDigest } : {}),
     ...(approvedConnections?.length ? { approvedConnections } : {}),
     ...(availableSecretRefs?.length ? { availableSecretRefs } : {}),
     ...(maxConcurrency !== undefined ? { maxConcurrency } : {}),
@@ -1535,6 +1566,12 @@ export async function resolveEvaluationEnvironmentPreview(
           { environmentId: record.id },
         ));
       }
+      blockers.push(blocker(
+        "connected_controlled_comparison_unverified",
+        `connected environment ${definition.id} cannot prove immutable build pins or per-arm isolation for controlled plan comparisons`,
+        "Use read-only connected verification for smoke/observation and an ephemeral or persistent evaluation environment for controlled release evidence.",
+        { environmentId: record.id },
+      ));
     } else {
       if (plan.target.connectionId) {
         blockers.push(blocker(
@@ -1603,13 +1640,78 @@ export async function resolveEvaluationEnvironmentPreview(
         ));
       }
       const availableSecrets = new Set(capability.availableSecretRefs ?? []);
-      for (const secretRef of binding.secretRefs ?? []) {
+      const referencedSecrets = [...new Set([
+        ...(binding.secretRefs ?? []),
+        ...Object.values(binding.credentialRefs ?? {}),
+      ])];
+      for (const secretRef of referencedSecrets) {
         if (!availableSecrets.has(secretRef)) {
           blockers.push(blocker(
             "secret_missing",
             `secret reference ${secretRef} is not available on runner ${capability.runnerId}`,
             "Provision the referenced secret on the host; values never belong in plans or definitions.",
             { environmentId: record.id, runnerId: capability.runnerId },
+          ));
+        }
+      }
+      if (binding.providerConnectionRef) {
+        if (!(capability.approvedConnections ?? []).includes(binding.providerConnectionRef)) {
+          blockers.push(blocker(
+            "connection_not_approved",
+            `provider connection ${binding.providerConnectionRef} is not approved for runner ${capability.runnerId}`,
+            "Approve the provider connection on this runner or choose an approved connection.",
+            { environmentId: record.id, runnerId: capability.runnerId },
+          ));
+        }
+        const providerConnection = await input.store.getWorkspaceConnection(binding.providerConnectionRef);
+        if (!providerConnection) {
+          blockers.push(blocker(
+            "provider_connection_missing",
+            `provider connection ${binding.providerConnectionRef} does not exist in the workspace`,
+            "Create the approved model-provider test connection or update the host binding.",
+            { environmentId: record.id },
+          ));
+        } else if (providerConnection.workspaceId !== input.workspaceId) {
+          blockers.push(blocker(
+            "provider_connection_workspace_mismatch",
+            `provider connection ${binding.providerConnectionRef} belongs to another workspace`,
+            "Select a model-provider connection owned by the active workspace.",
+            { environmentId: record.id },
+          ));
+        } else if (providerConnection.kind !== "model-provider") {
+          blockers.push(blocker(
+            "provider_connection_incompatible",
+            `connection ${binding.providerConnectionRef} is ${providerConnection.kind}, not a model-provider connection`,
+            "Bind the provider connection reference to a model-provider connection.",
+            { environmentId: record.id },
+          ));
+        } else if (providerConnection.status === "revoked") {
+          blockers.push(blocker(
+            "provider_connection_revoked",
+            `provider connection ${binding.providerConnectionRef} is revoked`,
+            "Replace the revoked connection and re-test it before launch.",
+            { environmentId: record.id },
+          ));
+        } else if (providerConnection.status === "expired" || (providerConnection.expiresAt && Date.parse(providerConnection.expiresAt) <= Date.now())) {
+          blockers.push(blocker(
+            "provider_connection_expired",
+            `provider connection ${binding.providerConnectionRef} is expired`,
+            "Reauthorise or rotate the provider connection before launch.",
+            { environmentId: record.id },
+          ));
+        } else if (providerConnection.health.status === "error") {
+          blockers.push(blocker(
+            "provider_connection_unhealthy",
+            `provider connection ${binding.providerConnectionRef} failed its last test: ${providerConnection.health.message ?? "unknown error"}`,
+            "Run an explicit connection test and fix the provider connection before launch.",
+            { environmentId: record.id },
+          ));
+        } else if (providerConnection.health.status !== "ok") {
+          blockers.push(blocker(
+            "provider_connection_untested",
+            `provider connection ${binding.providerConnectionRef} has not passed a non-mutating connection test`,
+            "Run the connection test before launching a run that uses this provider.",
+            { environmentId: record.id },
           ));
         }
       }

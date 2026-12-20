@@ -362,6 +362,10 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
 
 export interface DeployStoredProfileOptions {
   connectionId: string;
+  /** Pin a specific stored revision (used by plan execution with environment scopes). */
+  revision?: number;
+  /** Host-side synthetic connection for an ephemeral/persistent lease (never persisted as a secret). */
+  connection?: AgentConnection;
   credentials?: Record<string, string>;
   connectionsPath?: string;
   client?: AgentServerClient;
@@ -387,9 +391,11 @@ export async function deployStoredProfile(
     options.onProgress?.({ phase, percent, ...(line ? { line } : {}), elapsedMs: Date.now() - startedAt });
   };
 
-  const stored = await store.getAgentProfile(profileId);
-  if (!stored) throw new Error(`agent profile not found: ${profileId}`);
-  const connection = await getConnection(options.connectionId, options.connectionsPath);
+  const stored = options.revision !== undefined
+    ? await store.getAgentProfile(profileId, options.revision)
+    : await store.getAgentProfile(profileId);
+  if (!stored) throw new Error(`agent profile not found: ${profileId}${options.revision !== undefined ? `@${options.revision}` : ""}`);
+  const connection = options.connection ?? await getConnection(options.connectionId, options.connectionsPath);
   if (!connection) throw new Error("connection not found");
   const client = options.client ?? new AgentServerClient({ baseUrl: connection.baseUrl, apiKey: connection.apiKey });
 

@@ -160,6 +160,14 @@ export interface EvaluationEnvironmentHostBinding {
   runtimeRef?: string;
   /** Host-local secret references (names/URIs), never secret values. */
   secretRefs?: string[];
+  /** Host-local mapping from profile credential slot name to a secret reference (never a value). */
+  credentialRefs?: Record<string, string>;
+  /** Host-local approved workspace connection used for the model provider on fresh runtimes. */
+  providerConnectionRef?: string;
+  /** Selected existing agent id for a connected environment (never provisioned or modified). */
+  agentId?: string;
+  /** Explicitly registered evaluation-only persistent server id for this environment. */
+  persistentServerId?: string;
   connectionRef?: string;
   /** Host-local mapping from logical requirement name to approved workspace connection id. */
   connectionMappings?: Record<string, string>;
@@ -184,6 +192,10 @@ export interface EvaluationHostCapability {
   approvedImages?: string[];
   /** Approved named runtime/artifact references. */
   approvedRuntimeRefs?: string[];
+  /** Optional approved Postgres image name for local ephemeral runtimes. */
+  postgresImage?: string;
+  /** Required immutable sha256 digest for the Postgres image used by local ephemeral runtimes. */
+  postgresImageDigest?: string;
   /** Approved workspace connection ids this runner may use. */
   approvedConnections?: string[];
   /** Presence names of available secret references (never values). */

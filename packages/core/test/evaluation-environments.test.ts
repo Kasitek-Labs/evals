@@ -260,16 +260,16 @@ function blockerCodes(preview: Awaited<ReturnType<typeof previewRegressionPlan>>
 async function seedTestConnection(
   store: SqliteEvalStore,
   id: string,
-  kind: "tool" | "agent-server",
+  kind: "tool" | "agent-server" | "model-provider",
   overrides: Record<string, unknown> = {},
 ) {
-  const destination = kind === "tool" ? "https://crm.api.example.test" : "https://agents.api.example.test";
+  const destination = kind === "tool" ? "https://crm.api.example.test" : kind === "model-provider" ? "https://api.provider.example.test" : "https://agents.api.example.test";
   const created = await createWorkspaceConnection(store, {
     workspaceId: "ws-test",
     id,
     name: id,
     kind,
-    service: kind === "tool" ? "crm" : "kasitek-agents",
+    service: kind === "tool" ? "crm" : kind === "model-provider" ? "openai" : "kasitek-agents",
     destination,
     authType: "none",
     ...(kind === "tool" ? { allowedTools: ["lookup"] } : {}),
@@ -439,6 +439,29 @@ describe("evaluation environment schema", () => {
     expect(() => normalizeHostBinding({ environmentId: "env-ephemeral", runnerId: "runner-local", secretRefs: ["vault://x?token=abc def"] }))
       .toThrowError(expect.objectContaining({ code: "ENVIRONMENT_BINDING_UNSAFE" }));
 
+    const extended = normalizeHostBinding({
+      environmentId: "env-ephemeral",
+      runnerId: "runner-local",
+      credentialRefs: { "knowledge-token": "env:KNOWLEDGE_TOKEN", "other": "vault:other-key" },
+      providerConnectionRef: "conn-provider-test",
+      agentId: "agent-existing",
+      persistentServerId: "server-test-1",
+    });
+    expect(extended.credentialRefs).toEqual({ "knowledge-token": "env:KNOWLEDGE_TOKEN", "other": "vault:other-key" });
+    expect(extended.providerConnectionRef).toBe("conn-provider-test");
+    expect(extended.agentId).toBe("agent-existing");
+    expect(extended.persistentServerId).toBe("server-test-1");
+    expect(() => normalizeHostBinding({
+      environmentId: "env-ephemeral",
+      runnerId: "runner-local",
+      credentialRefs: { knowledge: "sk_live_1234567890abcdef" },
+    })).toThrowError(expect.objectContaining({ code: "ENVIRONMENT_BINDING_UNSAFE" }));
+    expect(() => normalizeHostBinding({
+      environmentId: "env-ephemeral",
+      runnerId: "runner-local",
+      credentialRefs: { knowledge: "value with spaces" },
+    })).toThrowError(expect.objectContaining({ code: "ENVIRONMENT_BINDING_UNSAFE" }));
+
     const capabilities = normalizeHostCapabilities([{
       runnerId: "runner-local",
       placement: "local",
@@ -447,11 +470,22 @@ describe("evaluation environment schema", () => {
       available: true,
       approvedImages: ["sha256:b", "sha256:a"],
       availableSecretRefs: ["vault:b", "vault:a"],
+      postgresImage: "postgres:16-alpine",
+      postgresImageDigest: "sha256:cccccccccccccccc",
     }]);
     expect(capabilities).toHaveLength(1);
     expect(capabilities[0]?.approvedImages).toEqual(["sha256:a", "sha256:b"]);
     expect(capabilities[0]?.availableSecretRefs).toEqual(["vault:a", "vault:b"]);
     expect(capabilities[0]?.available).toBe(true);
+    expect(capabilities[0]?.postgresImage).toBe("postgres:16-alpine");
+    expect(capabilities[0]?.postgresImageDigest).toBe("sha256:cccccccccccccccc");
+    expect(() => normalizeHostCapabilities([{
+      runnerId: "runner-local",
+      placement: "local",
+      lifecycles: ["ephemeral"],
+      adapters: ["nexus-agent-server"],
+      postgresImageDigest: "latest",
+    }])).toThrowError(expect.objectContaining({ code: "ENVIRONMENT_CAPABILITY_INVALID" }));
     expect(normalizeHostCapabilities([{ runnerId: "runner-local", placement: "local", lifecycles: ["ephemeral"], adapters: [] }])[0]?.available).toBe(false);
     expect(() => normalizeHostCapabilities([{ runnerId: "r", placement: "moon", lifecycles: [], adapters: [] }]))
       .toThrowError(expect.objectContaining({ code: "ENVIRONMENT_CAPABILITY_INVALID" }));
@@ -787,6 +821,56 @@ describe("evaluation environment plan previews", () => {
     }
   });
 
+  it("blocks unapproved provider connections and missing credential slot secret refs in host bindings", async () => {
+    const store = await fullFixture();
+    try {
+      const suites = { "suite-a": suite() };
+      const plan = await seedPlan(store);
+      const preview = (hostBindings: EvaluationEnvironmentHostBinding[], hostCapabilities = [capability()]) => previewRegressionPlan(store, plan.record, {
+        suites,
+        workspaceId: "ws-test",
+        hostCapabilities,
+        hostBindings,
+      });
+      const missingSlotSecret = await preview([binding({ credentialRefs: { "knowledge-token": "vault:missing-slot-secret" } })]);
+      expect(blockerCodes(missingSlotSecret)).toContain("secret_missing");
+      expect(missingSlotSecret.missingSetup.some((entry) => entry.message.includes("vault:missing-slot-secret"))).toBe(true);
+
+      const unapprovedProvider = await preview([binding({ providerConnectionRef: "conn-provider-unapproved" })]);
+      expect(blockerCodes(unapprovedProvider)).toContain("connection_not_approved");
+      expect(blockerCodes(unapprovedProvider)).toContain("provider_connection_missing");
+      expect(unapprovedProvider.missingSetup.some((entry) => entry.message.includes("conn-provider-unapproved"))).toBe(true);
+
+      await seedTestConnection(store, "conn-provider-test", "model-provider");
+      const capabilityWithProvider = capability({ approvedConnections: ["conn-crm-test", "conn-agent-test", "conn-provider-test"] });
+      const approved = await preview([binding({
+        credentialRefs: { "knowledge-token": "vault:test-api-key" },
+        providerConnectionRef: "conn-provider-test",
+      })], [capabilityWithProvider]);
+      expect(blockerCodes(approved)).toEqual([]);
+
+      // A tool connection is not a model provider; untested or revoked providers are blocked.
+      const wrongKind = await preview([binding({ providerConnectionRef: "conn-crm-test" })]);
+      expect(blockerCodes(wrongKind)).toContain("provider_connection_incompatible");
+      const untested = await createWorkspaceConnection(store, {
+        workspaceId: "ws-test",
+        id: "conn-provider-untested",
+        name: "Provider untested",
+        kind: "model-provider",
+        service: "openai",
+        destination: "https://api.openai.example.test",
+        authType: "none",
+        owner: "tester",
+      }, { actor: "tester" });
+      expect(untested.record.health.status).toBe("unknown");
+      const untestedCapability = capability({ approvedConnections: ["conn-provider-untested"] });
+      const untestedPreview = await preview([binding({ providerConnectionRef: "conn-provider-untested" })], [untestedCapability]);
+      expect(blockerCodes(untestedPreview)).toContain("provider_connection_untested");
+    } finally {
+      await store.close();
+    }
+  });
+
   it("blocks connected and persistent lifecycle mismatches, targets, reset, and connections", async () => {
     const store = await freshStore();
     try {
@@ -809,7 +893,7 @@ describe("evaluation environment plan previews", () => {
         hostBindings: [binding({ environmentId: "env-connected", imageDigest: undefined, adapter: undefined })],
         connections: [{ id: "conn-agent-test" }],
       });
-      expect(blockerCodes(okConnected)).toEqual([]);
+      expect(blockerCodes(okConnected)).toEqual(["connected_controlled_comparison_unverified"]);
       expect(okConnected.environment?.lifecycle).toBe("connected");
       expect(okConnected.environment?.connectionRef).toBe("conn-agent-test");
 

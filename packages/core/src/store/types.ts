@@ -5,6 +5,9 @@ import type {
   DatasetRecord,
   EvaluationEnvironmentFilter,
   EvaluationEnvironmentRecord,
+  EnvironmentLeaseRecord,
+  EnvironmentQuarantineRecord,
+  ExternalOperationReceipt,
   GateVerdict,
   PlanExecutionRecord,
   ProfileDeploymentRecord,
@@ -125,6 +128,35 @@ export interface WorkspaceConnectionFilter {
   limit?: number;
 }
 
+export interface EnvironmentLeaseFilter {
+  workspaceId?: string;
+  executionId?: string;
+  leaseId?: string;
+  jobId?: string;
+  provider?: string;
+  phase?: EnvironmentLeaseRecord["phase"];
+  cleanupStatus?: EnvironmentLeaseRecord["cleanupStatus"];
+  expiredBefore?: string;
+  limit?: number;
+}
+
+export interface EnvironmentQuarantineFilter {
+  workspaceId?: string;
+  provider?: string;
+  resourceId?: string;
+  status?: EnvironmentQuarantineRecord["status"];
+  limit?: number;
+}
+
+export interface ExternalOperationReceiptFilter {
+  workspaceId?: string;
+  scopeId?: string;
+  service?: string;
+  idempotencyKey?: string;
+  status?: ExternalOperationReceipt["status"];
+  limit?: number;
+}
+
 export interface WorkspaceConnectionAuditFilter {
   workspaceId?: string;
   connectionId?: string;
@@ -196,6 +228,14 @@ export interface EvalStore {
   deleteWorkspaceConnection(id: string): Promise<boolean>;
   saveWorkspaceConnectionAudit(event: WorkspaceConnectionAuditEvent): Promise<void>;
   listWorkspaceConnectionAudits(filter?: WorkspaceConnectionAuditFilter): Promise<WorkspaceConnectionAuditEvent[]>;
+  saveEnvironmentLease(record: EnvironmentLeaseRecord): Promise<void>;
+  getEnvironmentLease(leaseId: string): Promise<EnvironmentLeaseRecord | undefined>;
+  listEnvironmentLeases(filter?: EnvironmentLeaseFilter): Promise<EnvironmentLeaseRecord[]>;
+  saveEnvironmentQuarantine(record: EnvironmentQuarantineRecord): Promise<void>;
+  getEnvironmentQuarantine(id: string): Promise<EnvironmentQuarantineRecord | undefined>;
+  listEnvironmentQuarantines(filter?: EnvironmentQuarantineFilter): Promise<EnvironmentQuarantineRecord[]>;
+  saveExternalOperationReceipt(record: ExternalOperationReceipt): Promise<void>;
+  listExternalOperationReceipts(filter?: ExternalOperationReceiptFilter): Promise<ExternalOperationReceipt[]>;
   savePlanExecution(record: PlanExecutionRecord): Promise<void>;
   getPlanExecution(id: string): Promise<PlanExecutionRecord | undefined>;
   listPlanExecutions(filter?: PlanExecutionFilter): Promise<PlanExecutionRecord[]>;
