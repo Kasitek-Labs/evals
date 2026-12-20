@@ -148,7 +148,15 @@ import {
   ensureRegressionTriage,
   gateSummaryLine,
   executionSummaryLine,
+  DefaultEnvironmentExecutionRuntime,
+  EnvironmentHostManager,
+  createBuiltInEnvironmentHostManager,
+  LocalContainerHostAdapter,
+  ConnectedEnvironmentHostAdapter,
+  runEnvironmentPlanJob,
+  resolveWorkspaceConnectionForExecution,
   type EvalStore,
+  type EnvironmentExecutionRuntime,
   type RegressionRun,
   type RunProgressEvent,
 } from "@kasitek/evals-core";
@@ -231,6 +239,15 @@ function usage(): string {
   evals environment revisions <id> [--json]
   evals environment preflight <id> [--revision N] [--plan ID] [--json]
   evals environment archive <id> [--actor WHO] [--reason TEXT] [--json]
+  evals environment leases [--execution ID] [--phase PHASE] [--cleanup-status STATUS] [--json]
+  evals environment lease <leaseId> [--json]
+  evals environment lease-cancel <leaseId> [--epoch N] [--reason TEXT] [--actor WHO] [--json]
+  evals environment lease-retry-cleanup <leaseId> [--actor WHO] [--json]
+  evals environment inventory [--json]
+  evals environment reconcile [--actor WHO] [--json]
+  evals environment quarantine list [--status active|released] [--json]
+  evals environment quarantine show <quarantineId> [--json]
+  evals environment quarantine retry-reset <quarantineId> [--actor WHO] [--json]
   evals plan list [--include-archived] [--json]
   evals plan show <id> [--revision N] [--json]
   evals plan presets [--json]
@@ -803,7 +820,146 @@ async function environmentCommand(parsed: Parsed): Promise<number> {
       }
       return blockers.length === 0 ? 0 : 1;
     }
-    throw new CliError("usage: evals environment save|list|show|revisions|preflight|archive", 2);
+    if (["leases", "lease", "lease-cancel", "lease-retry-cleanup", "inventory", "reconcile", "quarantine"].includes(action ?? "")) {
+      const [capabilities, bindings] = await Promise.all([
+        loadHostCapabilities().catch(() => []),
+        loadHostBindings().catch(() => []),
+      ]);
+      const manager = createBuiltInEnvironmentHostManager({
+        store,
+        workspaceId,
+        actor,
+        capabilities,
+        bindings,
+        ...(process.env.EVALS_CONTAINER_COMMAND?.trim() ? { containerCommand: process.env.EVALS_CONTAINER_COMMAND.trim() } : {}),
+        ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
+      });
+      if (action === "leases") {
+        const leases = await manager.listLeases({
+          ...(flag(flags, "execution") ? { executionId: flag(flags, "execution")! } : {}),
+          ...(flag(flags, "phase") ? { phase: flag(flags, "phase") as import("@kasitek/evals-contracts").EnvironmentLeaseRecord["phase"] } : {}),
+          ...(flag(flags, "cleanup-status") ? { cleanupStatus: flag(flags, "cleanup-status") as import("@kasitek/evals-contracts").EnvironmentLeaseRecord["cleanupStatus"] } : {}),
+        });
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { leases } }));
+        else {
+          if (leases.length === 0) console.log("no environment leases");
+          for (const lease of leases) {
+            console.log(`${lease.id} ${lease.provider} ${lease.phase} cleanup=${lease.cleanupStatus} arm=${lease.arm} env=${lease.environmentId}@r${lease.environmentRevision} scope=${lease.scopeId.slice(0, 12)} expires=${lease.expiresAt}`);
+          }
+        }
+        return 0;
+      }
+      if (action === "lease") {
+        const id = parsed.positionals[1];
+        if (!id) throw new CliError("environment lease requires <leaseId>", 2);
+        const lease = await manager.getLease(id);
+        if (!lease || lease.workspaceId !== workspaceId) throw new CliError(`environment lease not found: ${id}`, 2);
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { lease } }));
+        else {
+          console.log(`${lease.id} ${lease.provider} ${lease.phase} cleanup=${lease.cleanupStatus} epoch=${lease.leaseEpoch}`);
+          console.log(`  environment ${lease.environmentId}@r${lease.environmentRevision} lifecycle=${lease.lifecycle ?? "ephemeral"}`);
+          console.log(`  execution=${lease.executionId} job=${lease.jobId} arm=${lease.arm} attempt=${lease.attempt} owner=${lease.owner}`);
+          console.log(`  scope=${lease.scopeId}`);
+          console.log(`  resources=${lease.resources.length} heartbeat=${lease.heartbeatAt} expires=${lease.expiresAt}`);
+          if (lease.error) console.log(`  error: ${lease.error}`);
+          if (lease.quarantineId) console.log(`  quarantine: ${lease.quarantineId}`);
+        }
+        return 0;
+      }
+      if (action === "lease-cancel") {
+        const id = parsed.positionals[1];
+        if (!id) throw new CliError("environment lease-cancel requires <leaseId>", 2);
+        const epochRaw = flag(flags, "epoch");
+        const epoch = epochRaw !== undefined ? Number(epochRaw) : undefined;
+        if (epoch !== undefined && (!Number.isInteger(epoch) || epoch < 1)) throw new CliError("--epoch must be a positive integer", 2);
+        const existing = await manager.getLease(id);
+        if (!existing || existing.workspaceId !== workspaceId) throw new CliError(`environment lease not found: ${id}`, 2);
+        const result = await manager.cancelLease({
+          leaseId: id,
+          ...(epoch !== undefined ? { epoch } : {}),
+          actor,
+          ...(flag(flags, "reason") ? { reason: flag(flags, "reason")! } : {}),
+        });
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+        else console.log(`cancelled lease ${result.lease.id} cleanup=${result.lease.cleanupStatus}`);
+        return 0;
+      }
+      if (action === "lease-retry-cleanup") {
+        const id = parsed.positionals[1];
+        if (!id) throw new CliError("environment lease-retry-cleanup requires <leaseId>", 2);
+        const existing = await manager.getLease(id);
+        if (!existing || existing.workspaceId !== workspaceId) throw new CliError(`environment lease not found: ${id}`, 2);
+        const result = await manager.retryCleanup({ leaseId: id, actor });
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: result.released, data: result }));
+        else console.log(`${result.released ? "released" : "cleanup still failing"} lease ${result.lease.id} cleanup=${result.lease.cleanupStatus}`);
+        return result.released ? 0 : 1;
+      }
+      if (action === "inventory") {
+        const inventory = await manager.inventory();
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: inventory }));
+        else {
+          console.log(`active leases ${inventory.activeLeases}/${inventory.totalLeases} · resources ${inventory.resources.length} · leaked ${inventory.leakedResources.length} · active quarantines ${inventory.quarantines.length}`);
+          for (const resource of inventory.leakedResources) console.log(`  LEAK ${resource.kind} ${resource.resourceId} lease=${resource.leaseId} cleanup=${resource.cleanupStatus}`);
+          for (const quarantine of inventory.quarantines) console.log(`  QUARANTINE ${quarantine.id} ${quarantine.provider} ${quarantine.resourceId} ${quarantine.reason}`);
+        }
+        return inventory.leakedResources.length === 0 ? 0 : 1;
+      }
+      if (action === "reconcile") {
+        const result = await manager.reconcile();
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+        else {
+          console.log(`reconciled ${result.reconciledLeaseIds.length} · released ${result.releasedLeaseIds.length} · quarantined ${result.quarantinedLeaseIds.length} · leaked ${result.leakedResources.length}`);
+          for (const quarantineId of result.quarantinedLeaseIds) console.log(`  quarantined lease ${quarantineId}`);
+        }
+        return result.leakedResources.length === 0 ? 0 : 1;
+      }
+      const quarantineAction = parsed.positionals[1] ?? "list";
+      if (quarantineAction === "list") {
+        const status = flag(flags, "status");
+        if (status && status !== "active" && status !== "released") throw new CliError("--status must be active or released", 2);
+        const quarantines = await store.listEnvironmentQuarantines({
+          workspaceId,
+          ...(status ? { status: status as "active" | "released" } : {}),
+          limit: Number(flag(flags, "limit") ?? 100),
+        });
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { quarantines } }));
+        else {
+          if (quarantines.length === 0) console.log("no environment quarantines");
+          for (const record of quarantines) console.log(`${record.id} ${record.status} ${record.provider} ${record.resourceId} ${record.reason}`);
+        }
+        return 0;
+      }
+      if (quarantineAction === "show") {
+        const id = parsed.positionals[2];
+        if (!id) throw new CliError("environment quarantine show requires <quarantineId>", 2);
+        const record = await store.getEnvironmentQuarantine(id);
+        if (!record || record.workspaceId !== workspaceId) throw new CliError(`environment quarantine not found: ${id}`, 2);
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { quarantine: record } }));
+        else {
+          console.log(`${record.id} ${record.status} ${record.provider} ${record.resourceId}`);
+          console.log(`  scope=${record.scopeId} lease=${record.leaseId ?? "—"} cleanupVerified=${record.cleanupVerified}`);
+          console.log(`  reason: ${record.reason}`);
+          if (record.resolution) console.log(`  resolution: ${record.resolution}`);
+        }
+        return 0;
+      }
+      if (quarantineAction === "retry-reset") {
+        const id = parsed.positionals[2];
+        if (!id) throw new CliError("environment quarantine retry-reset requires <quarantineId>", 2);
+        const record = await store.getEnvironmentQuarantine(id);
+        if (!record || record.workspaceId !== workspaceId) throw new CliError(`environment quarantine not found: ${id}`, 2);
+        if (record.provider.startsWith("persistent:")) {
+          throw new CliError("persistent quarantine reset requires a host-injected persistent-server driver; none is registered in this CLI process (fail closed)", 2);
+        }
+        if (!record.leaseId) throw new CliError(`quarantine ${id} has no linked lease to clean up; manual resource verification is required`, 2);
+        const result = await manager.retryCleanup({ leaseId: record.leaseId, actor });
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: result.released, data: result }));
+        else console.log(`${result.released ? "released" : "cleanup still failing"} lease ${result.lease.id}`);
+        return result.released ? 0 : 1;
+      }
+      throw new CliError("environment quarantine requires list, show or retry-reset", 2);
+    }
+    throw new CliError("usage: evals environment save|list|show|revisions|preflight|archive|leases|lease|lease-cancel|lease-retry-cleanup|inventory|reconcile|quarantine", 2);
   } finally {
     await store.close();
   }
@@ -923,6 +1079,132 @@ async function resolvePlanRunTarget(plan: import("@kasitek/evals-contracts").Reg
   throw new CliError("plan has no target and no targets/fixture.yaml exists; pass --target <file>", 2);
 }
 
+async function buildEnvironmentPlanRuntime(input: {
+  store: EvalStore;
+  artifacts: Awaited<ReturnType<typeof createArtifactStore>>;
+  workspaceId: string;
+  actor: string;
+  plan: import("@kasitek/evals-contracts").RegressionPlan;
+}): Promise<{
+  runtime: EnvironmentExecutionRuntime;
+  environment: import("@kasitek/evals-contracts").EvaluationEnvironmentRecord;
+  binding?: import("@kasitek/evals-contracts").EvaluationEnvironmentHostBinding;
+}> {
+  const reference = input.plan.environment;
+  if (!reference) throw new CliError("plan has no environment reference", 2);
+  const record = await input.store.getEvaluationEnvironment(reference.id, reference.revision);
+  if (!record) {
+    throw new CliError(`evaluation environment not found: ${reference.id}${reference.revision !== undefined ? ` r${reference.revision}` : ""}`, 2);
+  }
+  if (record.status !== "published") {
+    throw new CliError(`evaluation environment ${record.id} is ${record.status} and cannot be launched`, 2);
+  }
+  if (record.workspaceId !== input.workspaceId) {
+    throw new CliError(`evaluation environment ${record.id} belongs to another workspace`, 2);
+  }
+  const [capabilities, bindings] = await Promise.all([
+    loadHostCapabilities().catch(() => []),
+    loadHostBindings().catch(() => []),
+  ]);
+  const envBindings = bindings.filter((entry) => entry.environmentId === record.id
+    && (entry.environmentRevision === undefined || entry.environmentRevision === record.revision));
+  if (envBindings.length > 1) throw new CliError(`multiple host bindings match environment ${record.id} revision ${record.revision}`, 2);
+  const binding = envBindings[0];
+  if (binding?.approved === false) throw new CliError(`host binding for environment ${record.id} is not approved`, 2);
+  const definition = record.definition;
+  const scopedCapabilities = capabilities
+    .filter((capability) => !capability.workspaceId || capability.workspaceId === input.workspaceId)
+    .sort((a, b) => a.runnerId.localeCompare(b.runnerId));
+  const requestedRunnerId = reference.runnerId ?? binding?.runnerId;
+  let capability = requestedRunnerId
+    ? scopedCapabilities.find((entry) => entry.runnerId === requestedRunnerId)
+    : undefined;
+  if (!capability) {
+    const compatible = scopedCapabilities.filter((entry) =>
+      entry.available
+      && entry.lifecycles.includes(definition.lifecycle)
+      && entry.adapters.includes(definition.adapter.id));
+    if (compatible.length === 1) capability = compatible[0];
+    else if (requestedRunnerId) throw new CliError(`runner ${requestedRunnerId} is not declared for this workspace`, 2);
+    else throw new CliError("no single compatible approved host runner is declared; pin environment.runnerId or a host binding", 2);
+  }
+  if (!capability.available) throw new CliError(`host runner ${capability.runnerId} is unavailable`, 2);
+  if (!capability.lifecycles.includes(definition.lifecycle)) {
+    throw new CliError(`host runner ${capability.runnerId} does not support lifecycle ${definition.lifecycle}`, 2);
+  }
+  if (!capability.adapters.includes(definition.adapter.id)) {
+    throw new CliError(`host runner ${capability.runnerId} does not support adapter ${definition.adapter.id}`, 2);
+  }
+  const adapters: import("@kasitek/evals-contracts").EnvironmentHostAdapter[] = [];
+  if (definition.lifecycle === "connected") {
+    const agentIds: Record<string, string> = {};
+    if (binding?.agentId) {
+      agentIds[record.id] = binding.agentId;
+      if (definition.connectionRef) agentIds[definition.connectionRef] = binding.agentId;
+    }
+    adapters.push(new ConnectedEnvironmentHostAdapter({
+      store: input.store,
+      workspaceId: input.workspaceId,
+      actor: { workspaceId: input.workspaceId, actor: input.actor, permissions: ["use"] },
+      approvedConnections: capability.approvedConnections ?? [],
+      ...(Object.keys(agentIds).length ? { agentIds } : {}),
+      runnerId: capability.runnerId,
+      ...(definition.adapter.id === "nexus-agent-server" ? {} : { adapters: [definition.adapter.id] }),
+    }));
+  } else if (definition.lifecycle === "ephemeral") {
+    if (definition.adapter.id !== "nexus-agent-server") {
+      throw new CliError(`local container execution does not implement runtime adapter ${definition.adapter.id}; use a host runner that provides it`, 2);
+    }
+    const command = process.env.EVALS_CONTAINER_COMMAND?.trim();
+    adapters.push(new LocalContainerHostAdapter({
+      ...(command ? { command } : {}),
+      approvedImages: capability.approvedImages ?? [],
+      approvedRuntimeRefs: capability.approvedRuntimeRefs ?? [],
+      ...(capability.postgresImage ? { postgresImage: capability.postgresImage } : {}),
+      ...(capability.postgresImageDigest ? { postgresImageDigest: capability.postgresImageDigest } : {}),
+      runnerId: capability.runnerId,
+      ...(capability.maxConcurrency !== undefined ? { maxConcurrency: capability.maxConcurrency } : {}),
+      ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
+    }));
+  } else {
+    throw new CliError(
+      `persistent environment ${record.id} requires a host-injected persistent-server driver; none is registered in this CLI process (fail closed)`,
+      2,
+    );
+  }
+  const host = new EnvironmentHostManager({
+    store: input.store,
+    adapters,
+    workspaceId: input.workspaceId,
+    owner: input.actor,
+    runnerId: capability.runnerId,
+  });
+  const runtime = new DefaultEnvironmentExecutionRuntime({
+    store: input.store,
+    artifacts: input.artifacts,
+    host,
+    resolveSecretRef: async (ref, context) => {
+      if (ref.startsWith("env:")) {
+        const name = ref.slice(4).trim();
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+        const value = process.env[name];
+        return value && value.length > 0 ? value : undefined;
+      }
+      if (ref.startsWith("connection:")) {
+        const connectionId = ref.slice("connection:".length).trim();
+        const resolved = await resolveWorkspaceConnectionForExecution(input.store, {
+          connectionId,
+          actor: { workspaceId: context.workspaceId, actor: context.actor },
+          requirement: "profile credential",
+        });
+        return resolved.secret || undefined;
+      }
+      return undefined;
+    },
+  });
+  return { runtime, environment: record, ...(binding ? { binding } : {}) };
+}
+
 async function makePlanJobRunner(input: {
   store: EvalStore;
   artifacts: Awaited<ReturnType<typeof createArtifactStore>>;
@@ -930,12 +1212,61 @@ async function makePlanJobRunner(input: {
   suitePaths: Map<string, string>;
   plan: import("@kasitek/evals-contracts").RegressionPlan;
   parsed: Parsed;
+  workspaceId: string;
+  actor: string;
 }): Promise<{
-  runJob: (ctx: import("@kasitek/evals-core").PlanJobContext) => Promise<{ runId: string; bundleDir?: string; summary?: RunSummary }>;
+  runJob: (ctx: import("@kasitek/evals-core").PlanJobContext) => Promise<{ runId: string; bundleDir?: string; summary?: RunSummary; baselineRunId?: string; environmentExecutions?: import("@kasitek/evals-contracts").EnvironmentArmExecutionRecord[] }>;
   targetBuild?: Partial<import("@kasitek/evals-contracts").PlatformBuildInfo>;
 }> {
-  const resolved = await resolvePlanRunTarget(input.plan, input.parsed);
   const environmentResolver = createEnvironmentRegistry();
+  if (input.plan.environment) {
+    const envRuntime = await buildEnvironmentPlanRuntime({
+      store: input.store,
+      artifacts: input.artifacts,
+      workspaceId: input.workspaceId,
+      actor: input.actor,
+      plan: input.plan,
+    });
+    const runJob = async (ctx: import("@kasitek/evals-core").PlanJobContext) => {
+      const result = await runEnvironmentPlanJob({
+        ctx,
+        store: input.store,
+        runtime: envRuntime.runtime,
+        environment: envRuntime.environment,
+        ...(envRuntime.binding ? { binding: envRuntime.binding } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        runArm: async (arm) => {
+          const targetConfig = arm.session.targetConfig;
+          if (!targetConfig) {
+            throw new Error(`environment arm ${arm.arm} did not produce a target configuration`);
+          }
+          const targetAdapter = createTargetRegistry().create(targetConfig);
+          const result = await new EvalRunner().run({
+            suite: ctx.suite,
+            suitePath: input.suitePaths.get(ctx.suite.id) ?? ctx.suite.id,
+            target: targetConfig,
+            targetAdapter,
+            environmentResolver,
+            store: input.store,
+            artifactStore: input.artifacts,
+            k: 1,
+            concurrency: 1,
+            taskIds: [ctx.job.caseId],
+            control: arm.control,
+            profileId: arm.profile.id,
+            experimentId: `plan:${ctx.executionId}:${arm.arm}`,
+            runTags: ["plan", ctx.plan.id, `arm:${arm.arm}`],
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+            cliArgs: process.argv.slice(2),
+          });
+          return { runId: result.runId, bundleDir: result.bundleDir, summary: result.summary };
+        },
+      });
+      return result;
+    };
+    return { runJob };
+  }
+  const resolved = await resolvePlanRunTarget(input.plan, input.parsed);
   const runJob = async (ctx: import("@kasitek/evals-core").PlanJobContext) => {
     const targetAdapter = createTargetRegistry().create(resolved.targetConfig);
     const result = await new EvalRunner().run({
@@ -962,7 +1293,6 @@ async function makePlanJobRunner(input: {
   };
   return { runJob, ...(resolved.targetBuild ? { targetBuild: resolved.targetBuild } : {}) };
 }
-
 function printPlanExecution(execution: import("@kasitek/evals-contracts").PlanExecutionRecord): void {
   console.log(executionSummaryLine(execution));
   if (execution.gateVerdict) {
@@ -1543,7 +1873,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const record = await store.getRegressionPlan(id);
       if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
       const { suites, paths } = await loadWorkspaceSuiteMap();
-      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: record.plan, parsed });
+      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: record.plan, parsed, workspaceId, actor });
       const maxCostRaw = flag(flags, "max-cost-usd");
       const maxCostUsd = maxCostRaw !== undefined ? Number(maxCostRaw) : undefined;
       if (maxCostUsd !== undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd < 0)) {
@@ -1588,6 +1918,9 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const preview = await previewRegressionPlan(store, record, { suites, workspaceId, allowMissingBaseline: true, ...hostOptions });
       if (!preview.ok) {
         throw new CliError(`plan is not ready: ${preview.missingSetup.map((blocker) => blocker.message).join("; ")}`, 1);
+      }
+      if (record.plan.environment) {
+        throw new CliError("plan baseline is not applicable to environment-backed plans: plan run executes fresh baseline and candidate arms in isolated scopes", 2);
       }
       const resolved = await resolvePlanRunTarget(record.plan, parsed);
       const build = normalizeBuildInfo(
@@ -1707,7 +2040,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const execution = await store.getPlanExecution(id);
       if (!execution) throw new CliError(`plan execution not found: ${id}`, 2);
       const { suites, paths } = await loadWorkspaceSuiteMap();
-      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed });
+      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed, workspaceId: execution.workspaceId, actor });
       const hostOptions = await loadEnvironmentHostOptions();
       const resumed = await resumePlanExecution({
         store,
@@ -1730,7 +2063,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const execution = await store.getPlanExecution(id);
       if (!execution) throw new CliError(`plan execution not found: ${id}`, 2);
       const { suites, paths } = await loadWorkspaceSuiteMap();
-      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed });
+      const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed, workspaceId: execution.workspaceId, actor });
       const jobIds = flagAll(flags, "job");
       const hostOptions = await loadEnvironmentHostOptions();
       const rerun = await rerunPlanExecution({

@@ -157,6 +157,14 @@ function storePathFor(root) {
   return join(root, ".runtime", "evals.db");
 }
 
+function hostCapabilitiesPath(root) {
+  return process.env.EVALS_HOST_CAPABILITIES_FILE?.trim() || join(root, ".runtime", "host-capabilities.json");
+}
+
+function hostBindingsPath(root) {
+  return process.env.EVALS_HOST_BINDINGS_FILE?.trim() || join(root, ".runtime", "host-bindings.json");
+}
+
 async function openEvalStore(root) {
   return core.createEvalStore({ path: storePathFor(root) });
 }
@@ -204,7 +212,9 @@ function apiErrorStatus(error) {
   if (code === "PLAN_NO_JOBS") return 400;
   if (code === "ENVIRONMENT_WORKSPACE_MISMATCH") return 403;
   if (code === "ENVIRONMENT_ARCHIVED") return 409;
-  if (code === "ENVIRONMENT_NOT_FOUND") return 404;
+  if (code === "ENVIRONMENT_NOT_FOUND" || code === "ENVIRONMENT_LEASE_NOT_FOUND" || code === "QUARANTINE_NOT_FOUND") return 404;
+  if (code === "ENVIRONMENT_CLEANUP_FAILED" || code === "ENVIRONMENT_QUARANTINED" || code === "ENVIRONMENT_LEASE_FENCED" || code === "ENVIRONMENT_LEASE_INACTIVE" || code === "ENVIRONMENT_NOT_READY" || code === "ENVIRONMENT_BUILD_MISMATCH" || code === "ENVIRONMENT_BUILD_UNVERIFIED" || code === "PERSISTENT_QUARANTINED" || code === "PERSISTENT_BUSY") return 409;
+  if (code === "ENV_HOST_CREDENTIALS_UNAVAILABLE" || code === "ENV_HOST_ADAPTER_MISSING" || code === "ENV_HOST_UNAVAILABLE" || code === "ENV_HOST_LIFECYCLE_UNSUPPORTED" || code === "ENV_HOST_ADAPTER_UNSUPPORTED" || code === "PERSISTENT_DRIVER_REQUIRED") return 400;
   if (code === "CONNECTION_NOT_FOUND") return 404;
   if (code === "CONNECTION_WORKSPACE_MISMATCH" || code === "CONNECTION_PERMISSION_DENIED") return 403;
   if (code === "CONNECTION_EXISTS" || code === "CONNECTION_NAME_CONFLICT" || code === "CONNECTION_IN_USE") return 409;
@@ -284,8 +294,8 @@ async function previewPlanFor(root, store, input) {
   const suites = await loadWorkspaceSuiteSpecs(root);
   const connections = await core.loadConnections(connectionsPath(root)).catch(() => []);
   const [hostCapabilities, hostBindings] = await Promise.all([
-    core.loadHostCapabilities(join(root, ".runtime", "host-capabilities.json")).catch(() => []),
-    core.loadHostBindings(join(root, ".runtime", "host-bindings.json")).catch(() => []),
+    core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
+    core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
   ]);
   return core.previewRegressionPlan(store, rawPlan, {
     suites,
@@ -315,8 +325,8 @@ async function preflightEnvironmentFor(root, store, id, input = {}) {
   }
   const definition = core.normalizeEvaluationEnvironmentDefinition(record.definition, { workspaceId: record.workspaceId });
   const [hostCapabilities, hostBindings] = await Promise.all([
-    core.loadHostCapabilities(join(root, ".runtime", "host-capabilities.json")).catch(() => []),
-    core.loadHostBindings(join(root, ".runtime", "host-bindings.json")).catch(() => []),
+    core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
+    core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
   ]);
   const scoped = hostCapabilities
     .filter((capability) => !capability.workspaceId || capability.workspaceId === record.workspaceId)
@@ -370,6 +380,22 @@ async function preflightEnvironmentFor(root, store, id, input = {}) {
   });
   blockers.push(...connectionResult.blockers);
   return { ok: blockers.length === 0, record, compatibleRunners: capable.map((capability) => capability.runnerId), blockers, connections: connectionResult.connections };
+}
+
+async function environmentHostManagerFor(root, store, workspaceId, actor) {
+  const [capabilities, bindings] = await Promise.all([
+    core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
+    core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
+  ]);
+  return core.createBuiltInEnvironmentHostManager({
+    store,
+    workspaceId,
+    actor,
+    capabilities,
+    bindings,
+    ...(process.env.EVALS_CONTAINER_COMMAND?.trim() ? { containerCommand: process.env.EVALS_CONTAINER_COMMAND.trim() } : {}),
+    ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
+  });
 }
 
 function appendPlanRunFlags(args, input) {
@@ -3427,6 +3453,114 @@ export function createEvalsServer(options = {}) {
             if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "workspace connection not found" });
             const dependencies = await core.findWorkspaceConnectionDependencies(store, workspaceId, connectionId);
             return send(response, 200, { dependencies });
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
+      // ----- Environment host lifecycle API -----
+      if (url.pathname === "/api/environment-host/inventory" && request.method === "GET") {
+        try {
+          const store = await getStore();
+          const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const actor = String(url.searchParams.get("actor") ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+          return send(response, 200, { inventory: await manager.inventory() });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environment-host/reconcile" && request.method === "POST") {
+        try {
+          const store = await getStore();
+          const input = await body(request);
+          const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+          return send(response, 200, { result: await manager.reconcile() });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environment-host/leases" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+        const leases = await store.listEnvironmentLeases({
+          workspaceId,
+          ...(url.searchParams.get("execution") ? { executionId: url.searchParams.get("execution") } : {}),
+          ...(url.searchParams.get("phase") ? { phase: url.searchParams.get("phase") } : {}),
+          ...(url.searchParams.get("cleanupStatus") ? { cleanupStatus: url.searchParams.get("cleanupStatus") } : {}),
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 100) || 100)),
+        });
+        return send(response, 200, { leases });
+      }
+      const hostLeaseRoute = url.pathname.match(/^\/api\/environment-host\/leases\/([^/]+)(?:\/(cancel|retry-cleanup))?$/);
+      if (hostLeaseRoute) {
+        try {
+          const store = await getStore();
+          const leaseId = decodeURIComponent(hostLeaseRoute[1]);
+          const action = hostLeaseRoute[2] ?? "";
+          const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const existing = await store.getEnvironmentLease(leaseId);
+          if (!existing || existing.workspaceId !== workspaceId) return send(response, 404, { error: "environment lease not found" });
+          if (action === "" && request.method === "GET") return send(response, 200, { lease: existing });
+          const input = request.method === "POST" ? await body(request) : {};
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+          if (action === "cancel" && request.method === "POST") {
+            const result = await manager.cancelLease({
+              leaseId,
+              ...(input.epoch !== undefined ? { epoch: Number(input.epoch) } : {}),
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+              actor,
+            });
+            return send(response, 200, result);
+          }
+          if (action === "retry-cleanup" && request.method === "POST") {
+            const result = await manager.retryCleanup({ leaseId, actor });
+            return send(response, result.released ? 200 : 409, result);
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/environment-host/quarantines" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+        const status = url.searchParams.get("status");
+        const quarantines = await store.listEnvironmentQuarantines({
+          workspaceId,
+          ...(status ? { status } : {}),
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 100) || 100)),
+        });
+        return send(response, 200, { quarantines });
+      }
+      const hostQuarantineRoute = url.pathname.match(/^\/api\/environment-host\/quarantines\/([^/]+)(?:\/(retry-reset))?$/);
+      if (hostQuarantineRoute) {
+        try {
+          const store = await getStore();
+          const quarantineId = decodeURIComponent(hostQuarantineRoute[1]);
+          const action = hostQuarantineRoute[2] ?? "";
+          const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const record = await store.getEnvironmentQuarantine(quarantineId);
+          if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "environment quarantine not found" });
+          if (action === "" && request.method === "GET") return send(response, 200, { quarantine: record });
+          if (action === "retry-reset" && request.method === "POST") {
+            const input = await body(request);
+            if (record.provider.startsWith("persistent:")) {
+              return send(response, 409, {
+                error: "persistent quarantine reset requires a host-injected persistent-server driver",
+                code: "PERSISTENT_DRIVER_REQUIRED",
+              });
+            }
+            if (!record.leaseId) return send(response, 409, { error: "quarantine has no linked lease to clean up" });
+            const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+            const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
+            const result = await manager.retryCleanup({ leaseId: record.leaseId, actor });
+            return send(response, result.released ? 200 : 409, result);
           }
           return send(response, 404, { error: "not found" });
         } catch (error) {

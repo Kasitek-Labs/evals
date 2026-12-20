@@ -514,4 +514,240 @@ describe("release API", () => {
       await new Promise((resolve) => probeServer.close(() => resolve()));
     }
   }, 120_000);
+
+  it("exposes environment-host lifecycle routes with workspace scoping and fail-closed persistent retries", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const future = "2027-01-01T00:00:00.000Z";
+    const past = "2025-12-31T00:00:00.000Z";
+    const lease = (overrides) => ({
+      schemaVersion: "1.0",
+      id: "api-lease-1",
+      workspaceId: "local",
+      environmentId: "env-api",
+      environmentRevision: 1,
+      lifecycle: "connected",
+      executionId: "api-exec-1",
+      jobId: "job-1",
+      arm: "candidate",
+      attempt: 1,
+      leaseEpoch: 1,
+      owner: "api-tester",
+      scopeId: "api-scope-1",
+      provider: "connected",
+      phase: "reserved",
+      acquiredAt: now,
+      heartbeatAt: now,
+      expiresAt: future,
+      resources: [],
+      cleanupStatus: "pending",
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    });
+    const activeLease = lease({ id: "api-lease-1" });
+    const expiredLease = lease({ id: "api-lease-2", executionId: "api-exec-2", scopeId: "api-scope-2", expiresAt: past });
+    const failedLease = lease({
+      id: "api-lease-3",
+      executionId: "api-exec-3",
+      scopeId: "api-scope-3",
+      phase: "failed",
+      cleanupStatus: "failed",
+      error: "cleanup failed",
+      resources: [{
+        id: "api-res-1",
+        kind: "container",
+        provider: "connected",
+        resourceId: "api-container-1",
+        scopeId: "api-scope-3",
+        owned: true,
+        createdAt: now,
+        cleanupStatus: "failed",
+      }],
+    });
+    const otherWorkspaceLease = lease({ id: "api-lease-other", workspaceId: "other-workspace", scopeId: "api-scope-other" });
+    const quarantine = {
+      id: "api-quarantine-1",
+      workspaceId: "local",
+      provider: "connected",
+      resourceId: "connected:api-scope-3",
+      scopeId: "api-scope-3",
+      leaseId: "api-lease-3",
+      reason: "cleanup failed",
+      status: "active",
+      cleanupVerified: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const persistentQuarantine = {
+      id: "api-quarantine-persistent",
+      workspaceId: "local",
+      provider: "persistent:api-server",
+      resourceId: "api-server",
+      scopeId: "api-scope-p",
+      reason: "reset failed",
+      status: "active",
+      cleanupVerified: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const foreignQuarantine = { ...quarantine, id: "api-quarantine-other", workspaceId: "other-workspace" };
+    const store = await core.createEvalStore({ path: dbPath, forceLocal: true, databaseUrl: null });
+    try {
+      for (const entry of [activeLease, expiredLease, failedLease, otherWorkspaceLease]) await store.saveEnvironmentLease(entry);
+      for (const entry of [quarantine, persistentQuarantine, foreignQuarantine]) await store.saveEnvironmentQuarantine(entry);
+    } finally {
+      await store.close();
+    }
+
+    const inventory = await json("/api/environment-host/inventory?workspace=local");
+    expect(inventory.response.status).toBe(200);
+    expect(inventory.body.inventory.totalLeases).toBe(3);
+    expect(inventory.body.inventory.quarantines.map((entry) => entry.id).sort()).toEqual([
+      "api-quarantine-1",
+      "api-quarantine-persistent",
+    ]);
+
+    const listed = await json("/api/environment-host/leases?workspace=local&execution=api-exec-1");
+    expect(listed.response.status).toBe(200);
+    expect(listed.body.leases.map((entry) => entry.id)).toEqual(["api-lease-1"]);
+    const filtered = await json("/api/environment-host/leases?workspace=local&phase=failed");
+    expect(filtered.body.leases.map((entry) => entry.id)).toEqual(["api-lease-3"]);
+
+    const shown = await json("/api/environment-host/leases/api-lease-1?workspace=local");
+    expect(shown.response.status).toBe(200);
+    expect(shown.body.lease.id).toBe("api-lease-1");
+    const hidden = await json("/api/environment-host/leases/api-lease-other?workspace=local");
+    expect(hidden.response.status).toBe(404);
+    const unknown = await json("/api/environment-host/leases/missing?workspace=local");
+    expect(unknown.response.status).toBe(404);
+
+    const fenced = await post("/api/environment-host/leases/api-lease-1/cancel?workspace=local", { epoch: 99, actor: "api-tester" });
+    expect(fenced.response.status).toBe(409);
+    expect(fenced.body.code).toBe("ENVIRONMENT_LEASE_FENCED");
+    const crossCancel = await post("/api/environment-host/leases/api-lease-other/cancel?workspace=local", { actor: "api-tester" });
+    expect(crossCancel.response.status).toBe(404);
+    const cancelled = await post("/api/environment-host/leases/api-lease-1/cancel?workspace=local", { epoch: 1, actor: "api-tester", reason: "operator stop" });
+    expect(cancelled.response.status).toBe(200);
+    expect(cancelled.body.lease).toMatchObject({ phase: "released", cleanupStatus: "not_owned" });
+
+    const crossRetry = await post("/api/environment-host/leases/api-lease-other/retry-cleanup?workspace=local", { actor: "api-tester" });
+    expect(crossRetry.response.status).toBe(404);
+    const retriedLease = await post("/api/environment-host/leases/api-lease-3/retry-cleanup?workspace=local", { actor: "api-tester" });
+    expect(retriedLease.response.status).toBe(200);
+    expect(retriedLease.body).toMatchObject({ released: true, lease: { id: "api-lease-3", phase: "released" } });
+
+    const quarantines = await json("/api/environment-host/quarantines?workspace=local&status=active");
+    expect(quarantines.response.status).toBe(200);
+    expect(quarantines.body.quarantines.map((entry) => entry.id).sort()).toEqual([
+      "api-quarantine-1",
+      "api-quarantine-persistent",
+    ]);
+    const quarantineShown = await json("/api/environment-host/quarantines/api-quarantine-1?workspace=local");
+    expect(quarantineShown.response.status).toBe(200);
+    expect(quarantineShown.body.quarantine.leaseId).toBe("api-lease-3");
+    const quarantineForeign = await json("/api/environment-host/quarantines/api-quarantine-other?workspace=local");
+    expect(quarantineForeign.response.status).toBe(404);
+    const persistentRetry = await post("/api/environment-host/quarantines/api-quarantine-persistent/retry-reset?workspace=local", { actor: "api-tester" });
+    expect(persistentRetry.response.status).toBe(409);
+    expect(persistentRetry.body.code).toBe("PERSISTENT_DRIVER_REQUIRED");
+    const quarantineRetry = await post("/api/environment-host/quarantines/api-quarantine-1/retry-reset?workspace=local", { actor: "api-tester" });
+    expect(quarantineRetry.response.status).toBe(200);
+    expect(quarantineRetry.body).toMatchObject({ released: true });
+
+    const reconciled = await post("/api/environment-host/reconcile?workspace=local", { workspaceId: "local", actor: "api-tester" });
+    expect(reconciled.response.status).toBe(200);
+    expect(reconciled.body.result.releasedLeaseIds).toContain("api-lease-2");
+    expect(reconciled.body.result.leakedResources).toEqual([]);
+  }, 120_000);
+
+  it("honors EVALS_HOST_CAPABILITIES_FILE and EVALS_HOST_BINDINGS_FILE overrides for previews", async () => {
+    const capabilitiesPath = join(root, "override-capabilities.json");
+    const bindingsPath = join(root, "override-bindings.json");
+    await writeFile(capabilitiesPath, JSON.stringify({
+      capabilities: [{
+        runnerId: "runner-override",
+        placement: "private",
+        workspaceId: "local",
+        lifecycles: ["ephemeral"],
+        adapters: ["nexus-agent-server"],
+        capabilities: ["streaming"],
+        available: true,
+        resetModes: ["fresh"],
+        approvedImages: ["sha256:override1111"],
+        approvedRuntimeRefs: ["ghcr.io/kasitek/evals-runtime:override"],
+        approvedConnections: [],
+        availableSecretRefs: [],
+        maxConcurrency: 1,
+      }],
+    }), "utf8");
+    await writeFile(bindingsPath, JSON.stringify({
+      bindings: [{
+        schemaVersion: "1.0",
+        environmentId: "env-override",
+        environmentRevision: 1,
+        runnerId: "runner-override",
+        adapter: "nexus-agent-server",
+        imageDigest: "sha256:override1111",
+        secretRefs: [],
+        approved: true,
+      }],
+    }), "utf8");
+    const previousCapabilities = process.env.EVALS_HOST_CAPABILITIES_FILE;
+    const previousBindings = process.env.EVALS_HOST_BINDINGS_FILE;
+    process.env.EVALS_HOST_CAPABILITIES_FILE = capabilitiesPath;
+    process.env.EVALS_HOST_BINDINGS_FILE = bindingsPath;
+    try {
+      const createdEnv = await post("/api/environments", {
+        workspaceId: "local",
+        actor: "api-tester",
+        definition: {
+          schemaVersion: "1.0",
+          id: "env-override",
+          name: "Override environment",
+          workspaceId: "local",
+          lifecycle: "ephemeral",
+          adapter: { id: "nexus-agent-server", capabilities: ["streaming"] },
+          runtimeRef: "ghcr.io/kasitek/evals-runtime:override",
+          runtimeDigest: "sha256:override1111",
+          reset: { mode: "fresh" },
+          retention: { mode: "destroy-on-completion" },
+          policy: { network: "none", isolation: "container", tools: [] },
+        },
+      });
+      expect(createdEnv.response.status).toBe(201);
+      const plan = await post("/api/regression-plans", {
+        schemaVersion: "1.0",
+        id: "env-override-plan",
+        name: "Override plan",
+        comparisonMode: "platform-release",
+        profiles: [{ profileId: "env-api-agent", profileRevision: 1, suites: ["api-suite"] }],
+        baselineSource: { mode: "none" },
+        target: {
+          targetId: "fixture",
+          build: { buildId: "override-new", components: { agents: "1.0.0" } },
+          baselineBuild: { buildId: "override-old", components: { agents: "1.0.0" } },
+        },
+        environment: { id: "env-override", revision: 1, runnerId: "runner-override" },
+        concurrency: 1,
+        repetitions: 1,
+        maxCostUsd: 1,
+        gateRules: { ...core.normalizeGateRules() },
+        actor: "api-tester",
+      });
+      expect(plan.response.status).toBe(201);
+      const preview = await post("/api/regression-plans/preview", { id: "env-override-plan" });
+      expect(preview.response.status).toBe(200);
+      expect(preview.body.preview.ok).toBe(true);
+      expect(preview.body.preview.environment.runner).toEqual({ runnerId: "runner-override", placement: "private" });
+      const preflight = await post("/api/environments/preflight", { id: "env-override", workspaceId: "local" });
+      expect(preflight.response.status).toBe(200);
+      expect(preflight.body.ok).toBe(true);
+      expect(preflight.body.compatibleRunners).toEqual(["runner-override"]);
+    } finally {
+      if (previousCapabilities === undefined) delete process.env.EVALS_HOST_CAPABILITIES_FILE;
+      else process.env.EVALS_HOST_CAPABILITIES_FILE = previousCapabilities;
+      if (previousBindings === undefined) delete process.env.EVALS_HOST_BINDINGS_FILE;
+      else process.env.EVALS_HOST_BINDINGS_FILE = previousBindings;
+    }
+  }, 120_000);
 });

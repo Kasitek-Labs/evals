@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SqliteEvalStore } from "@kasitek/evals-core";
 import { main } from "../src/cli.js";
 
 const logs: string[] = [];
@@ -276,5 +277,153 @@ describe("evals CLI environment workflow", () => {
     expect(lastJson<{ data: { environments: unknown[] } }>().data.environments).toEqual([]);
     expect(await main(["environment", "list", "--include-archived", "--db", db, "--json"])).toBe(0);
     expect(lastJson<{ data: { environments: Array<{ id: string; status: string }> } }>().data.environments[0]).toMatchObject({ id: "env-cli", status: "archived" });
+  });
+
+  it("lists, inspects, cancels, reconciles, inventories and retries cleanup/quarantine with workspace scoping", async () => {
+    const dir = await tempDir();
+    const db = join(dir, "evals.db");
+    const now = "2026-01-01T00:00:00.000Z";
+    const past = "2025-12-31T00:00:00.000Z";
+    const future = "2027-01-01T00:00:00.000Z";
+    function lease(overrides: Record<string, unknown>) {
+      return {
+        schemaVersion: "1.0" as const,
+        id: "lease-1",
+        workspaceId: "ws-test",
+        environmentId: "env-connected",
+        environmentRevision: 1,
+        lifecycle: "connected" as const,
+        executionId: "exec-1",
+        jobId: "job-1",
+        arm: "candidate" as const,
+        attempt: 1,
+        leaseEpoch: 1,
+        owner: "cli-tester",
+        scopeId: "scope-1",
+        provider: "connected",
+        phase: "reserved" as const,
+        acquiredAt: now,
+        heartbeatAt: now,
+        expiresAt: future,
+        resources: [],
+        cleanupStatus: "pending" as const,
+        createdAt: now,
+        updatedAt: now,
+        ...overrides,
+      };
+    }
+    const lease1 = lease({ id: "lease-1" });
+    const lease2 = lease({ id: "lease-2", executionId: "exec-2", scopeId: "scope-2", expiresAt: past });
+    const lease3 = lease({
+      id: "lease-3",
+      phase: "failed",
+      cleanupStatus: "failed",
+      error: "cleanup failed",
+      resources: [{
+        id: "res-failed",
+        kind: "container",
+        provider: "connected",
+        resourceId: "container-failed",
+        scopeId: "scope-3",
+        owned: true,
+        createdAt: now,
+        cleanupStatus: "failed",
+      }],
+    });
+    const foreignLease = lease({ id: "lease-other", workspaceId: "ws-other", scopeId: "scope-other" });
+    const quarantine1 = {
+      id: "quarantine-1",
+      workspaceId: "ws-test",
+      provider: "connected",
+      resourceId: "connected:scope-3",
+      scopeId: "scope-3",
+      leaseId: "lease-3",
+      reason: "cleanup failed",
+      status: "active" as const,
+      cleanupVerified: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const persistentQuarantine = {
+      id: "quarantine-persistent",
+      workspaceId: "ws-test",
+      provider: "persistent:server-1",
+      resourceId: "server-1",
+      scopeId: "scope-p",
+      reason: "reset failed",
+      status: "active" as const,
+      cleanupVerified: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const foreignQuarantine = { ...quarantine1, id: "quarantine-other", workspaceId: "ws-other" };
+    const store = new SqliteEvalStore({ path: db });
+    await store.init();
+    for (const entry of [lease1, lease2, lease3, foreignLease]) await store.saveEnvironmentLease(entry);
+    for (const entry of [quarantine1, persistentQuarantine, foreignQuarantine]) await store.saveEnvironmentQuarantine(entry);
+    await store.close();
+
+    clearLogs();
+    expect(await main(["environment", "leases", "--db", db, "--json"])).toBe(0);
+    const leases = lastJson<{ data: { leases: Array<{ id: string }> } }>().data.leases;
+    expect(leases.map((entry) => entry.id).sort()).toEqual(["lease-1", "lease-2", "lease-3"]);
+
+    clearLogs();
+    expect(await main(["environment", "leases", "--phase", "reserved", "--db", db, "--json"])).toBe(0);
+    expect(lastJson<{ data: { leases: Array<{ id: string }> } }>().data.leases.map((entry) => entry.id).sort()).toEqual(["lease-1", "lease-2"]);
+
+    clearLogs();
+    expect(await main(["environment", "lease", "lease-1", "--db", db, "--json"])).toBe(0);
+    expect(lastJson<{ data: { lease: { id: string; workspaceId: string } } }>().data.lease).toMatchObject({ id: "lease-1", workspaceId: "ws-test" });
+    await expect(main(["environment", "lease", "lease-other", "--db", db, "--json"])).rejects.toThrow("environment lease not found");
+
+    clearLogs();
+    await expect(main(["environment", "lease-cancel", "lease-1", "--epoch", "99", "--db", db, "--json"]))
+      .rejects.toMatchObject({ code: "ENVIRONMENT_LEASE_FENCED" });
+    await expect(main(["environment", "lease-cancel", "lease-other", "--db", db, "--json"]))
+      .rejects.toThrow("environment lease not found");
+    clearLogs();
+    expect(await main(["environment", "lease-cancel", "lease-1", "--epoch", "1", "--reason", "operator stop", "--db", db, "--json"])).toBe(0);
+    const cancelled = lastJson<{ ok: boolean; data: { lease: { phase: string; cleanupStatus: string; error?: string } } }>();
+    expect(cancelled.ok).toBe(true);
+    expect(cancelled.data.lease).toMatchObject({ phase: "released", cleanupStatus: "not_owned", error: "operator stop" });
+
+    clearLogs();
+    expect(await main(["environment", "inventory", "--db", db, "--json"])).toBe(1);
+    const inventory = lastJson<{ ok: boolean; data: { totalLeases: number; leakedResources: Array<{ resourceId: string }>; quarantines: Array<{ id: string }> } }>();
+    expect(inventory.ok).toBe(true);
+    expect(inventory.data.totalLeases).toBe(3);
+    expect(inventory.data.leakedResources.map((entry) => entry.resourceId)).toEqual(["container-failed"]);
+    expect(inventory.data.quarantines.map((entry) => entry.id).sort()).toEqual(["quarantine-1", "quarantine-persistent"]);
+
+    clearLogs();
+    expect(await main(["environment", "quarantine", "list", "--status", "active", "--db", db, "--json"])).toBe(0);
+    expect(lastJson<{ data: { quarantines: Array<{ id: string }> } }>().data.quarantines.map((entry) => entry.id).sort()).toEqual(["quarantine-1", "quarantine-persistent"]);
+    clearLogs();
+    expect(await main(["environment", "quarantine", "show", "quarantine-1", "--db", db, "--json"])).toBe(0);
+    expect(lastJson<{ data: { quarantine: { leaseId: string } } }>().data.quarantine.leaseId).toBe("lease-3");
+    await expect(main(["environment", "quarantine", "show", "quarantine-other", "--db", db, "--json"])).rejects.toThrow("environment quarantine not found");
+    await expect(main(["environment", "quarantine", "retry-reset", "quarantine-persistent", "--db", db, "--json"]))
+      .rejects.toThrow("host-injected persistent-server driver");
+
+    clearLogs();
+    expect(await main(["environment", "quarantine", "retry-reset", "quarantine-1", "--db", db, "--json"])).toBe(0);
+    const retried = lastJson<{ ok: boolean; data: { released: boolean; lease: { id: string; phase: string } } }>();
+    expect(retried.ok).toBe(true);
+    expect(retried.data.released).toBe(true);
+    expect(retried.data.lease).toMatchObject({ id: "lease-3", phase: "released" });
+
+    clearLogs();
+    expect(await main(["environment", "reconcile", "--db", db, "--json"])).toBe(0);
+    const reconciled = lastJson<{ ok: boolean; data: { releasedLeaseIds: string[]; leakedResources: unknown[] } }>();
+    expect(reconciled.ok).toBe(true);
+    expect(reconciled.data.releasedLeaseIds).toContain("lease-2");
+    expect(reconciled.data.leakedResources).toEqual([]);
+
+    clearLogs();
+    expect(await main(["environment", "inventory", "--db", db, "--json"])).toBe(0);
+    expect(lastJson<{ data: { leakedResources: unknown[] } }>().data.leakedResources).toEqual([]);
+    await expect(main(["environment", "lease-retry-cleanup", "lease-other", "--db", db, "--json"]))
+      .rejects.toThrow("environment lease not found");
   });
 });
