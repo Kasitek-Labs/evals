@@ -199,6 +199,31 @@ async function profileSuiteId(root, profileId) {
   return detail.suite?.id ?? null;
 }
 
+async function resolveActiveBaselineForScope(store, scopeKey) {
+  const direct = await store.getActiveBaseline(scopeKey);
+  if (direct) return direct;
+  const alias = /^suite:(.+)$/.exec(scopeKey);
+  if (!alias) return undefined;
+  const baselines = await store.listBaselines({ suiteId: alias[1], limit: 1000 });
+  return baselines.find((record) => record.isActive);
+}
+
+async function baselineHistoryForScope(store, scopeKey) {
+  const history = await core.baselineHistory(store, scopeKey);
+  const alias = /^suite:(.+)$/.exec(scopeKey);
+  if (!alias || history.baselines.length > 0) return history;
+  const baselines = await store.listBaselines({ suiteId: alias[1], limit: 1000 });
+  if (baselines.length === 0) return history;
+  const scopeKeys = new Set(baselines.map((record) => record.scopeKey));
+  const events = (await store.listBaselineEvents()).filter((event) => scopeKeys.has(event.scopeKey));
+  return {
+    scopeKey,
+    active: baselines.find((record) => record.isActive) ?? null,
+    baselines,
+    events,
+  };
+}
+
 async function resolveRunRef(store, resultsDir, ref) {
   let record = await store.getRun(ref);
   if (!record) {
@@ -1546,7 +1571,7 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         const scopeKeyParam = url.searchParams.get("scopeKey");
         if (scopeKeyParam) {
-          const history = await core.baselineHistory(store, scopeKeyParam);
+          const history = await baselineHistoryForScope(store, scopeKeyParam);
           return send(response, 200, { ...history, baselines: history.baselines, active: history.active, history: history.baselines });
         }
         const all = url.searchParams.get("all") === "1";
@@ -1555,7 +1580,7 @@ export function createEvalsServer(options = {}) {
         const scoped = all
           ? records
           : suiteId
-            ? records.filter((record) => record.scopeKey === `suite:${suiteId}`)
+            ? records
             : records.filter((record) => record.scopeKey.startsWith("suite:"));
         const active = all ? (records.find((record) => record.isActive) ?? null) : (scoped.find((record) => record.isActive) ?? null);
         return send(response, 200, { baselines: scoped, active, history: scoped });
@@ -3629,9 +3654,11 @@ export function createEvalsServer(options = {}) {
           let scope = scopeFromInput(input, true);
           const scopeKey = input.scopeKey ? String(input.scopeKey) : "";
           let simpleActive = null;
+          let resolvedScopeKey = scopeKey;
           if (!scope && scopeKey) {
-            const active = await store.getActiveBaseline(scopeKey);
+            const active = await resolveActiveBaselineForScope(store, scopeKey);
             if (!active) return send(response, 404, { error: "no active baseline exists for this scope" });
+            resolvedScopeKey = active.scopeKey;
             scope = core.baselineScopeFromRecord(active);
             if (!scope) simpleActive = active;
           }
@@ -3639,7 +3666,7 @@ export function createEvalsServer(options = {}) {
             const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
             const reason = String(input.reason ?? "");
             if (!reason.trim()) return send(response, 400, { error: "reason is required" });
-            const history = await store.listBaselines({ scopeKey, limit: 1000 });
+            const history = await store.listBaselines({ scopeKey: resolvedScopeKey, limit: 1000 });
             const target = input.toBaselineId
               ? history.find((entry) => entry.id === String(input.toBaselineId))
               : input.toRunId
@@ -3655,7 +3682,7 @@ export function createEvalsServer(options = {}) {
               return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "Active baseline changed concurrently" } });
             }
             const baseline = await store.setBaseline({
-              scopeKey,
+              scopeKey: resolvedScopeKey,
               suiteId: simpleActive.suiteId,
               runId: target.runId,
               label: target.label,
@@ -3687,13 +3714,13 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         const scopeKey = url.searchParams.get("scopeKey");
         if (!scopeKey) return send(response, 400, { error: "scopeKey is required" });
-        return send(response, 200, await core.baselineHistory(store, scopeKey));
+        return send(response, 200, await baselineHistoryForScope(store, scopeKey));
       }
       if (url.pathname === "/api/baselines/show" && request.method === "GET") {
         const store = await getStore();
         const scopeKey = url.searchParams.get("scopeKey");
         if (scopeKey) {
-          return send(response, 200, await core.baselineHistory(store, scopeKey));
+          return send(response, 200, await baselineHistoryForScope(store, scopeKey));
         }
         const scope = scopeFromInput(Object.fromEntries(url.searchParams.entries()), true);
         if (!scope) return send(response, 400, { error: "scopeKey or a complete scope is required" });

@@ -237,6 +237,13 @@ describe("release API", () => {
     const history = await json(`/api/baselines/history?scopeKey=${encodeURIComponent(scopeKey)}`);
     expect(history.body.active.runId).toBe(runsA[0].runId);
     expect(history.body.events.map((event) => event.action)).toEqual(["rolled_back", "promoted", "initial_approval"]);
+    const suiteHistory = await json("/api/baselines/history?scopeKey=suite%3Aapi-suite");
+    expect(suiteHistory.body.active.runId).toBe(runsA[0].runId);
+    expect(suiteHistory.body.baselines.length).toBeGreaterThanOrEqual(2);
+    expect(suiteHistory.body.events.some((event) => event.reason === "restore build A")).toBe(true);
+    const suiteBaselines = await json("/api/baselines?suite=api-suite");
+    expect(suiteBaselines.body.active.runId).toBe(runsA[0].runId);
+    expect(suiteBaselines.body.baselines.length).toBeGreaterThanOrEqual(2);
 
     // Plan execution via API: launch asynchronously, wait, inspect gate verdict and idempotency.
     const launched = await post("/api/plan-executions", { planId: "api-plan", actor: "api-tester", idempotencyKey: "api-idem" });
@@ -267,6 +274,16 @@ describe("release API", () => {
 
     const rejectedTarget = await post("/api/plan-executions", { planId: "api-plan", target: "/etc/passwd" });
     expect(rejectedTarget.response.status).toBe(400);
+
+    const aliasRollback = await post("/api/baselines/rollback", {
+      scopeKey: "suite:api-suite",
+      actor: "api-tester",
+      reason: "alias rollback",
+      toBaselineId: promoted.body.baseline.id,
+      expectedActiveId: rolledBack.body.baseline.id,
+    });
+    expect(aliasRollback.response.status, JSON.stringify(aliasRollback.body)).toBe(200);
+    expect(aliasRollback.body.baseline.runId).toBe(runsB[0].runId);
 
     // Regression triage routes.
     const store = await core.createEvalStore({ path: dbPath });
