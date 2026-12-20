@@ -214,6 +214,7 @@ function sendApiError(response, error) {
   const payload = { error: message };
   if (error && typeof error === "object") {
     if (Array.isArray(error.blockers) && error.blockers.length) payload.blockers = error.blockers;
+    if (Array.isArray(error.issues) && error.issues.length) payload.issues = error.issues;
     if (error.code) payload.code = error.code;
   }
   return send(response, apiErrorStatus(error), payload);
