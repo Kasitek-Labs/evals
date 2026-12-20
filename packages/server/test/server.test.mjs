@@ -1785,6 +1785,59 @@ describe("EVL-26 standalone cockpit completion", () => {
     expect(cliStep.detail).toContain("evals report");
   });
 
+  it("authors, reads, updates and deletes direct server targets without exposing API keys", async () => {
+    const id = `evl26-target-${Date.now()}`;
+    const created = await json("/api/targets", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        target: {
+          id,
+          title: "EVL26 HTTP target",
+          adapter: "http-json",
+          baseUrl: "https://agent.example.test/respond",
+          apiKey: "sentinel-target-key",
+          request: { method: "POST", path: "/respond", bodyTemplate: { prompt: "{{prompt}}" } },
+          response: { outputPath: "output" },
+        },
+      }),
+    });
+    expect(created.response.status).toBe(201);
+    expect(created.body.target.path).toBe(`targets/${id}.yaml`);
+
+    const detail = await json(`/api/targets/${id}`);
+    expect(detail.response.status).toBe(200);
+    expect(detail.body.config.baseUrl).toBe("https://agent.example.test/respond");
+    expect(detail.body.config.hasApiKey).toBe(true);
+    expect(JSON.stringify(detail.body)).not.toContain("sentinel-target-key");
+
+    const updated = await json(`/api/targets/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        target: {
+          title: "EVL26 HTTP target edited",
+          adapter: "http-json",
+          baseUrl: "https://agent2.example.test/respond",
+          request: { method: "POST" },
+          response: { outputPath: "answer" },
+        },
+      }),
+    });
+    expect(updated.response.status).toBe(200);
+    expect(updated.body.target.title).toBe("EVL26 HTTP target edited");
+    const detailAfter = await json(`/api/targets/${id}`);
+    expect(detailAfter.body.config.baseUrl).toBe("https://agent2.example.test/respond");
+    expect(detailAfter.body.config.hasApiKey).toBe(true);
+    expect(JSON.stringify(detailAfter.body)).not.toContain("sentinel-target-key");
+
+    const deleted = await json(`/api/targets/${id}`, { method: "DELETE" });
+    expect(deleted.response.status).toBe(200);
+    expect(deleted.body.deleted).toBe(true);
+    const missing = await json(`/api/targets/${id}`);
+    expect(missing.response.status).toBe(404);
+  });
+
   it("previews target capabilities and blocks required tool assertions the target cannot satisfy", async () => {
     const blocked = await json("/api/targets/preview", {
       method: "POST",

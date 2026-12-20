@@ -41,6 +41,39 @@ function inside(base, candidate) {
   return path === root || path.startsWith(`${root}${sep}`);
 }
 
+function normalizeTargetPayload(input) {
+  const raw = input.target && typeof input.target === "object" ? input.target : input;
+  const config = Object.fromEntries(Object.entries(raw).filter(([key]) => TARGET_CONFIG_KEYS.has(key)));
+  if (typeof config.id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(config.id)) {
+    return { error: "id must match ^[a-z0-9][a-z0-9._-]{0,119}$" };
+  }
+  if (typeof config.title !== "string" || !config.title.trim() || config.title.length > 200) {
+    return { error: "title is required" };
+  }
+  if (!Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_CAPABILITIES, config.adapter)) {
+    return { error: "adapter must be fixture, agent-server, http-json, cli-process, or model-direct" };
+  }
+  if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
+    return { error: `${config.adapter} requires baseUrl` };
+  }
+  if (config.adapter === "agent-server" && !config.agentId) {
+    return { error: "agent-server requires agentId" };
+  }
+  if (config.adapter === "cli-process" && !config.command) {
+    return { error: "cli-process requires command" };
+  }
+  if (config.adapter === "model-direct" && (!config.model || !["openai", "anthropic"].includes(config.provider))) {
+    return { error: "model-direct requires model and provider (openai or anthropic)" };
+  }
+  return { config };
+}
+
+function publicTargetConfig(config) {
+  if (!config || typeof config !== "object") return {};
+  const { apiKey, ...rest } = config;
+  return { ...rest, hasApiKey: Boolean(apiKey) };
+}
+
 async function jsonFile(path) {
   return JSON.parse(await readFile(path, "utf8"));
 }
@@ -1331,29 +1364,9 @@ export function createEvalsServer(options = {}) {
       if (url.pathname === "/api/targets" && request.method === "GET") return send(response, 200, { targets: await listTargetsFor(root, url.searchParams.get("enriched") === "1") });
       if (url.pathname === "/api/targets" && request.method === "POST") {
         const input = await body(request);
-        const raw = input.target && typeof input.target === "object" ? input.target : input;
-        const config = Object.fromEntries(Object.entries(raw).filter(([key]) => TARGET_CONFIG_KEYS.has(key)));
-        if (typeof config.id !== "string" || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(config.id)) {
-          return send(response, 400, { error: "id must match ^[a-z0-9][a-z0-9._-]{0,119}$" });
-        }
-        if (typeof config.title !== "string" || !config.title.trim() || config.title.length > 200) {
-          return send(response, 400, { error: "title is required" });
-        }
-        if (!Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_CAPABILITIES, config.adapter)) {
-          return send(response, 400, { error: "adapter must be fixture, agent-server, http-json, cli-process, or model-direct" });
-        }
-        if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
-          return send(response, 400, { error: `${config.adapter} requires baseUrl` });
-        }
-        if (config.adapter === "agent-server" && !config.agentId) {
-          return send(response, 400, { error: "agent-server requires agentId" });
-        }
-        if (config.adapter === "cli-process" && !config.command) {
-          return send(response, 400, { error: "cli-process requires command" });
-        }
-        if (config.adapter === "model-direct" && (!config.model || !["openai", "anthropic"].includes(config.provider))) {
-          return send(response, 400, { error: "model-direct requires model and provider (openai or anthropic)" });
-        }
+        const normalized = normalizeTargetPayload(input);
+        if (normalized.error) return send(response, 400, { error: normalized.error });
+        const config = normalized.config;
         const existing = (await listTargetsFor(root)).find((target) => target.id === config.id);
         if (existing) return send(response, 409, { error: `target ${config.id} already exists` });
         const targetPath = join(root, "targets", `${config.id}.yaml`);
@@ -1371,6 +1384,63 @@ export function createEvalsServer(options = {}) {
             example: false,
           },
         });
+      }
+      if (url.pathname.startsWith("/api/targets/") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
+        const entry = (await listTargetsFor(root, true)).find((target) => target.id === id);
+        if (!entry?.path) return send(response, 404, { error: "target not found" });
+        const targetAbs = resolve(root, entry.path);
+        if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+        try {
+          const config = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+          return send(response, 200, { target: entry, config: publicTargetConfig(config) });
+        } catch (error) {
+          return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      if (url.pathname.startsWith("/api/targets/") && request.method === "PUT") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
+        const entry = (await listTargetsFor(root)).find((target) => target.id === id);
+        if (!entry?.path) return send(response, 404, { error: "target not found" });
+        const targetAbs = resolve(root, entry.path);
+        if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+        const input = await body(request);
+        const raw = input.target && typeof input.target === "object" ? input.target : input;
+        let existingConfig = {};
+        try {
+          existingConfig = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+        } catch {
+          existingConfig = {};
+        }
+        const merged = { ...raw, id };
+        if (!Object.prototype.hasOwnProperty.call(merged, "apiKey") && typeof existingConfig.apiKey === "string") {
+          merged.apiKey = existingConfig.apiKey;
+        }
+        const normalized = normalizeTargetPayload({ target: merged });
+        if (normalized.error) return send(response, 400, { error: normalized.error });
+        const config = normalized.config;
+        await mkdir(dirname(targetAbs), { recursive: true });
+        await writeFile(targetAbs, stringifyYaml(config), "utf8");
+        return send(response, 200, {
+          target: {
+            path: entry.path,
+            id: config.id,
+            title: config.title,
+            adapter: config.adapter,
+            capabilities: TARGET_ADAPTER_CAPABILITIES[config.adapter],
+            internal: config.adapter === "fixture",
+            example: Boolean(entry.example),
+          },
+        });
+      }
+      if (url.pathname.startsWith("/api/targets/") && request.method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
+        const entry = (await listTargetsFor(root)).find((target) => target.id === id);
+        if (!entry?.path) return send(response, 404, { error: "target not found" });
+        const targetAbs = resolve(root, entry.path);
+        if (!inside(join(root, "targets"), targetAbs)) return send(response, 400, { error: "target is outside the allowed directory" });
+        await rm(targetAbs, { force: true });
+        return send(response, 200, { ok: true, deleted: true, id });
       }
 
       if (url.pathname === "/api/targets/preview" && request.method === "POST") {
