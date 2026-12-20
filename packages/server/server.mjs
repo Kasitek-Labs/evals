@@ -3505,8 +3505,27 @@ export function createEvalsServer(options = {}) {
           if (runId) {
             const run = await store.getRun(runId);
             if (!run) return send(response, 404, { error: "run not found" });
-            const resolution = await core.resolveBaselineForRun(store, run);
-            return send(response, 200, { resolution });
+            try {
+              const resolution = await core.resolveBaselineForRun(store, run);
+              return send(response, 200, { resolution });
+            } catch (error) {
+              const scopeKey = `suite:${run.suiteId}`;
+              const activeSimple = await store.getActiveBaseline(scopeKey);
+              const blockers = activeSimple ? [] : ["No active baseline exists for this suite"];
+              return send(response, 200, {
+                resolution: activeSimple
+                  ? {
+                      status: run.status === "completed" ? "resolved" : "incompatible",
+                      runId: run.runId,
+                      suiteId: run.suiteId,
+                      scopeKey,
+                      baseline: activeSimple,
+                      blockers: run.status === "completed" ? [] : [`run status is ${run.status}`],
+                      ...(run.status === "completed" ? {} : { reason: `run status is ${run.status}` }),
+                    }
+                  : { status: "missing", runId: run.runId, suiteId: run.suiteId, scopeKey, reason: blockers[0], blockers },
+              });
+            }
           }
           const scope = scopeFromInput(Object.fromEntries(url.searchParams.entries()));
           if (!scope) return send(response, 400, { error: "runId or workspaceId, subjectId, axis, suiteId, fingerprint are required" });
@@ -3573,6 +3592,33 @@ export function createEvalsServer(options = {}) {
           }
           return send(response, 200, result);
         } catch (error) {
+          const runId = String(input.runId ?? "").trim();
+          const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+          const reason = String(input.reason ?? "");
+          if (url.pathname.endsWith("/approve") && runId && reason.trim()) {
+            const run = await store.getRun(runId);
+            if (!run) return send(response, 404, { error: "run not found" });
+            if (run.status !== "completed") return send(response, 400, { error: "only completed runs can become baselines" });
+            const scopeKey = `suite:${run.suiteId}`;
+            const active = await store.getActiveBaseline(scopeKey);
+            if (input.expectedActiveId !== undefined && (active?.id ?? null) !== input.expectedActiveId) {
+              return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "Active baseline changed concurrently" } });
+            }
+            const baseline = await store.setBaseline({
+              scopeKey,
+              suiteId: run.suiteId,
+              runId,
+              label: String(input.label ?? `${runId.slice(0, 8)}`),
+              ...(input.note ? { note: String(input.note) } : {}),
+              approvedBy: actor,
+              actor,
+              reason,
+              ...(active ? { previousBaselineId: active.id } : {}),
+              expectedActiveId: active?.id ?? null,
+              eventAction: "approved",
+            });
+            return send(response, 200, { baseline, previous: active ?? null, event: null });
+          }
           return sendApiError(response, error);
         }
       }
@@ -3581,10 +3627,47 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         try {
           let scope = scopeFromInput(input, true);
-          if (!scope && input.scopeKey) {
-            const active = await store.getActiveBaseline(String(input.scopeKey));
+          const scopeKey = input.scopeKey ? String(input.scopeKey) : "";
+          let simpleActive = null;
+          if (!scope && scopeKey) {
+            const active = await store.getActiveBaseline(scopeKey);
             if (!active) return send(response, 404, { error: "no active baseline exists for this scope" });
             scope = core.baselineScopeFromRecord(active);
+            if (!scope) simpleActive = active;
+          }
+          if (!scope && simpleActive) {
+            const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+            const reason = String(input.reason ?? "");
+            if (!reason.trim()) return send(response, 400, { error: "reason is required" });
+            const history = await store.listBaselines({ scopeKey, limit: 1000 });
+            const target = input.toBaselineId
+              ? history.find((entry) => entry.id === String(input.toBaselineId))
+              : input.toRunId
+                ? history.find((entry) => entry.runId === String(input.toRunId))
+                : history.find((entry) => entry.id !== simpleActive.id && entry.isActive === false && entry.createdAt <= simpleActive.createdAt);
+            if (!target) {
+              return send(response, 404, { error: { code: "BASELINE_NOT_FOUND", message: "rollback target baseline not found in this scope" } });
+            }
+            if (target.id === simpleActive.id || (target.runId === simpleActive.runId && target.label === simpleActive.label)) {
+              return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "rollback target is already the active baseline" } });
+            }
+            if (input.expectedActiveId !== undefined && simpleActive.id !== String(input.expectedActiveId)) {
+              return send(response, 409, { error: { code: "BASELINE_CONFLICT", message: "Active baseline changed concurrently" } });
+            }
+            const baseline = await store.setBaseline({
+              scopeKey,
+              suiteId: simpleActive.suiteId,
+              runId: target.runId,
+              label: target.label,
+              ...(target.note ? { note: target.note } : {}),
+              approvedBy: actor,
+              actor,
+              reason,
+              previousBaselineId: simpleActive.id,
+              expectedActiveId: simpleActive.id,
+              eventAction: "rolled_back",
+            });
+            return send(response, 200, { baseline, previous: simpleActive, event: null });
           }
           if (!scope) return send(response, 400, { error: "scope or scopeKey is required" });
           const result = await core.rollbackBaseline(store, {
