@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ vi.spyOn(console, "log").mockImplementation((...args) => { logs.push(args.join("
 vi.spyOn(console, "error").mockImplementation((...args) => { errors.push(args.join(" ")); });
 
 const dirs: string[] = [];
+const servers: Array<ReturnType<typeof createServer>> = [];
 const originalCwd = process.cwd();
 const previousEnv = {
   results: process.env.EVALS_RESULTS_DIR,
@@ -32,6 +34,10 @@ afterEach(async () => {
   })) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
+  }
+  while (servers.length > 0) {
+    const server = servers.pop()!;
+    await new Promise((resolve) => server.close(() => resolve()));
   }
   while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true });
 });
@@ -186,6 +192,29 @@ describe("evals CLI environment workflow", () => {
     }), "utf8");
     clearLogs();
     expect(await main(["plan", "save", planPath, "--db", db, "--json"])).toBe(0);
+
+    const probeServer = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
+    servers.push(probeServer);
+    const probePort = probeServer.address().port;
+    const connectionPath = join(dir, "conn-crm-test.json");
+    await writeFile(connectionPath, JSON.stringify({
+      id: "conn-crm-test",
+      name: "CLI CRM test connection",
+      kind: "tool",
+      service: "crm",
+      destination: `http://127.0.0.1:${probePort}`,
+      authType: "none",
+      owner: "cli-tester",
+    }), "utf8");
+    clearLogs();
+    expect(await main(["workspace-connection", "save", connectionPath, "--db", db, "--json"])).toBe(0);
+    clearLogs();
+    expect(await main(["workspace-connection", "test", "conn-crm-test", "--db", db, "--json"])).toBe(0);
+    expect(lastJson<{ ok: boolean }>().ok).toBe(true);
 
     clearLogs();
     expect(await main(["plan", "preview", "plan-env", "--db", db, "--json"])).toBe(0);

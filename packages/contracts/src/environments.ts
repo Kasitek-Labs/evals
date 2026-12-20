@@ -1,4 +1,5 @@
 import type { JsonObject } from "./index.js";
+import type { WorkspaceConnectionKind, WorkspaceConnectionStatus } from "./connections.js";
 import type { PlanPreviewBlocker, PlatformBuildInfo } from "./release.js";
 
 export const EVALUATION_ENVIRONMENT_SCHEMA_VERSION = "1.0" as const;
@@ -40,12 +41,28 @@ export interface EvaluationToolPolicy {
   approvedForTest?: boolean;
 }
 
+export interface EvaluationConnectionBinding {
+  /** Logical requirement/binding name from a profile or environment policy. */
+  requirement: string;
+  /** Approved workspace connection id for this environment. */
+  connectionRef: string;
+  /** Least-privilege allowed operations for this binding. */
+  allowedTools?: string[];
+  /** Required scopes that must be present on the approved connection. */
+  scopes?: string[];
+  effect?: EvaluationToolEffect;
+  /** Explicit approval for write/irreversible effects against a test-only destination. */
+  approvedForTest?: boolean;
+}
+
 export interface EvaluationEnvironmentPolicy {
   network?: "none" | "approved-only";
   allowedDestinations?: string[];
   isolation?: "container" | "namespace" | "session";
   /** Tool policy is separate from lifecycle and is honoured on every run. */
   tools?: EvaluationToolPolicy[];
+  /** Environment-specific mappings from logical connection requirements to approved connections. */
+  connections?: EvaluationConnectionBinding[];
 }
 
 export interface EvaluationEnvironmentResourceLimits {
@@ -144,6 +161,8 @@ export interface EvaluationEnvironmentHostBinding {
   /** Host-local secret references (names/URIs), never secret values. */
   secretRefs?: string[];
   connectionRef?: string;
+  /** Host-local mapping from logical requirement name to approved workspace connection id. */
+  connectionMappings?: Record<string, string>;
   workdir?: string;
   approved?: boolean;
 }
@@ -191,6 +210,27 @@ export interface EvaluationEnvironmentProfilePin {
   contentHash?: string;
 }
 
+export interface EvaluationEnvironmentConnectionPreview {
+  connectionId: string;
+  requirement?: string;
+  kind?: WorkspaceConnectionKind;
+  status: WorkspaceConnectionStatus | "missing";
+  compatible: boolean;
+  owner?: string;
+  destination?: string;
+  accountId?: string;
+  tenantId?: string;
+  allowedTools?: string[];
+  scopes?: string[];
+  secretRef?: string;
+  secretVersion?: number;
+  configFingerprint?: string;
+  toolSchemaDigest?: string;
+  expiresAt?: string;
+  health?: { status: "unknown" | "ok" | "error"; checkedAt?: string; message?: string };
+  blocker?: string;
+}
+
 export interface EvaluationEnvironmentComparisonPreview {
   build?: PlatformBuildInfo;
   profiles: EvaluationEnvironmentProfilePin[];
@@ -213,6 +253,8 @@ export interface EvaluationEnvironmentPreview {
   retention?: EvaluationEnvironmentRetention;
   resourceLimits?: EvaluationEnvironmentResourceLimits;
   toolPolicy: EvaluationToolPolicyPreview[];
+  /** Redacted stored metadata for workspace connections referenced by the profiles/environment. */
+  connections: EvaluationEnvironmentConnectionPreview[];
   comparisons: {
     baseline: EvaluationEnvironmentComparisonPreview;
     candidate: EvaluationEnvironmentComparisonPreview;

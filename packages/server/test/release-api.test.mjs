@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -356,6 +357,37 @@ describe("release API", () => {
     });
     expect(createdProfile.response.status).toBe(201);
 
+    const probeServer = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const probeUrl = `http://127.0.0.1:${probeServer.address().port}`;
+      const createdConnection = await post("/api/workspace-connections", {
+        workspaceId: "local",
+        actor: "api-tester",
+        connection: {
+          id: "conn-api-test",
+          name: "API CRM test connection",
+          kind: "tool",
+          service: "crm",
+          destination: probeUrl,
+          authType: "none",
+          owner: "api-tester",
+        },
+      });
+      expect(createdConnection.response.status).toBe(201);
+      expect(createdConnection.body.record).toMatchObject({ id: "conn-api-test", status: "active", secretVersion: 0 });
+      const testedConnection = await post("/api/workspace-connections/conn-api-test/test", { actor: "api-tester" });
+      expect(testedConnection.response.status).toBe(200);
+      expect(testedConnection.body).toMatchObject({ ok: true, blockers: [] });
+      const listedConnections = await json("/api/workspace-connections?workspaceId=local");
+      expect(listedConnections.body.connections.map((entry) => entry.id)).toContain("conn-api-test");
+      const shownConnection = await json("/api/workspace-connections/conn-api-test?workspaceId=local");
+      expect(shownConnection.body.connection.health.status).toBe("ok");
+      const connectionAudit = await json("/api/workspace-connections/conn-api-test/audit?workspaceId=local");
+      expect(connectionAudit.body.events.map((event) => event.action)).toEqual(expect.arrayContaining(["created", "tested"]));
     const createdEnv = await post("/api/environments", {
       workspaceId: "local",
       actor: "api-tester",
@@ -413,6 +445,16 @@ describe("release API", () => {
     expect(preview.body.preview.environment.comparisons.candidate.build.buildId).toBe("api-build-new");
     expect(preview.body.preview.environment.toolPolicy).toEqual([expect.objectContaining({ name: "crm", mode: "real", status: "ready" })]);
 
+    const dependenciesAfter = await json("/api/workspace-connections/conn-api-test/dependencies?workspaceId=local");
+    expect(dependenciesAfter.body.dependencies.map((entry) => entry.type).sort()).toEqual(["environment", "plan"]);
+    const blockedDelete = await json("/api/workspace-connections/conn-api-test", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actor: "api-tester" }),
+    });
+    expect(blockedDelete.response.status).toBe(409);
+    expect(blockedDelete.body.code).toBe("CONNECTION_IN_USE");
+
     const standalone = await post("/api/environments/preflight", { id: "env-api" });
     expect(standalone.response.status).toBe(200);
     expect(standalone.body).toMatchObject({ ok: true, compatibleRunners: ["runner-local"], blockers: [] });
@@ -468,5 +510,8 @@ describe("release API", () => {
     expect(blocked.body.preview.missingSetup.map((entry) => entry.code)).toContain("environment_archived");
     const listAfterArchive = await json("/api/environments?workspaceId=local");
     expect(listAfterArchive.body.environments.map((record) => record.id)).not.toContain("env-api");
+    } finally {
+      await new Promise((resolve) => probeServer.close(() => resolve()));
+    }
   }, 120_000);
 });

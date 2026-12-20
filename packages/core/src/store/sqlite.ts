@@ -24,6 +24,8 @@ import type {
   SuiteSnapshotRecord,
   TaskHygieneReport,
   TrialResult,
+  WorkspaceConnectionAuditEvent,
+  WorkspaceConnectionRecord,
 } from "@kasitek/evals-contracts";
 import {
   resultIdFor,
@@ -39,12 +41,15 @@ import {
   type RunFilter,
   type SaveAnnotationInput,
   type SetBaselineInput,
+  type WorkspaceConnectionAuditFilter,
+  type WorkspaceConnectionFilter,
 } from "./types.js";
 import type { StoredToolConfig } from "../tool-configs.js";
 import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
 import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
+import type { StoredWorkspaceConnection } from "../workspace-connections.js";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 class BaselineConflictError extends Error {
   readonly code = "BASELINE_CONFLICT";
@@ -383,6 +388,26 @@ export class SqliteEvalStore implements EvalStore {
         primary key (environment_id, revision)
       );
       create index if not exists eval_environments_environment_idx on eval_environments(environment_id, revision desc);
+      create table if not exists eval_workspace_connections (
+        id text primary key,
+        workspace_id text not null,
+        name text not null,
+        kind text not null,
+        status text not null,
+        record_json text not null,
+        updated_at text not null
+      );
+      create index if not exists eval_workspace_connections_workspace_idx on eval_workspace_connections(workspace_id, kind);
+      create table if not exists eval_workspace_connection_audits (
+        id text primary key,
+        workspace_id text not null,
+        connection_id text not null,
+        action text not null,
+        actor text not null,
+        at text not null,
+        record_json text not null
+      );
+      create index if not exists eval_workspace_connection_audits_connection_idx on eval_workspace_connection_audits(connection_id, at desc);
       create table if not exists eval_plan_executions (
         execution_id text primary key,
         plan_id text not null,
@@ -1296,6 +1321,64 @@ export class SqliteEvalStore implements EvalStore {
     return values
       .map((value) => parseJson<EvaluationEnvironmentRecord>(row(value).spec_json, undefined as unknown as EvaluationEnvironmentRecord))
       .filter((record): record is EvaluationEnvironmentRecord => Boolean(record?.id));
+  }
+
+
+  async saveWorkspaceConnection(record: StoredWorkspaceConnection): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_workspace_connections(id, workspace_id, name, kind, status, record_json, updated_at)
+      values (?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        workspace_id = excluded.workspace_id,
+        name = excluded.name,
+        kind = excluded.kind,
+        status = excluded.status,
+        record_json = excluded.record_json,
+        updated_at = excluded.updated_at
+    `).run(record.id, record.workspaceId, record.name, record.kind, record.status, JSON.stringify(record), record.updatedAt);
+  }
+
+  async getWorkspaceConnection(id: string): Promise<StoredWorkspaceConnection | undefined> {
+    const value = this.requireDb().prepare("select record_json from eval_workspace_connections where id = ?").get(id);
+    return value ? parseJson<StoredWorkspaceConnection>(row(value).record_json, undefined as unknown as StoredWorkspaceConnection) : undefined;
+  }
+
+  async listWorkspaceConnections(filter: WorkspaceConnectionFilter = {}): Promise<StoredWorkspaceConnection[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.kind) { clauses.push("kind = ?"); args.push(filter.kind); }
+    if (filter.status) { clauses.push("status = ?"); args.push(filter.status); }
+    else if (!filter.includeAllStatuses) clauses.push("status != 'revoked'");
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const values = this.requireDb().prepare(`select record_json from eval_workspace_connections ${where} order by name, id limit ?`).all(...args, limit);
+    return values.map((value) => parseJson<StoredWorkspaceConnection>(row(value).record_json, undefined as unknown as StoredWorkspaceConnection)).filter(Boolean);
+  }
+
+  async deleteWorkspaceConnection(id: string): Promise<boolean> {
+    const result = this.requireDb().prepare("delete from eval_workspace_connections where id = ?").run(id);
+    return Number((result as { changes?: number }).changes ?? 0) > 0;
+  }
+
+  async saveWorkspaceConnectionAudit(event: WorkspaceConnectionAuditEvent): Promise<void> {
+    this.requireDb().prepare(`
+      insert into eval_workspace_connection_audits(id, workspace_id, connection_id, action, actor, at, record_json)
+      values (?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set record_json = excluded.record_json
+    `).run(event.id, event.workspaceId, event.connectionId, event.action, event.actor, event.at, JSON.stringify(event));
+  }
+
+  async listWorkspaceConnectionAudits(filter: WorkspaceConnectionAuditFilter = {}): Promise<WorkspaceConnectionAuditEvent[]> {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+    if (filter.workspaceId) { clauses.push("workspace_id = ?"); args.push(filter.workspaceId); }
+    if (filter.connectionId) { clauses.push("connection_id = ?"); args.push(filter.connectionId); }
+    if (filter.action) { clauses.push("action = ?"); args.push(filter.action); }
+    const where = clauses.length ? `where ${clauses.join(" and ")}` : "";
+    const limit = Math.max(1, Math.min(1000, filter.limit ?? 200));
+    const values = this.requireDb().prepare(`select record_json from eval_workspace_connection_audits ${where} order by at desc, id desc limit ?`).all(...args, limit);
+    return values.map((value) => parseJson<WorkspaceConnectionAuditEvent>(row(value).record_json, undefined as unknown as WorkspaceConnectionAuditEvent)).filter(Boolean);
   }
 
   async savePlanExecution(record: PlanExecutionRecord): Promise<void> {

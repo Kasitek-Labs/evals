@@ -20,6 +20,8 @@ import type {
   SuiteSnapshotRecord,
   TaskHygieneReport,
   TrialResult,
+  WorkspaceConnectionAuditEvent,
+  WorkspaceConnectionRecord,
 } from "@kasitek/evals-contracts";
 
 export interface RunFilter {
@@ -115,6 +117,21 @@ export interface GateVerdictFilter {
   limit?: number;
 }
 
+export interface WorkspaceConnectionFilter {
+  workspaceId?: string;
+  kind?: WorkspaceConnectionRecord["kind"];
+  status?: WorkspaceConnectionRecord["status"];
+  includeAllStatuses?: boolean;
+  limit?: number;
+}
+
+export interface WorkspaceConnectionAuditFilter {
+  workspaceId?: string;
+  connectionId?: string;
+  action?: WorkspaceConnectionAuditEvent["action"];
+  limit?: number;
+}
+
 export interface SaveAnnotationInput {
   resultId: string;
   runId: string;
@@ -129,6 +146,7 @@ export interface SaveAnnotationInput {
 import type { StoredProviderConfig, StoredWebSearchCredential } from "../secrets.js";
 import type { StoredMcpConnectionConfig } from "../mcp-connections.js";
 import type { StoredToolConfig } from "../tool-configs.js";
+import type { StoredWorkspaceConnection } from "../workspace-connections.js";
 
 export interface EvalStore {
   init(): Promise<void>;
@@ -172,6 +190,12 @@ export interface EvalStore {
   getEvaluationEnvironment(environmentId: string, revision?: number): Promise<EvaluationEnvironmentRecord | undefined>;
   listEvaluationEnvironments(filter?: EvaluationEnvironmentFilter): Promise<EvaluationEnvironmentRecord[]>;
   listEvaluationEnvironmentRevisions(environmentId: string): Promise<EvaluationEnvironmentRecord[]>;
+  saveWorkspaceConnection(record: StoredWorkspaceConnection): Promise<void>;
+  getWorkspaceConnection(id: string): Promise<StoredWorkspaceConnection | undefined>;
+  listWorkspaceConnections(filter?: WorkspaceConnectionFilter): Promise<StoredWorkspaceConnection[]>;
+  deleteWorkspaceConnection(id: string): Promise<boolean>;
+  saveWorkspaceConnectionAudit(event: WorkspaceConnectionAuditEvent): Promise<void>;
+  listWorkspaceConnectionAudits(filter?: WorkspaceConnectionAuditFilter): Promise<WorkspaceConnectionAuditEvent[]>;
   savePlanExecution(record: PlanExecutionRecord): Promise<void>;
   getPlanExecution(id: string): Promise<PlanExecutionRecord | undefined>;
   listPlanExecutions(filter?: PlanExecutionFilter): Promise<PlanExecutionRecord[]>;

@@ -4,11 +4,14 @@ import {
   ENVIRONMENT_HOST_BINDING_SCHEMA_VERSION,
   EVALUATION_ENVIRONMENT_SCHEMA_VERSION,
   type EnvironmentResetMode,
+  type EvaluationConnectionBinding,
   type EvaluationEnvironmentAdapter,
+  type EvaluationEnvironmentConnectionPreview,
   type EvaluationEnvironmentDefinition,
   type EvaluationEnvironmentHostBinding,
   type EvaluationEnvironmentLifecycle,
   type EvaluationEnvironmentPolicy,
+  type WorkspaceConnectionKind,
   type EvaluationEnvironmentPreview,
   type EvaluationEnvironmentProfilePin,
   type EvaluationEnvironmentRecord,
@@ -245,7 +248,7 @@ function normalizeToolPolicy(raw: unknown, index: number): EvaluationToolPolicy 
 function normalizePolicy(raw: unknown): EvaluationEnvironmentPolicy | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (!isRecord(raw)) throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", "policy must be an object");
-  const allowed = new Set(["network", "allowedDestinations", "isolation", "tools"]);
+  const allowed = new Set(["network", "allowedDestinations", "isolation", "tools", "connections"]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `unknown policy field "${key}"`);
   }
@@ -274,7 +277,47 @@ function normalizePolicy(raw: unknown): EvaluationEnvironmentPolicy | undefined 
     }
     policy.tools = tools.sort((a, b) => a.name.localeCompare(b.name));
   }
+  if (raw.connections !== undefined) {
+    if (!Array.isArray(raw.connections)) throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", "policy.connections must be an array");
+    const bindings = raw.connections.map((item, index) => normalizeConnectionBinding(item, index));
+    const names = new Set<string>();
+    for (const binding of bindings) {
+      if (names.has(binding.requirement)) throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `duplicate connection binding for requirement ${binding.requirement}`);
+      names.add(binding.requirement);
+    }
+    policy.connections = bindings.sort((a, b) => a.requirement.localeCompare(b.requirement));
+  }
   return Object.keys(policy).length ? policy : undefined;
+}
+
+function normalizeConnectionBinding(raw: unknown, index: number): EvaluationConnectionBinding {
+  if (!isRecord(raw)) throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `policy.connections[${index}] must be an object`);
+  const allowed = new Set(["requirement", "connectionRef", "allowedTools", "scopes", "effect", "approvedForTest"]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `unknown connection binding field "${key}"`);
+  }
+  const requirement = requiredString(raw.requirement, `policy.connections[${index}].requirement`);
+  const connectionRef = requiredString(raw.connectionRef, `policy.connections[${index}].connectionRef`, ID_PATTERN);
+  const allowedTools = optionalStringArray(raw.allowedTools, `policy.connections[${index}].allowedTools`);
+  const scopes = optionalStringArray(raw.scopes, `policy.connections[${index}].scopes`);
+  const effect = raw.effect === undefined ? undefined : String(raw.effect).trim() as EvaluationToolEffect;
+  if (effect !== undefined && !TOOL_EFFECTS.includes(effect)) {
+    throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `policy.connections[${index}].effect must be one of ${TOOL_EFFECTS.join(", ")}`);
+  }
+  if (raw.approvedForTest !== undefined && typeof raw.approvedForTest !== "boolean") {
+    throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `policy.connections[${index}].approvedForTest must be a boolean`);
+  }
+  if ((effect === "write" || effect === "irreversible") && raw.approvedForTest !== true) {
+    throw new EvaluationEnvironmentError("ENVIRONMENT_INVALID", `policy.connections[${index}] with ${effect} effects requires approvedForTest: true`);
+  }
+  return {
+    requirement,
+    connectionRef,
+    ...(allowedTools?.length ? { allowedTools } : {}),
+    ...(scopes?.length ? { scopes } : {}),
+    ...(effect ? { effect } : {}),
+    ...(raw.approvedForTest === true ? { approvedForTest: true } : {}),
+  };
 }
 
 function normalizeResourceLimits(raw: unknown): EvaluationEnvironmentResourceLimits | undefined {
@@ -474,6 +517,7 @@ const BINDING_KEYS = new Set([
   "runtimeRef",
   "secretRefs",
   "connectionRef",
+  "connectionMappings",
   "workdir",
   "approved",
 ]);
@@ -519,6 +563,17 @@ export function normalizeHostBinding(raw: unknown): EvaluationEnvironmentHostBin
   }
   const connectionRef = optionalString(raw.connectionRef, "connectionRef");
   if (connectionRef) binding.connectionRef = connectionRef;
+  if (raw.connectionMappings !== undefined) {
+    if (!isRecord(raw.connectionMappings)) throw new EvaluationEnvironmentError("ENVIRONMENT_BINDING_INVALID", "connectionMappings must be an object");
+    const mappings: Record<string, string> = {};
+    for (const [requirement, connectionId] of Object.entries(raw.connectionMappings)) {
+      if (!requirement.trim() || typeof connectionId !== "string" || !ID_PATTERN.test(connectionId.trim())) {
+        throw new EvaluationEnvironmentError("ENVIRONMENT_BINDING_INVALID", "connectionMappings must map requirement names to valid connection ids");
+      }
+      mappings[requirement.trim()] = connectionId.trim();
+    }
+    if (Object.keys(mappings).length) binding.connectionMappings = mappings;
+  }
   const workdir = optionalString(raw.workdir, "workdir");
   if (workdir) binding.workdir = workdir;
   if (raw.approved !== undefined) {
@@ -850,6 +905,367 @@ async function profilePin(
   return { pin: { profileId, revision: profile.revision, contentHash: profile.contentHash } };
 }
 
+interface ConnectionDemand {
+  key: string;
+  requirement?: string;
+  connectionId?: string;
+  expectedKind?: WorkspaceConnectionKind;
+  scopes?: string[];
+  allowedTools?: string[];
+  effect?: EvaluationToolEffect;
+  approvedForTest?: boolean;
+  source: string;
+}
+
+export async function resolveEnvironmentConnections(input: {
+  store: EvalStore;
+  definition: EvaluationEnvironmentDefinition;
+  profiles: StoredAgentProfile[];
+  workspaceId: string;
+  capability?: EvaluationHostCapability;
+  binding?: EvaluationEnvironmentHostBinding;
+  environmentId: string;
+}): Promise<{ connections: EvaluationEnvironmentConnectionPreview[]; blockers: PlanPreviewBlocker[] }> {
+  const { definition, store, workspaceId, capability, binding, environmentId } = input;
+  const blockers: PlanPreviewBlocker[] = [];
+  const demands = new Map<string, ConnectionDemand>();
+  const pushBlocker = (entry: PlanPreviewBlocker) => {
+    if (!blockers.some((existing) => existing.code === entry.code && existing.message === entry.message)) blockers.push(entry);
+  };
+  const mergeDemand = (demand: ConnectionDemand) => {
+    const existing = demands.get(demand.key);
+    if (!existing) {
+      demands.set(demand.key, demand);
+      return;
+    }
+    if (existing.connectionId && demand.connectionId && existing.connectionId !== demand.connectionId) {
+      pushBlocker(blocker(
+        "connection_binding_conflict",
+        `logical requirement ${demand.requirement ?? demand.key} resolves to multiple connections (${existing.connectionId} via ${existing.source}, ${demand.connectionId} via ${demand.source})`,
+        "Select one approved connection for the requirement in the environment policy or host binding.",
+        { environmentId },
+      ));
+    }
+    demands.set(demand.key, {
+      ...existing,
+      ...demand,
+      ...(existing.connectionId ? { connectionId: existing.connectionId } : {}),
+      scopes: [...new Set([...(existing.scopes ?? []), ...(demand.scopes ?? [])])].sort(),
+      allowedTools: [...new Set([...(existing.allowedTools ?? []), ...(demand.allowedTools ?? [])])].sort(),
+      effect: existing.effect ?? demand.effect,
+      approvedForTest: existing.approvedForTest === true || demand.approvedForTest === true ? true : existing.approvedForTest,
+    });
+  };
+
+  if (definition.connectionRef) {
+    mergeDemand({
+      key: `connection:${definition.connectionRef}`,
+      connectionId: definition.connectionRef,
+      expectedKind: "agent-server",
+      source: "environment",
+    });
+  }
+  for (const tool of definition.policy?.tools ?? []) {
+    if (tool.mode !== "real" || !tool.connectionRef) continue;
+    mergeDemand({
+      key: `tool:${tool.name}`,
+      connectionId: tool.connectionRef,
+      allowedTools: tool.allowedTools,
+      effect: tool.effect,
+      approvedForTest: tool.approvedForTest,
+      source: `policy.tools.${tool.name}`,
+    });
+  }
+  const policyBindings = new Map((definition.policy?.connections ?? []).map((item) => [item.requirement, item]));
+  const profileRequirements = new Map<string, { requirement: NonNullable<StoredAgentProfile["requires"]>["connections"] extends Array<infer T> | undefined ? T : never; profileIds: string[] }>();
+  for (const profile of input.profiles) {
+    for (const requirement of profile.requires?.connections ?? []) {
+      const existing = profileRequirements.get(requirement.name);
+      if (existing) {
+        if (existing.requirement.kind !== requirement.kind) {
+          pushBlocker(blocker(
+            "connection_requirement_conflict",
+            `profiles disagree on the kind for connection requirement ${requirement.name}: ${existing.requirement.kind} vs ${requirement.kind}`,
+            "Align the logical requirement declarations across profiles.",
+            { environmentId },
+          ));
+        }
+        existing.profileIds.push(profile.id);
+      } else {
+        profileRequirements.set(requirement.name, { requirement, profileIds: [profile.id] });
+      }
+    }
+  }
+  const handledRequirements = new Set<string>();
+  for (const [name, entry] of profileRequirements) {
+    const requirement = entry.requirement;
+    const envBinding = policyBindings.get(name);
+    const hostMapping = binding?.connectionMappings?.[name];
+    const profileBinding = input.profiles
+      .flatMap((profile) => profile.requires?.connectionBindings ?? [])
+      .find((item) => item.requirement === name);
+    const candidates: Array<{ source: string; id: string }> = [];
+    if (envBinding?.connectionRef) candidates.push({ source: "policy.connections", id: envBinding.connectionRef });
+    if (hostMapping) candidates.push({ source: "host.connectionMappings", id: hostMapping });
+    if (requirement.connectionRef) candidates.push({ source: "profile.requires.connections", id: requirement.connectionRef });
+    if (profileBinding?.connectionId) candidates.push({ source: "profile.requires.connectionBindings", id: profileBinding.connectionId });
+    const distinct = [...new Set(candidates.map((item) => item.id))];
+    if (distinct.length > 1) {
+      pushBlocker(blocker(
+        "connection_binding_conflict",
+        `logical requirement ${name} resolves to multiple connections (${candidates.map((item) => `${item.id} via ${item.source}`).join(", ")})`,
+        "Select one approved connection for the requirement in the environment policy or host binding.",
+        { environmentId },
+      ));
+    }
+    const chosen = hostMapping ?? envBinding?.connectionRef ?? requirement.connectionRef ?? profileBinding?.connectionId;
+    const required = requirement.required !== false;
+    if (!chosen && required) {
+      pushBlocker(blocker(
+        "connection_unbound",
+        `profile requirement ${name} has no approved connection binding for environment ${environmentId}`,
+        "Map the requirement to an approved workspace connection in the environment policy or host binding.",
+        { environmentId },
+      ));
+      continue;
+    }
+    if (chosen) {
+      mergeDemand({
+        key: `requirement:${name}`,
+        requirement: name,
+        connectionId: chosen,
+        expectedKind: requirement.kind,
+        scopes: [...(requirement.scopes ?? []), ...(envBinding?.scopes ?? [])],
+        allowedTools: [...(requirement.allowedTools ?? []), ...(profileBinding?.allowedTools ?? []), ...(envBinding?.allowedTools ?? [])],
+        effect: requirement.effect ?? envBinding?.effect,
+        approvedForTest: envBinding?.approvedForTest,
+        source: "profile.requires",
+      });
+      handledRequirements.add(name);
+    }
+  }
+  for (const profileBinding of input.profiles.flatMap((profile) => profile.requires?.connectionBindings ?? [])) {
+    if (handledRequirements.has(profileBinding.requirement)) continue;
+    const envBinding = policyBindings.get(profileBinding.requirement);
+    mergeDemand({
+      key: `requirement:${profileBinding.requirement}`,
+      requirement: profileBinding.requirement,
+      connectionId: envBinding?.connectionRef ?? profileBinding.connectionId,
+      allowedTools: [...(profileBinding.allowedTools ?? []), ...(envBinding?.allowedTools ?? [])],
+      ...(envBinding?.scopes ? { scopes: envBinding.scopes } : {}),
+      ...(envBinding?.effect ? { effect: envBinding.effect } : {}),
+      ...(envBinding?.approvedForTest ? { approvedForTest: true } : {}),
+      source: "profile.requires.connectionBindings",
+    });
+    handledRequirements.add(profileBinding.requirement);
+  }
+  for (const envBinding of definition.policy?.connections ?? []) {
+    if (handledRequirements.has(envBinding.requirement)) continue;
+    mergeDemand({
+      key: `requirement:${envBinding.requirement}`,
+      requirement: envBinding.requirement,
+      connectionId: envBinding.connectionRef,
+      scopes: envBinding.scopes,
+      allowedTools: envBinding.allowedTools,
+      effect: envBinding.effect,
+      approvedForTest: envBinding.approvedForTest,
+      source: "policy.connections",
+    });
+  }
+  for (const [requirement, connectionId] of Object.entries(binding?.connectionMappings ?? {})) {
+    if (handledRequirements.has(requirement) || demands.has(`requirement:${requirement}`)) continue;
+    mergeDemand({
+      key: `requirement:${requirement}`,
+      requirement,
+      connectionId,
+      source: "host.connectionMappings",
+    });
+  }
+  if (binding?.connectionRef && binding.connectionRef !== definition.connectionRef) {
+    mergeDemand({
+      key: `connection:${binding.connectionRef}`,
+      connectionId: binding.connectionRef,
+      source: "host.connectionRef",
+    });
+  }
+
+  const allowedDestinations = (definition.policy?.allowedDestinations ?? []).map((entry) => entry.toLowerCase());
+  const approvedConnections = capability ? new Set(capability.approvedConnections ?? []) : undefined;
+  const connections: EvaluationEnvironmentConnectionPreview[] = [];
+  const nowMs = Date.now();
+  for (const demand of demands.values()) {
+    if (!demand.connectionId) continue;
+    const entryBlockers: string[] = [];
+    const addEntryBlocker = (code: string, message: string, remedy: string) => {
+      entryBlockers.push(code);
+      pushBlocker(blocker(code, message, remedy, { environmentId }));
+    };
+    const record = await store.getWorkspaceConnection(demand.connectionId);
+    if (!record) {
+      addEntryBlocker(
+        "connection_not_found",
+        `workspace connection ${demand.connectionId} referenced by ${demand.source} does not exist`,
+        "Create and verify the approved workspace connection or update the binding.",
+      );
+      connections.push({
+        connectionId: demand.connectionId,
+        ...(demand.requirement ? { requirement: demand.requirement } : {}),
+        ...(demand.expectedKind ? { kind: demand.expectedKind } : {}),
+        status: "missing",
+        compatible: false,
+        blocker: `connection ${demand.connectionId} not found`,
+      });
+      continue;
+    }
+    const entryCodes: string[] = [];
+    const addConnectionBlocker = (code: string, message: string, remedy: string) => {
+      entryCodes.push(code);
+      pushBlocker(blocker(code, message, remedy, {
+        environmentId,
+        ...(demand.requirement ? { tool: demand.requirement } : {}),
+      }));
+    };
+    const effectiveExpired = record.status === "expired" || (record.expiresAt !== undefined && Date.parse(record.expiresAt) <= nowMs && record.status !== "revoked");
+    const effectiveStatus: EvaluationEnvironmentConnectionPreview["status"] = record.status === "revoked"
+      ? "revoked"
+      : effectiveExpired
+        ? "expired"
+        : record.status;
+    if (record.workspaceId !== workspaceId || record.workspaceId !== definition.workspaceId) {
+      addConnectionBlocker(
+        "connection_workspace_mismatch",
+        `workspace connection ${record.id} belongs to workspace ${record.workspaceId}, not ${workspaceId}`,
+        "Bind a connection owned by the active workspace.",
+      );
+    }
+    if (effectiveStatus === "revoked") {
+      addConnectionBlocker(
+        "connection_revoked",
+        `workspace connection ${record.id} is revoked`,
+        "Reauthorize the connection or bind a different approved test connection.",
+      );
+    } else if (effectiveStatus === "expired") {
+      addConnectionBlocker(
+        "connection_expired",
+        `workspace connection ${record.id} is expired`,
+        "Reauthorize or rotate the connection and re-run its connection test.",
+      );
+    } else if (effectiveStatus === "error") {
+      addConnectionBlocker(
+        "connection_unhealthy",
+        `workspace connection ${record.id} is unhealthy: ${record.health.message ?? "last test failed"}`,
+        "Repair the credential/destination and re-run the non-mutating connection test.",
+      );
+    }
+    if (approvedConnections && !approvedConnections.has(record.id)) {
+      addConnectionBlocker(
+        "connection_not_approved",
+        `workspace connection ${record.id} is not approved for runner ${capability?.runnerId ?? "(unknown)"}`,
+        "Approve the test connection on the selected runner or choose another approved connection.",
+      );
+    }
+    if (demand.expectedKind && record.kind !== demand.expectedKind) {
+      addConnectionBlocker(
+        "connection_kind_mismatch",
+        `workspace connection ${record.id} is kind ${record.kind} but requirement needs ${demand.expectedKind}`,
+        "Bind a connection of the required kind.",
+      );
+    }
+    if (record.authType !== "none" && !record.hasSecret) {
+      addConnectionBlocker(
+        "connection_secret_missing",
+        `workspace connection ${record.id} has no stored secret`,
+        "Rotate or reauthorize the connection with a valid secret.",
+      );
+    }
+    if (demand.scopes?.length) {
+      const granted = new Set(record.scopes ?? []);
+      const missing = demand.scopes.filter((scope) => !granted.has(scope));
+      if (missing.length) {
+        addConnectionBlocker(
+          "connection_scope_missing",
+          `workspace connection ${record.id} lacks required scopes: ${missing.join(", ")}`,
+          "Reauthorize the connection with the required least-privilege scopes and verify them in a connection test.",
+        );
+      }
+    }
+    if (demand.allowedTools?.length) {
+      if (!record.allowedTools?.length) {
+        addConnectionBlocker(
+          "connection_tool_scope_missing",
+          `workspace connection ${record.id} does not restrict allowed tools; least privilege cannot be proven`,
+          "Restrict the connection to the approved tools and re-run its connection test.",
+        );
+      } else {
+        const allowed = new Set(record.allowedTools);
+        const denied = demand.allowedTools.filter((tool) => !allowed.has(tool));
+        if (denied.length) {
+          addConnectionBlocker(
+            "connection_tool_not_allowed",
+            `workspace connection ${record.id} does not allow tools: ${denied.join(", ")}`,
+            "Select only tools allowed on the approved connection.",
+          );
+        }
+      }
+    }
+    if ((demand.effect === "write" || demand.effect === "irreversible") && demand.approvedForTest !== true) {
+      addConnectionBlocker(
+        "connection_effect_not_approved",
+        `connection ${record.id} requests ${demand.effect} effects without explicit test-only approval`,
+        "Confirm the connection targets a test-only account/destination and set approvedForTest with cleanup policy.",
+      );
+    }
+    if (allowedDestinations.length > 0) {
+      let host = "";
+      try { host = new URL(record.destination).host.toLowerCase(); } catch { host = ""; }
+      const destinationAllowed = Boolean(host) && allowedDestinations.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+      if (!destinationAllowed) {
+        addConnectionBlocker(
+          "connection_destination_not_allowed",
+          `workspace connection ${record.id} destination ${host || "(invalid)"} is not in the environment allowedDestinations list`,
+          "Use an approved test destination or update the environment allowedDestinations policy.",
+        );
+      }
+    }
+    if (record.health.status === "error") {
+      addConnectionBlocker(
+        "connection_unhealthy",
+        `workspace connection ${record.id} failed its last connection test: ${record.health.message ?? "unknown error"}`,
+        "Repair the connection and re-run the non-mutating connection test.",
+      );
+    } else if (record.health.status !== "ok") {
+      addConnectionBlocker(
+        "connection_not_verified",
+        `workspace connection ${record.id} has not passed a non-mutating connection test`,
+        "Run the connection test to verify destination, identity, account, tenant, scopes and tool schema before launch.",
+      );
+    }
+    const entryCodesAll = [...new Set([...entryBlockers, ...entryCodes])];
+    connections.push({
+      connectionId: record.id,
+      ...(demand.requirement ? { requirement: demand.requirement } : {}),
+      kind: record.kind,
+      status: effectiveStatus,
+      compatible: entryCodesAll.length === 0,
+      owner: record.owner,
+      destination: record.destination,
+      ...(record.accountId ? { accountId: record.accountId } : {}),
+      ...(record.tenantId ? { tenantId: record.tenantId } : {}),
+      ...(record.allowedTools?.length ? { allowedTools: record.allowedTools } : {}),
+      ...(record.scopes?.length ? { scopes: record.scopes } : {}),
+      ...(record.secretRef ? { secretRef: record.secretRef } : {}),
+      secretVersion: record.secretVersion,
+      configFingerprint: record.configFingerprint,
+      ...(record.toolSchemaDigest ? { toolSchemaDigest: record.toolSchemaDigest } : {}),
+      ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+      health: record.health,
+      ...(entryCodesAll.length ? { blocker: `connection ${record.id}: ${entryCodesAll.join(", ")}` } : {}),
+    });
+  }
+  connections.sort((a, b) => a.connectionId.localeCompare(b.connectionId) || (a.requirement ?? "").localeCompare(b.requirement ?? ""));
+  return { connections, blockers };
+}
+
 export async function resolveEvaluationEnvironmentPreview(
   input: ResolveEnvironmentPreviewInput,
 ): Promise<ResolvedEnvironmentPreview> {
@@ -956,6 +1372,7 @@ export async function resolveEvaluationEnvironmentPreview(
       ...(reference.revision !== undefined ? { environmentRevision: reference.revision } : {}),
       runner: null,
       toolPolicy: [],
+      connections: [],
       comparisons: {
         baseline: { ...(baselineBuild ? { build: baselineBuild } : {}), profiles: baselineProfiles },
         candidate: { build: candidateBuild, profiles: candidateProfiles },
@@ -993,6 +1410,7 @@ export async function resolveEvaluationEnvironmentPreview(
       status: record.status,
       runner: null,
       toolPolicy: [],
+      connections: [],
       comparisons: {
         baseline: { ...(baselineBuild ? { build: baselineBuild } : {}), profiles: baselineProfiles },
         candidate: { build: candidateBuild, profiles: candidateProfiles },
@@ -1217,6 +1635,17 @@ export async function resolveEvaluationEnvironmentPreview(
   const toolResult = buildToolPolicyPreview(definition, profiles, capability, record.id);
   blockers.push(...toolResult.blockers);
 
+  const connectionResult = await resolveEnvironmentConnections({
+    store: input.store,
+    definition,
+    profiles,
+    workspaceId: input.workspaceId,
+    capability,
+    binding,
+    environmentId: record.id,
+  });
+  blockers.push(...connectionResult.blockers);
+
   const estimateRate = input.costPerExecutionUsd ?? capability?.estimatedCostPerExecutionUsd;
   const estimatedCostUsd = estimateRate !== undefined ? input.expectedTrials * estimateRate : undefined;
   if (estimatedCostUsd !== undefined && definition.resourceLimits?.maxCostUsd !== undefined && estimatedCostUsd > definition.resourceLimits.maxCostUsd) {
@@ -1264,6 +1693,7 @@ export async function resolveEvaluationEnvironmentPreview(
     retention: definition.retention ?? (definition.lifecycle === "ephemeral" ? { mode: "destroy-on-completion" } : undefined),
     ...(definition.resourceLimits ? { resourceLimits: definition.resourceLimits } : {}),
     toolPolicy: toolResult.toolPolicy,
+    connections: connectionResult.connections,
     comparisons: {
       baseline: { ...(baselineBuild ? { build: baselineBuild } : {}), profiles: baselineProfiles },
       candidate: { build: candidateBuild, profiles: candidateProfiles },

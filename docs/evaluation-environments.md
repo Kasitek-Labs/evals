@@ -5,9 +5,10 @@ regression plan is executed. They keep the portable contract separate from host-
 definitions and plans contain ids and approved references only, never credentials, secret values or
 executable shell text.
 
-> **Current scope (phase 1):** the schema, revisioned persistence, host capability resolution and
-> offline plan preview are implemented. Preview performs zero provisioning, deployments or model
-> calls. Runtime allocation/teardown is a later phase and is not triggered by these commands.
+> **Current scope:** the schema, revisioned persistence, workspace connections and vault lifecycle,
+> host capability resolution and offline plan preview are implemented. Preview performs zero
+> provisioning, deployments or model calls. Runtime allocation/teardown and automated Nexus runs are
+> implemented in the next phase and are not triggered by preview commands.
 
 ## Lifecycles
 
@@ -188,6 +189,75 @@ Preview blockers include:
 Blockers are returned in `missingSetup` and `preview.ok` is false; launches fail with
 `PLAN_NOT_READY` and the same blocker list. Successful launches record the resolved environment
 snapshot on `PlanExecutionRecord.environment` (never secret values).
+
+## Workspace connections and vault
+
+Workspace connections are standalone, workspace-scoped records for the external services an
+environment or profile may use: `agent-server`, `model-provider`, `web-search`, `mcp` and `tool`.
+Portable definitions and plans reference connection ids only. Connection records hold metadata plus an
+encrypted secret in the `EvalStore` vault (`EVALS_SECRETS_KEY`); API/CLI reads return only a masked
+secret and `hasSecret`/`secretVersion`/`secretRef`. Inline URLs with credentials, token-like metadata
+fields, private keys and shell text are rejected.
+
+Supported kinds:
+
+| Kind | Non-mutating probe |
+|---|---|
+| `agent-server` | `GET /health`, `GET /v1/auth/me`, `GET /v1/agents`; verifies tenant, principal/account and granted scopes. |
+| `model-provider` | `GET <destination>/models`; records model count without invocations. |
+| `web-search` | Read-only single query (`GET <destination>/res/v1/web/search?q=Kasitek&count=1` for Brave-compatible endpoints). |
+| `mcp` | JSON-RPC `tools/list` only; pins the tool schema digest and verifies `allowedTools` exist. |
+| `tool` | Requires an injected read-only probe during tests; otherwise verification fails closed. |
+
+Probes are strictly read-only (`GET` or MCP `tools/list`), redact all credentials and auth headers, and
+record checks, observed metadata (tenant, account, server version, destination, scopes, tools, model
+count, schema digest) and a config fingerprint. Only a connection whose latest probe passed and
+matches the current configuration fingerprint is considered verified for execution.
+
+Lifecycle operations are audited and permission-separated:
+
+- `create` (`save`), `update`, `secret rotate`, `reauthorize` (refresh scopes/expiry/secret),
+  `test`, `revoke`, `delete` require the connection owner or `manage` permission.
+- `use` permission allows execution/test resolution but not mutation.
+- Workspace isolation is enforced on every operation; cross-workspace access is denied and audited.
+- Access denials and attempts to delete a connection still referenced by a profile, environment or plan
+  are recorded in `eval_workspace_connection_audits`. Deletion requires an explicit `--force`.
+- Revoking clears the encrypted secret and marks the connection `revoked`; rotation and reauthorization
+  increment `secretVersion`, `revision`, `rotatedAt` and the audit trail. Expired connections fail
+  closed at execution resolution.
+
+Environment policies bind logical requirements to connections via `policy.connections` and/or local
+host bindings via `connectionMappings`. Previews resolve every referenced connection offline and fail
+closed with `connection_*` blockers for missing, unbound, revoked, expired, unhealthy, unverified,
+cross-workspace, unapproved, kind-mismatched, scope-mismatched, tool-mismatched, destination-restricted
+or write-effect-unapproved connections. Resolved connection metadata appears in
+`PlanPreview.environment.connections` without secrets.
+
+Profiles may declare logical connection requirements with `requires.connections` and optional
+`requires.connectionBindings`; these are preserved through stored profile drafts and portable bundles.
+
+### CLI and API
+
+```bash
+evals workspace-connection save conn.json --workspace local --actor owner --json
+evals workspace-connection list --workspace local [--all] [--kind tool] --json
+evals workspace-connection show conn-crm-test --json
+evals workspace-connection update conn-crm-test patch.json --json
+evals workspace-connection rotate conn-crm-test --secret-file ./secret.txt --json
+evals workspace-connection reauthorize conn-crm-test reauth.json --secret-file ./secret.txt --json
+evals workspace-connection test conn-crm-test --allowed-destination api.example.test --json
+evals workspace-connection revoke conn-crm-test --reason "retired" --json
+evals workspace-connection dependencies conn-crm-test --json
+evals workspace-connection audit [conn-crm-test] --json
+evals workspace-connection delete conn-crm-test [--force] --json
+```
+
+Headless routes: `GET/POST /api/workspace-connections`,
+`GET/PUT/PATCH/DELETE /api/workspace-connections/:id`,
+`POST /api/workspace-connections/:id/{rotate,reauthorize,revoke,test}`,
+`GET /api/workspace-connections/:id/{audit,dependencies}` and
+`GET /api/workspace-connections/audit`. Permission overrides are passed as `permissions: ["manage"]`
+or `["use"]`; defaults follow the connection owner or `EVALS_ACTOR`/`--actor`.
 
 ## CLI
 

@@ -46,6 +46,7 @@ export * from "./manifest.js";
 export * from "./profile-lifecycle.js";
 export * from "./baseline-resolver.js";
 export * from "./evaluation-environments.js";
+export * from "./workspace-connections.js";
 export * from "./regression-plans.js";
 export * from "./gates.js";
 export * from "./regression-triage.js";

@@ -1,5 +1,6 @@
 import type { PlanWarning } from "./capabilities.js";
 import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
+import type { ProfileConnectionBinding, ProfileConnectionRequirement } from "./connections.js";
 
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
 export const BUNDLE_SCHEMA_VERSION = "1.0" as const;
@@ -814,6 +815,10 @@ export interface CredentialSlot {
 export interface FeatureRequirements {
   features?: string[];
   toolRefs?: string[];
+  /** Logical workspace connection requirements; host mappings resolve approved connections. */
+  connections?: ProfileConnectionRequirement[];
+  /** Approved connection references mapped to logical requirements. Never secrets. */
+  connectionBindings?: ProfileConnectionBinding[];
 }
 
 export type AgentProfileSource = "manual" | "import" | "file" | "export";
@@ -1063,4 +1068,5 @@ export * from "./replay.js";
 export * from "./lineage.js";
 export * from "./qualification.js";
 export * from "./environments.js";
+export * from "./connections.js";
 export * from "./release.js";

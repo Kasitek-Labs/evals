@@ -205,6 +205,11 @@ function apiErrorStatus(error) {
   if (code === "ENVIRONMENT_WORKSPACE_MISMATCH") return 403;
   if (code === "ENVIRONMENT_ARCHIVED") return 409;
   if (code === "ENVIRONMENT_NOT_FOUND") return 404;
+  if (code === "CONNECTION_NOT_FOUND") return 404;
+  if (code === "CONNECTION_WORKSPACE_MISMATCH" || code === "CONNECTION_PERMISSION_DENIED") return 403;
+  if (code === "CONNECTION_EXISTS" || code === "CONNECTION_NAME_CONFLICT" || code === "CONNECTION_IN_USE") return 409;
+  if (code === "CONNECTION_REVOKED" || code === "CONNECTION_EXPIRED" || code === "CONNECTION_UNHEALTHY" || code === "CONNECTION_NOT_VERIFIED") return 409;
+  if (code === "ENVIRONMENT_INVALID" || code === "ENVIRONMENT_UNSAFE_VALUE" || code === "ENVIRONMENT_UNSAFE_FIELD" || code === "ENVIRONMENT_BINDING_INVALID" || code === "ENVIRONMENT_BINDING_UNSAFE" || code === "ENVIRONMENT_CAPABILITY_INVALID" || code === "ENVIRONMENT_REVISION_CONFLICT") return 400;
   const message = error instanceof Error ? error.message : String(error);
   if (/not found/i.test(message)) return 404;
   if (/already exists/i.test(message)) return 409;
@@ -354,7 +359,17 @@ async function preflightEnvironmentFor(root, store, id, input = {}) {
       blockers.push({ code: "secret_missing", message: `secret reference ${secretRef} is not available on a compatible runner` });
     }
   }
-  return { ok: blockers.length === 0, record, compatibleRunners: capable.map((capability) => capability.runnerId), blockers };
+  const connectionResult = await core.resolveEnvironmentConnections({
+    store,
+    definition,
+    profiles: [],
+    workspaceId: record.workspaceId,
+    capability: runners[0],
+    binding,
+    environmentId: record.id,
+  });
+  blockers.push(...connectionResult.blockers);
+  return { ok: blockers.length === 0, record, compatibleRunners: capable.map((capability) => capability.runnerId), blockers, connections: connectionResult.connections };
 }
 
 function appendPlanRunFlags(args, input) {
@@ -3269,6 +3284,149 @@ export function createEvalsServer(options = {}) {
           }
           if (rest === "affected-plans" && request.method === "GET") {
             return send(response, 200, { plans: await core.listAffectedPlans(store, profileId) });
+          }
+          return send(response, 404, { error: "not found" });
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+
+      // ----- Workspace connections API -----
+      if (url.pathname === "/api/workspace-connections" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+        const connections = await store.listWorkspaceConnections({
+          workspaceId,
+          ...(url.searchParams.get("kind") ? { kind: url.searchParams.get("kind") } : {}),
+          ...(url.searchParams.get("status") ? { status: url.searchParams.get("status") } : {}),
+          includeAllStatuses: url.searchParams.get("includeAll") === "true" || url.searchParams.get("includeAll") === "1" || url.searchParams.get("all") === "true",
+          limit: Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 200) || 200)),
+        });
+        return send(response, 200, { connections: connections.map(core.publicWorkspaceConnection) });
+      }
+      if (url.pathname === "/api/workspace-connections" && request.method === "POST") {
+        const input = await body(request);
+        const store = await getStore();
+        try {
+          const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
+          const raw = input.connection && typeof input.connection === "object" ? input.connection : input;
+          const result = await core.createWorkspaceConnection(store, { ...raw, workspaceId: raw.workspaceId ?? workspaceId }, {
+            workspaceId,
+            actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || undefined,
+          });
+          return send(response, 201, result);
+        } catch (error) {
+          return sendApiError(response, error);
+        }
+      }
+      if (url.pathname === "/api/workspace-connections/audit" && request.method === "GET") {
+        const store = await getStore();
+        const workspaceId = url.searchParams.get("workspaceId") || process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+        const events = await store.listWorkspaceConnectionAudits({
+          workspaceId,
+          ...(url.searchParams.get("connectionId") ? { connectionId: url.searchParams.get("connectionId") } : {}),
+          ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") } : {}),
+        });
+        return send(response, 200, { events });
+      }
+      const workspaceConnectionRoute = url.pathname.match(/^\/api\/workspace-connections\/([^/]+)(?:\/(rotate|reauthorize|revoke|test|audit|dependencies))?$/);
+      if (workspaceConnectionRoute) {
+        const connectionId = decodeURIComponent(workspaceConnectionRoute[1]);
+        const action = workspaceConnectionRoute[2] ?? "";
+        const store = await getStore();
+        try {
+          const workspaceId = process.env.EVALS_WORKSPACE_ID?.trim() || "local";
+          if (action === "" && request.method === "GET") {
+            const record = await store.getWorkspaceConnection(connectionId);
+            if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "workspace connection not found" });
+            return send(response, 200, { connection: core.publicWorkspaceConnection(record) });
+          }
+          if (action === "" && (request.method === "PUT" || request.method === "PATCH")) {
+            const input = await body(request);
+            const actorWorkspaceId = String(input.workspaceId ?? workspaceId);
+            const actor = {
+              workspaceId: actorWorkspaceId,
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const { actor: _actor, permissions: _permissions, ...update } = input;
+            const result = await core.updateWorkspaceConnection(store, connectionId, update, actor);
+            return send(response, 200, result);
+          }
+          if (action === "" && request.method === "DELETE") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.deleteWorkspaceConnection(store, connectionId, { actor, force: input.force === true });
+            return send(response, 200, result);
+          }
+          if (action === "rotate" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const secret = String(input.secret ?? input.apiKey ?? "");
+            const result = await core.rotateWorkspaceConnectionSecret(store, connectionId, { secret, actor });
+            return send(response, 200, result);
+          }
+          if (action === "reauthorize" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.reauthorizeWorkspaceConnection(store, connectionId, {
+              actor,
+              ...(typeof input.secret === "string" || typeof input.apiKey === "string" ? { secret: String(input.secret ?? input.apiKey) } : {}),
+              ...(Array.isArray(input.scopes) ? { scopes: input.scopes.map(String) } : {}),
+              ...(input.expiresAt === null ? { expiresAt: null } : typeof input.expiresAt === "string" ? { expiresAt: input.expiresAt } : {}),
+              ...(typeof input.accountId === "string" ? { accountId: input.accountId } : {}),
+              ...(typeof input.tenantId === "string" ? { tenantId: input.tenantId } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (action === "revoke" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.revokeWorkspaceConnection(store, connectionId, {
+              actor,
+              ...(input.reason ? { reason: String(input.reason) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (action === "test" && request.method === "POST") {
+            const input = await body(request);
+            const actor = {
+              workspaceId: String(input.workspaceId ?? workspaceId),
+              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
+            };
+            const result = await core.testWorkspaceConnection(store, connectionId, {
+              actor,
+              ...(Array.isArray(input.allowedDestinations) ? { allowedDestinations: input.allowedDestinations.map(String) } : {}),
+              ...(input.timeoutMs !== undefined ? { timeoutMs: Number(input.timeoutMs) } : {}),
+            });
+            return send(response, 200, result);
+          }
+          if (action === "audit" && request.method === "GET") {
+            const events = await store.listWorkspaceConnectionAudits({ workspaceId, connectionId });
+            return send(response, 200, { events });
+          }
+          if (action === "dependencies" && request.method === "GET") {
+            const record = await store.getWorkspaceConnection(connectionId);
+            if (!record || record.workspaceId !== workspaceId) return send(response, 404, { error: "workspace connection not found" });
+            const dependencies = await core.findWorkspaceConnectionDependencies(store, workspaceId, connectionId);
+            return send(response, 200, { dependencies });
           }
           return send(response, 404, { error: "not found" });
         } catch (error) {

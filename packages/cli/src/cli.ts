@@ -103,6 +103,16 @@ import {
   saveEvaluationEnvironment,
   archiveEvaluationEnvironment,
   listEvaluationEnvironmentRevisions,
+  createWorkspaceConnection,
+  updateWorkspaceConnection,
+  rotateWorkspaceConnectionSecret,
+  reauthorizeWorkspaceConnection,
+  revokeWorkspaceConnection,
+  deleteWorkspaceConnection,
+  testWorkspaceConnection,
+  findWorkspaceConnectionDependencies,
+  publicWorkspaceConnection,
+  resolveEnvironmentConnections,
   loadHostCapabilities,
   loadHostBindings,
   normalizeEvaluationEnvironmentDefinition,
@@ -244,6 +254,17 @@ function usage(): string {
   evals connect <url> --api-key <key> [--label NAME] [--json]
   evals connect <url> --browser [--label NAME] [--json]
   evals connections [--json]
+  evals workspace-connection save <file> [--workspace ID] [--actor WHO] [--json]
+  evals workspace-connection list [--workspace ID] [--all] [--kind KIND] [--json]
+  evals workspace-connection show <id> [--json]
+  evals workspace-connection update <id> <file> [--actor WHO] [--json]
+  evals workspace-connection rotate <id> --secret-file FILE [--actor WHO] [--json]
+  evals workspace-connection reauthorize <id> [<file>] [--secret-file FILE] [--actor WHO] [--json]
+  evals workspace-connection test <id> [--allowed-destination HOST]... [--timeout-ms N] [--actor WHO] [--json]
+  evals workspace-connection revoke <id> [--reason TEXT] [--actor WHO] [--json]
+  evals workspace-connection delete <id> [--force] [--actor WHO] [--json]
+  evals workspace-connection dependencies <id> [--json]
+  evals workspace-connection audit [<id>] [--json]
   evals agents [--connection ID] [--json]
   evals profile list [--json]
   evals profile show <id> [--json]
@@ -426,6 +447,169 @@ async function loadEnvironmentHostOptions(): Promise<{
   };
 }
 
+async function readSecretFromFile(path: string): Promise<string> {
+  const secret = (await readFile(resolve(path), "utf8")).trim();
+  if (!secret) throw new CliError(`secret file is empty: ${path}`, 2);
+  return secret;
+}
+
+async function workspaceConnectionCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  const flags = parsed.flags;
+  const workspaceId = flag(flags, "workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local";
+  const actorName = flag(flags, "actor") ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner";
+  const permissions = flagAll(flags, "permission").flatMap((item) => item.split(",")).map((item) => item.trim()).filter(Boolean) as Array<"manage" | "use">;
+  const actor = { workspaceId, actor: actorName, ...(permissions.length ? { permissions } : {}) };
+  const { store } = await openProfileStore(flags);
+  try {
+    if (action === "save") {
+      const file = parsed.positionals[1];
+      if (!file) throw new CliError("workspace-connection save requires <file>", 2);
+      const raw = await readJsonInput(file) as Record<string, unknown>;
+      const result = await createWorkspaceConnection(store, { ...raw, workspaceId: raw.workspaceId ?? workspaceId }, { workspaceId, actor: actorName });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`saved connection ${result.record.id} (${result.record.kind}, secret v${result.record.secretVersion})`);
+      return 0;
+    }
+    if (action === "list") {
+      const connections = await store.listWorkspaceConnections({
+        workspaceId,
+        ...(flag(flags, "kind") ? { kind: flag(flags, "kind") as import("@kasitek/evals-contracts").WorkspaceConnectionKind } : {}),
+        includeAllStatuses: has(flags, "all"),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { connections: connections.map(publicWorkspaceConnection) } }));
+      else if (connections.length === 0) console.log("no workspace connections");
+      else for (const connection of connections) {
+        console.log(`${connection.id}  ${connection.kind}  ${connection.status}  ${connection.health.status}  ${connection.name}  ${connection.destination}  secret v${connection.secretVersion}`);
+      }
+      return 0;
+    }
+    if (action === "show") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("workspace-connection show requires <id>", 2);
+      const record = await store.getWorkspaceConnection(id);
+      if (!record || record.workspaceId !== workspaceId) throw new CliError(`workspace connection not found: ${id}`, 2);
+      const publicRecord = publicWorkspaceConnection(record);
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { connection: publicRecord } }));
+      else {
+        console.log(`${publicRecord.id} r${publicRecord.revision} ${publicRecord.kind} ${publicRecord.status} ${publicRecord.name}`);
+        console.log(`  destination: ${publicRecord.destination}`);
+        console.log(`  auth: ${publicRecord.authType} secretRef=${publicRecord.secretRef ?? "—"} secretVersion=${publicRecord.secretVersion} hasSecret=${publicRecord.hasSecret}`);
+        if (publicRecord.accountId) console.log(`  account: ${publicRecord.accountId}${publicRecord.tenantId ? ` tenant=${publicRecord.tenantId}` : ""}`);
+        if (publicRecord.scopes?.length) console.log(`  scopes: ${publicRecord.scopes.join(", ")}`);
+        if (publicRecord.allowedTools?.length) console.log(`  allowedTools: ${publicRecord.allowedTools.join(", ")}`);
+        console.log(`  health: ${publicRecord.health.status}${publicRecord.health.message ? ` (${publicRecord.health.message})` : ""}`);
+        console.log(`  fingerprint: ${publicRecord.configFingerprint}`);
+      }
+      return 0;
+    }
+    if (action === "update") {
+      const id = parsed.positionals[1];
+      const file = parsed.positionals[2];
+      if (!id || !file) throw new CliError("workspace-connection update requires <id> <file>", 2);
+      const raw = await readJsonInput(file) as Record<string, unknown>;
+      const result = await updateWorkspaceConnection(store, id, raw as unknown as Parameters<typeof updateWorkspaceConnection>[2], actor);
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`updated connection ${result.record.id} r${result.record.revision}`);
+      return 0;
+    }
+    if (action === "rotate") {
+      const id = parsed.positionals[1];
+      const secretFile = flag(flags, "secret-file");
+      if (!id || !secretFile) throw new CliError("workspace-connection rotate requires <id> --secret-file <file>", 2);
+      const secret = await readSecretFromFile(secretFile);
+      const result = await rotateWorkspaceConnectionSecret(store, id, { secret, actor });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`rotated connection ${result.record.id} to secret v${result.record.secretVersion}`);
+      return 0;
+    }
+    if (action === "reauthorize") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("workspace-connection reauthorize requires <id>", 2);
+      const file = parsed.positionals[2];
+      const raw = file ? await readJsonInput(file) as Record<string, unknown> : {};
+      const secretFile = flag(flags, "secret-file");
+      const secret = secretFile ? await readSecretFromFile(secretFile) : (typeof raw.secret === "string" ? raw.secret : undefined);
+      const result = await reauthorizeWorkspaceConnection(store, id, {
+        actor,
+        ...(secret ? { secret } : {}),
+        ...(Array.isArray(raw.scopes) ? { scopes: raw.scopes.map(String) } : {}),
+        ...(raw.expiresAt === null ? { expiresAt: null } : typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
+        ...(typeof raw.accountId === "string" ? { accountId: raw.accountId } : {}),
+        ...(typeof raw.tenantId === "string" ? { tenantId: raw.tenantId } : {}),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`reauthorized connection ${result.record.id} r${result.record.revision}`);
+      return 0;
+    }
+    if (action === "test") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("workspace-connection test requires <id>", 2);
+      const timeoutRaw = flag(flags, "timeout-ms");
+      const timeoutMs = timeoutRaw !== undefined ? Number(timeoutRaw) : undefined;
+      if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs <= 0)) throw new CliError("--timeout-ms must be a positive integer", 2);
+      const allowedDestinations = flagAll(flags, "allowed-destination");
+      const result = await testWorkspaceConnection(store, id, {
+        actor,
+        ...(allowedDestinations.length ? { allowedDestinations } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: result.ok, data: result }));
+      else {
+        console.log(`${result.ok ? "ok" : "failed"} connection ${result.connectionId}`);
+        for (const check of result.checks) console.log(`  ${check.ok ? "PASS" : "FAIL"} ${check.name}: ${check.detail}`);
+        if (result.blockers.length) console.log(`  blockers: ${result.blockers.join(", ")}`);
+        console.log(`  fingerprint: ${result.fingerprint}`);
+      }
+      return result.ok ? 0 : 1;
+    }
+    if (action === "revoke") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("workspace-connection revoke requires <id>", 2);
+      const result = await revokeWorkspaceConnection(store, id, {
+        actor,
+        ...(flag(flags, "reason") ? { reason: flag(flags, "reason")! } : {}),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`revoked connection ${result.record.id}`);
+      return 0;
+    }
+    if (action === "delete") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("workspace-connection delete requires <id>", 2);
+      const result = await deleteWorkspaceConnection(store, id, { actor, force: has(flags, "force") });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`deleted connection ${id}`);
+      return 0;
+    }
+    if (action === "dependencies") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("workspace-connection dependencies requires <id>", 2);
+      const record = await store.getWorkspaceConnection(id);
+      if (!record || record.workspaceId !== workspaceId) throw new CliError(`workspace connection not found: ${id}`, 2);
+      const dependencies = await findWorkspaceConnectionDependencies(store, workspaceId, id);
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { dependencies } }));
+      else if (dependencies.length === 0) console.log(`connection ${id} has no dependencies`);
+      else for (const dependency of dependencies) console.log(`${dependency.type} ${dependency.id}${dependency.revision ? ` r${dependency.revision}` : ""} ${dependency.reference}`);
+      return 0;
+    }
+    if (action === "audit") {
+      const id = parsed.positionals[1];
+      const events = await store.listWorkspaceConnectionAudits({
+        workspaceId,
+        ...(id ? { connectionId: id } : {}),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { events } }));
+      else if (events.length === 0) console.log("no connection audit events");
+      else for (const event of events) console.log(`${event.at}  ${event.action}  ${event.connectionId}  actor=${event.actor}${event.fingerprint ? `  fp=${event.fingerprint.slice(0, 12)}` : ""}`);
+      return 0;
+    }
+    throw new CliError("usage: evals workspace-connection save|list|show|update|rotate|reauthorize|test|revoke|delete|dependencies|audit", 2);
+  } finally {
+    await store.close();
+  }
+}
+
 async function environmentCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0];
   const flags = parsed.flags;
@@ -602,7 +786,17 @@ async function environmentCommand(parsed: Parsed): Promise<number> {
           blockers.push({ code: "secret_missing", message: `secret reference ${secretRef} is not available on a compatible runner` });
         }
       }
-      if (jsonMode(flags)) console.log(JSON.stringify({ ok: blockers.length === 0, data: { record, compatibleRunners: runners.map((capability) => capability.runnerId), blockers } }));
+      const connectionResult = await resolveEnvironmentConnections({
+        store,
+        definition,
+        profiles: [],
+        workspaceId: record.workspaceId,
+        capability: runners[0],
+        binding,
+        environmentId: record.id,
+      });
+      blockers.push(...connectionResult.blockers.map((item) => ({ code: item.code, message: item.message })));
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: blockers.length === 0, data: { record, compatibleRunners: runners.map((capability) => capability.runnerId), blockers, connections: connectionResult.connections } }));
       if (!jsonMode(flags)) {
         if (blockers.length === 0) console.log(`environment ${id} r${record.revision} is ready on ${runners.map((capability) => capability.runnerId).join(", ")}`);
         for (const blocker of blockers) console.log(`  BLOCK ${blocker.code}: ${blocker.message}`);
@@ -3399,6 +3593,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return baselineCommand(parsed);
     case "environment":
       return environmentCommand(parsed);
+    case "workspace-connection":
+      return workspaceConnectionCommand(parsed);
     case "plan":
       return planCommand(parsed);
     case "gate":

@@ -34,6 +34,7 @@ import {
   saveRegressionPlan,
 } from "../src/regression-plans.js";
 import { runPlanExecution } from "../src/plan-execution.js";
+import { createWorkspaceConnection, testWorkspaceConnection } from "../src/workspace-connections.js";
 import type { StoredAgentProfile } from "@kasitek/evals-contracts";
 
 const dirs: string[] = [];
@@ -256,9 +257,39 @@ function blockerCodes(preview: Awaited<ReturnType<typeof previewRegressionPlan>>
   return preview.missingSetup.map((blocker) => blocker.code);
 }
 
+async function seedTestConnection(
+  store: SqliteEvalStore,
+  id: string,
+  kind: "tool" | "agent-server",
+  overrides: Record<string, unknown> = {},
+) {
+  const destination = kind === "tool" ? "https://crm.api.example.test" : "https://agents.api.example.test";
+  const created = await createWorkspaceConnection(store, {
+    workspaceId: "ws-test",
+    id,
+    name: id,
+    kind,
+    service: kind === "tool" ? "crm" : "kasitek-agents",
+    destination,
+    authType: "none",
+    ...(kind === "tool" ? { allowedTools: ["lookup"] } : {}),
+    owner: "tester",
+    ...overrides,
+  }, { actor: "tester" });
+  await testWorkspaceConnection(store, created.record.id, {
+    actor: { workspaceId: "ws-test", actor: "tester" },
+    probe: async () => ({
+      checks: [{ name: "probe", ok: true, detail: "non-mutating test probe" }],
+      observed: { destination: created.record.destination },
+    }),
+  });
+  return created.record;
+}
+
 async function fullFixture() {
   const store = await freshStore();
   await seedProfile(store, "agent-a", ["crm", "tickets"]);
+  await seedTestConnection(store, "conn-crm-test", "tool");
   await seedEnvironment(store);
   return store;
 }
@@ -761,6 +792,7 @@ describe("evaluation environment plan previews", () => {
     try {
       await seedProfile(store, "agent-a");
       const suites = { "suite-a": suite() };
+      await seedTestConnection(store, "conn-agent-test", "agent-server");
       await seedEnvironment(store, connectedDefinition());
       await seedEnvironment(store, persistentDefinition());
 
@@ -842,6 +874,7 @@ describe("evaluation environment plan previews", () => {
     const store = await freshStore();
     try {
       const suites = { "suite-a": suite() };
+      await seedTestConnection(store, "conn-crm-test", "tool");
       await seedProfile(store, "agent-a", ["crm", "missing-tool"]);
       const plan = await seedPlan(store);
       const envDef = baseDefinition({
@@ -932,6 +965,7 @@ describe("evaluation environment plan previews", () => {
       const bind = binding();
 
       await seedProfile(store, "agent-a");
+      await seedTestConnection(store, "conn-crm-test", "tool");
       await seedEnvironment(store);
       const basePreview = (planOverrides: Partial<RegressionPlan> & Record<string, unknown>) => seedPlan(store, planOverrides).then((plan) =>
         previewRegressionPlan(store, plan.record, {
