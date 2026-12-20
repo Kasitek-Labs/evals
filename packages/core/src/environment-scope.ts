@@ -375,6 +375,7 @@ export interface ExternalServiceAdapter {
     scopeId: string;
     objectId: string;
     idempotencyKey: string;
+    operation: string;
     identity: "cleanup";
   }): Promise<{ removed: boolean; detail?: JsonObject }>;
 }
@@ -581,6 +582,7 @@ export class ExternalOperationTracker {
     failed: string[];
     receipts: ExternalOperationReceipt[];
     quarantined?: EnvironmentQuarantineRecord;
+    releasedQuarantines?: string[];
   }> {
     const receipts = await this.options.store.listExternalOperationReceipts({
       workspaceId: this.options.workspaceId,
@@ -600,6 +602,7 @@ export class ExternalOperationTracker {
           scopeId: input.scopeId,
           objectId: receipt.objectId,
           idempotencyKey: receipt.idempotencyKey,
+          operation: receipt.operation,
           identity: "cleanup",
         });
         const stillPresent = await this.options.adapter.find({
@@ -632,13 +635,45 @@ export class ExternalOperationTracker {
         updated.push(next);
       }
     }
-    if (failed.length === 0) return { cleaned, failed, receipts: updated };
+    const provider = input.provider ?? this.options.adapter.service;
+    const resourceId = input.accountId ?? input.scopeId;
+    if (failed.length === 0) {
+      // A verified cleanup restores eligibility by releasing any active account
+      // quarantine previously opened for this scope/account.
+      const active = await this.options.store.listEnvironmentQuarantines({
+        workspaceId: this.options.workspaceId,
+        provider,
+        resourceId,
+        status: "active",
+        limit: 50,
+      });
+      const releasedQuarantines: string[] = [];
+      for (const quarantine of active) {
+        if (quarantine.scopeId && quarantine.scopeId !== input.scopeId) continue;
+        const now = this.clock();
+        await this.options.store.saveEnvironmentQuarantine({
+          ...quarantine,
+          status: "released",
+          cleanupVerified: true,
+          updatedAt: now,
+          releasedAt: now,
+          resolution: "verified external cleanup",
+        });
+        releasedQuarantines.push(quarantine.id);
+      }
+      return {
+        cleaned,
+        failed,
+        receipts: updated,
+        ...(releasedQuarantines.length ? { releasedQuarantines } : {}),
+      };
+    }
     const now = this.clock();
     const quarantine: EnvironmentQuarantineRecord = {
       id: randomUUID(),
       workspaceId: this.options.workspaceId,
-      provider: input.provider ?? this.options.adapter.service,
-      resourceId: input.accountId ?? input.scopeId,
+      provider,
+      resourceId,
       scopeId: input.scopeId,
       reason: `cleanup failed for external objects: ${failed.join(", ")}`,
       status: "active",

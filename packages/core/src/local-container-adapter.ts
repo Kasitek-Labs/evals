@@ -47,7 +47,73 @@ export interface LocalContainerHostAdapterOptions {
   localSourceBuild?: { contextDir: string; dockerfile?: string; imageTag: string };
   /** Development-only: permit a locally built image whose recorded digest is not in approvedImages. */
   allowUnapprovedLocalBuild?: boolean;
+  /**
+   * Non-secret runtime configuration passed to the provisioned runtime
+   * container (for example deterministic model mode during infrastructure
+   * rehearsal). Only explicit non-secret keys are accepted.
+   */
+  runtimeEnv?: Record<string, string>;
   signal?: AbortSignal;
+}
+
+const RUNTIME_ENV_ALLOWLIST = new Set([
+  "MODEL_MODE",
+  "KNOWLEDGE_EMBEDDING_PROVIDER",
+  "KNOWLEDGE_EMBEDDING_MODEL",
+  "PROVIDER_ALLOW_LOCAL_ENDPOINTS",
+  "NEXUS_EVALUATION_TEST_CAPABILITIES",
+  "NEXUS_BUILD_ID",
+  "NEXUS_SERVER_VERSION",
+]);
+
+/**
+ * Validate host-local non-secret runtime env overrides. Unknown keys, inline
+ * secrets, newlines and oversized values fail closed.
+ */
+export function normalizeRuntimeEnv(input: Record<string, string> | undefined): Array<[string, string]> {
+  if (!input) return [];
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (!RUNTIME_ENV_ALLOWLIST.has(key)) {
+      throw identityError(`runtime env key ${key} is not allowlisted`, "ENV_HOST_RUNTIME_ENV_INVALID");
+    }
+    if (typeof value !== "string" || !value.trim() || value.length > 512 || /[\r\n]/.test(value)) {
+      throw identityError(`runtime env ${key} must be a bounded non-empty single-line string`, "ENV_HOST_RUNTIME_ENV_INVALID");
+    }
+    if (/^(sk|pk|ghp|gho|xox[baprs])[-_]/i.test(value) || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value)) {
+      throw identityError(`runtime env ${key} looks like a raw secret; secrets must stay in the workspace vault`, "ENV_HOST_RUNTIME_ENV_INVALID");
+    }
+    entries.push([key, value]);
+  }
+  return entries.sort(([a], [b]) => a.localeCompare(b));
+}
+
+/**
+ * Parse and validate `EVALS_CONTAINER_RUNTIME_ENV` JSON from the host
+ * environment. Malformed JSON, non-objects and unknown/secret values fail
+ * closed before any container is provisioned.
+ */
+export function containerRuntimeEnvFromProcess(
+  source: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const raw = source.EVALS_CONTAINER_RUNTIME_ENV?.trim();
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw identityError("EVALS_CONTAINER_RUNTIME_ENV must be valid JSON", "ENV_HOST_RUNTIME_ENV_INVALID");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw identityError("EVALS_CONTAINER_RUNTIME_ENV must be a JSON object of non-secret runtime settings", "ENV_HOST_RUNTIME_ENV_INVALID");
+  }
+  const entries = Object.entries(parsed as Record<string, unknown>);
+  if (entries.some(([, value]) => typeof value !== "string")) {
+    throw identityError("EVALS_CONTAINER_RUNTIME_ENV values must be strings", "ENV_HOST_RUNTIME_ENV_INVALID");
+  }
+  const normalized = Object.fromEntries(entries) as Record<string, string>;
+  normalizeRuntimeEnv(normalized);
+  return normalized;
 }
 
 const CONTAINER_ENV_ALLOWLIST = ["DOCKER_HOST", "CONTAINER_HOST", "XDG_RUNTIME_DIR", "TMPDIR"];
@@ -115,6 +181,15 @@ function safeSlug(scopeId: string): string {
   return scopeId.replace(/[^a-f0-9]/gi, "").slice(0, 12).toLowerCase() || "scope";
 }
 
+function extractImageDigests(stdout: string): string[] {
+  const matches = stdout.match(/sha256:[a-f0-9]{64}/gi) ?? [];
+  return [...new Set(matches.map((value) => value.toLowerCase()))];
+}
+
+function identityError(message: string, code: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
 interface PreparedContainerPlan {
   project: string;
   slug: string;
@@ -153,6 +228,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
   private readonly runnerId: string;
   private readonly fetchImpl: typeof fetch;
   private readonly clock: () => string;
+  private readonly runtimeEnv: Array<[string, string]>;
   private builtDigest?: string;
   /**
    * Host-side only lease credentials. Never persisted on the lease record,
@@ -168,6 +244,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
     this.runnerId = options.runnerId ?? "local-container-runner";
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.clock = () => new Date().toISOString();
+    this.runtimeEnv = normalizeRuntimeEnv(options.runtimeEnv);
   }
 
   private containerEnv(): Record<string, string> {
@@ -233,6 +310,68 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
         reason: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /**
+   * Read the digest the container engine actually has for an image reference.
+   * Never returns the requested pin unless the engine reported that same digest.
+   */
+  private async inspectImageDigest(
+    ref: string,
+    signal?: AbortSignal,
+    preferred?: string,
+  ): Promise<string | undefined> {
+    const direct = await this.run(["image", "inspect", "--format", "{{.Digest}}", ref], signal);
+    const directDigest = direct.stdout.trim().toLowerCase();
+    if (direct.code === 0 && isValidDigest(directDigest)) return directDigest;
+    const repoDigests = await this.run(["image", "inspect", "--format", "{{json .RepoDigests}}", ref], signal);
+    if (repoDigests.code === 0) {
+      const digests = extractImageDigests(repoDigests.stdout);
+      if (digests.length > 0) {
+        const preferredDigest = preferred?.toLowerCase();
+        if (preferredDigest && digests.includes(preferredDigest)) return preferredDigest;
+        return digests[0];
+      }
+    }
+    const raw = await this.run(["image", "inspect", ref], signal);
+    if (raw.code === 0) {
+      const digests = extractImageDigests(raw.stdout);
+      if (digests.length > 0) {
+        const preferredDigest = preferred?.toLowerCase();
+        if (preferredDigest && digests.includes(preferredDigest)) return preferredDigest;
+        return digests[0];
+      }
+    }
+    return undefined;
+  }
+
+  private async verifyImageDigest(ref: string, expected: string, signal?: AbortSignal): Promise<string> {
+    const observed = await this.inspectImageDigest(ref, signal, expected);
+    if (!observed) {
+      throw identityError("container engine could not verify the local image digest for the runtime reference", "ENV_HOST_BUILD_UNVERIFIED");
+    }
+    if (observed !== expected.toLowerCase()) {
+      throw identityError(`local image digest ${observed} does not match requested pin ${expected}`, "ENV_HOST_BUILD_MISMATCH");
+    }
+    return observed;
+  }
+
+  private async inspectRunningImageDigest(
+    containerName: string,
+    fallbackRef?: string,
+    signal?: AbortSignal,
+    preferred?: string,
+  ): Promise<string | undefined> {
+    const container = await this.run(["inspect", "--type", "container", "--format", "{{.ImageDigest}}", containerName], signal);
+    const direct = container.stdout.trim().toLowerCase();
+    if (container.code === 0 && isValidDigest(direct)) return direct;
+    const imageId = await this.run(["inspect", "--type", "container", "--format", "{{.Image}}", containerName], signal);
+    if (imageId.code === 0 && imageId.stdout.trim()) {
+      const byId = await this.inspectImageDigest(imageId.stdout.trim(), signal, preferred);
+      if (byId) return byId;
+    }
+    if (fallbackRef) return await this.inspectImageDigest(fallbackRef, signal, preferred);
+    return undefined;
   }
 
   private resolveRuntimeImage(request: EnvironmentPreparationRequest): string {
@@ -337,9 +476,6 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
       return created;
     };
     try {
-      const runtimeImageRef = this.options.localSourceBuild
-        ? await this.resolveLocalBuild(request, request.signal)
-        : this.resolveRuntimeImage(request);
       const postgresDigest = this.options.postgresImageDigest;
       if (!isValidDigest(postgresDigest)) {
         throw Object.assign(new Error("local container adapter requires a digest-pinned postgres image"), { code: "ENV_HOST_POSTGRES_DIGEST_REQUIRED" });
@@ -355,6 +491,14 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
           })()
         : `${postgresBase}@${postgresDigest}`;
       const postgresImageRef = pinnedPostgres;
+      const runtimeImageRef = this.options.localSourceBuild
+        ? await this.resolveLocalBuild(request, request.signal)
+        : this.resolveRuntimeImage(request);
+      const expectedRuntimeDigest = this.options.localSourceBuild && this.builtDigest
+        ? this.builtDigest
+        : request.runtimeDigest!;
+      // Verify what the engine actually has before any resources are created.
+      const observedImageDigest = await this.verifyImageDigest(runtimeImageRef, expectedRuntimeDigest, request.signal);
       const allocatePort = this.options.allocatePort ?? freeLoopbackPort;
       const runtimePort = await allocatePort();
       const postgresPort = await allocatePort();
@@ -417,8 +561,10 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
         "--env", "REGISTRATION_MODE=closed",
         "--env", `DATABASE_URL=postgres://${plan.databaseUser}:${plan.databasePassword}@postgres:5432/${plan.databaseName}`,
         "--env", `EVALS_SCOPE_ID=${request.scope.scopeId}`,
+        "--env", `NEXUS_BUILD_DIGEST=${observedImageDigest}`,
         "--env", "EVALS_NETWORK_POLICY=approved-only",
         "--env", `PUBLIC_BASE_URL=http://127.0.0.1:${plan.runtimePort}`,
+        ...this.runtimeEnv.flatMap(([key, value]) => ["--env", `${key}=${value}`]),
         "--volume", `${plan.filesVolume}:/workspace`,
         "--volume", `${plan.knowledgeVolume}:/knowledge`,
         "--memory", `${request.resourceLimits?.memoryMb ?? 512}m`,
@@ -431,6 +577,20 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
         runtimeImageRef,
       ], signal);
       if (result.code !== 0) throw new Error(result.stderr || result.stdout || "runtime container start failed");
+
+      // Confirm the started container still resolves to the same image digest.
+      const runningDigest = await this.inspectRunningImageDigest(
+        plan.runtimeContainer,
+        runtimeImageRef,
+        signal,
+        observedImageDigest,
+      );
+      if (!runningDigest) {
+        throw identityError("could not verify the running container image digest", "ENV_HOST_BUILD_UNVERIFIED");
+      }
+      if (runningDigest !== observedImageDigest) {
+        throw identityError(`running container digest ${runningDigest} does not match verified image digest ${observedImageDigest}`, "ENV_HOST_BUILD_MISMATCH");
+      }
 
       this.leaseCredentials.set(request.lease.id, {
         apiKey: plan.apiKey,
@@ -445,7 +605,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
         },
         resources,
         identity: {
-          ...(this.builtDigest && this.options.localSourceBuild ? { buildDigest: this.builtDigest } : { buildDigest: request.runtimeDigest }),
+          buildDigest: runningDigest,
           tenantId: plan.tenantId,
           unverified: [],
         },
@@ -496,13 +656,32 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
             const serverVersion = typeof payload.serverVersion === "string"
               ? payload.serverVersion
               : typeof healthPayload.serverVersion === "string" ? healthPayload.serverVersion : undefined;
+            const runtimeContainer = input.lease.resources.find((resource) =>
+              resource.kind === "container" && resource.labels?.["evals.role"] === "api");
+            const inspectedDigest = runtimeContainer
+              ? await this.inspectRunningImageDigest(
+                  runtimeContainer.resourceId,
+                  undefined,
+                  input.signal,
+                  input.expectedBuildDigest ?? input.lease.identity?.buildDigest,
+                )
+              : undefined;
+            if (buildDigest && inspectedDigest && buildDigest.toLowerCase() !== inspectedDigest) {
+              throw identityError(
+                `runtime readiness reported build digest ${buildDigest} but running image digest is ${inspectedDigest}`,
+                "ENV_HOST_BUILD_MISMATCH",
+              );
+            }
             observed = {
-              ...(buildDigest ? { buildDigest } : {}),
+              ...(inspectedDigest ? { buildDigest: inspectedDigest } : {}),
               ...(buildId ? { buildId } : {}),
               ...(serverVersion ? { serverVersion } : {}),
             };
             if (!observed.buildDigest) {
-              observed.unverified = ["runtime did not report buildDigest in readiness response"];
+              observed.unverified = [
+                "running container image digest could not be verified",
+                ...(buildDigest ? ["readiness buildDigest is unverified without runtime image identity"] : []),
+              ];
             }
             return observed;
           }
@@ -511,6 +690,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
           lastError = `health returned ${health.status}`;
         }
       } catch (error) {
+        if ((error as { code?: string } | undefined)?.code === "ENV_HOST_BUILD_MISMATCH") throw error;
         lastError = error instanceof Error ? error.message : String(error);
       }
       await new Promise((resolvePromise) => setTimeout(resolvePromise, this.options.pollIntervalMs ?? 250));

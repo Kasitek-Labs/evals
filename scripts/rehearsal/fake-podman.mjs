@@ -96,6 +96,30 @@ if (args[0] === "info") {
   finish(0, "fake container CLI 1.0");
 }
 
+function digestFromRef(ref) {
+  return ref.includes("@") ? ref.split("@").pop() : ref;
+}
+
+if (args[0] === "image" && args[1] === "inspect") {
+  const ref = args.at(-1) ?? "";
+  const digest = digestFromRef(ref);
+  if (!/^sha256:[a-f0-9]{64}$/i.test(digest ?? "")) finish(1, "", `no image digest for ${ref}`);
+  if (args.includes("{{.Digest}}")) finish(0, digest);
+  if (args.includes("{{json .RepoDigests}}")) finish(0, JSON.stringify([`${ref.split("@")[0]}@${digest}`]));
+  finish(0, JSON.stringify([{ Digest: digest, RepoDigests: [`${ref.split("@")[0]}@${digest}`] }]));
+}
+
+if (args[0] === "inspect" && args[1] === "--type" && args[2] === "container") {
+  const name = args.at(-1) ?? "";
+  const path = join(stateDir, "containers", `${name}.json`);
+  if (!existsSync(path)) finish(1, "", `no such container: ${name}`);
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  const digest = record.digest ?? "";
+  if (args.includes("{{.ImageDigest}}")) finish(0, digest);
+  if (args.includes("{{.Image}}")) finish(0, `image-${digest.slice(-12)}`);
+  finish(0, JSON.stringify([{ Name: name, Image: `image-${digest.slice(-12)}`, ImageDigest: digest }]));
+}
+
 if (args[0] === "network" && args[1] === "create") {
   const name = args.at(-1);
   writeFileSync(

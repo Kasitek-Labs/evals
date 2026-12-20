@@ -342,8 +342,8 @@ graph. `EnvironmentHostManager` implements:
    resources, leaked resources and active quarantines.
 7. **Quarantine and retry** — active quarantines block new reservations for the affected provider
    resource/scope. `retryCleanup()` re-runs verified cleanup and marks the quarantine released only
-   after cleanup succeeds; failed retries stay quarantined. Persistent-server quarantine retry
-   requires a host-injected driver and fails closed without one.
+   after cleanup succeeds; failed retries stay quarantined. Persistent-server quarantine retry uses
+   the matching host-local persistent server configuration and fails closed without one.
 
 Lease owner, epoch, heartbeat, expiry, attempt, provider, resource ids and cleanup status are persisted
 in `eval_environment_leases` (SQLite schema v9 and the matching Postgres migration). Quarantines live
@@ -360,7 +360,13 @@ job attempts, execution records and portable definitions never contain credentia
 `LocalContainerHostAdapter` provisions ephemeral Nexus runtimes around the container CLI. It defaults
 to `podman`; set `EVALS_CONTAINER_COMMAND` to select `docker` or `podman`. The child process inherits
 only `PATH`/`HOME` plus an explicit allowlist (`DOCKER_HOST`, `CONTAINER_HOST`, `XDG_RUNTIME_DIR`,
-`TMPDIR`), never the developer's full environment.
+`TMPDIR`), never the developer's full environment. Provisioned runtimes may receive only the
+allowlisted non-secret runtime settings from `EVALS_CONTAINER_RUNTIME_ENV`
+(`MODEL_MODE`, `KNOWLEDGE_EMBEDDING_PROVIDER`, `KNOWLEDGE_EMBEDDING_MODEL`,
+`PROVIDER_ALLOW_LOCAL_ENDPOINTS`, `NEXUS_EVALUATION_TEST_CAPABILITIES`, `NEXUS_BUILD_ID`,
+`NEXUS_SERVER_VERSION`); malformed JSON, unknown keys, newlines, oversized values and secret-looking
+values fail closed before provisioning. The server-side host manager and CLI use the same validated
+environment.
 
 - Runtime artifacts must be immutable: `runtimeRef` plus a `sha256:` `runtimeDigest` listed in
   `approvedImages` (and `runtimeRef` listed in `approvedRuntimeRefs` when configured). A plan arm's
@@ -374,9 +380,13 @@ only `PATH`/`HOME` plus an explicit allowlist (`DOCKER_HOST`, `CONTAINER_HOST`, 
   scope. Ports publish to `127.0.0.1` only. Containers use resource limits (`--cpus`, `--memory`,
   `--pids-limit`), `--read-only` + tmpfs for the runtime, `--cap-drop ALL`,
   `--security-opt no-new-privileges`, closed registration and scoped runtime credentials.
-- Readiness checks only accept loopback endpoints and verify `GET /health` and `GET /ready`, matching
-  the observed build digest/id against the requested pins before invocation. A missing or mismatched
-  digest fails closed.
+- Build identity is observed, never echoed: the adapter inspects the local image digest before
+  provisioning, inspects the running container/build identity, passes `NEXUS_BUILD_DIGEST` and records
+  the inspected digest in readiness and evidence. Readiness checks only accept loopback endpoints and
+  verify `GET /health` and `GET /ready`, matching observed build digest/id against the requested pins
+  before invocation. A missing, mismatched or uninspectable digest fails closed. Nexus reports its
+  configured build identity (`NEXUS_BUILD_ID`, `NEXUS_BUILD_DIGEST`, `NEXUS_SERVER_VERSION`) from
+  `/ready` and `/v1/eval/v1/capabilities`.
 - Development-only local source builds (`localSourceBuild` adapter option) build an image, inspect
   its actual digest, record it in `identity.buildDigest`/evidence `localBuiltDigest`, and still require
   that digest to be explicitly allowed (`approvedImages` or `allowUnapprovedLocalBuild` / 
@@ -406,17 +416,47 @@ evidence records `mutationsPerformed: 0`, `profileDeployments: 0`, `resetsPerfor
 ### Persistent evaluation servers
 
 Persistent environments require `testOnly: true`, `reset: { mode: "verified-reset" }` and a runtime or
-connection reference. A host-injected `PersistentServerManager` registers explicitly test-only servers
-with a `PersistentServerDriver`; CLI/standalone local execution has no injected driver and fails closed
-(`PERSISTENT_NOT_REGISTERED` / `PERSISTENT_DRIVER_REQUIRED` on quarantine retry).
+connection reference. A host-local `PersistentServerManager` registers explicitly test-only servers
+with a `PersistentServerDriver`; the standalone CLI and headless API load concrete Nexus registrations
+from host-local configuration and fail closed (`PERSISTENT_NOT_REGISTERED` /
+`PERSISTENT_DRIVER_REQUIRED`) when no matching server is configured.
 
-Registration requires the declared capabilities, an explicit connection/runtime reference and an
-active-quarantine check. Leases are exclusive unless the registration proves isolated namespaces.
-Before each trial the driver verifies empty state, then seeds test data, invokes, and resets after the
-trial. A dirty pre-state, failed reset or missing capability creates an active quarantine and fails the
-lease; release eligibility stays blocked (`isReleaseEligible`) until a verified `retryReset()` clears
-the quarantine. Driver host-target resolution can supply connection credentials host-side without
-persisting them; credentials remain in host memory.
+Configuration is host-local and never stored in portable plans or environment definitions:
+
+- `.runtime/persistent-servers.json` (override with `EVALS_PERSISTENT_SERVERS_FILE`), or inline JSON
+  in `EVALS_PERSISTENT_SERVERS` when the file is absent.
+- Document shape: an array or `{ "schemaVersion": "1.0", "servers": [...] }`. Unknown fields and raw
+  secrets are rejected.
+- Required per server: `serverId`, `baseUrl` (no embedded credentials), `credentialRef` as
+  `env:NAME` or `connection:ID` for the admin test-scope key, `connectionRef` or `runtimeRef`
+  (+ `runtimeDigest`), `testOnly: true`, `resetMode: "verified-reset"` and `expectedBuildDigest`
+  (`sha256:<64 hex>`). Optional: `agentId`, `tenantId`, `expectedServerVersion`, `capabilities`
+  (defaults to `seed`, `reset`, `verify-empty`; also supports `verified-reset`, `build-identity`) and
+  `seed` (JSON object).
+- The concrete `NexusPersistentDriver` requires the server's versioned test capability
+  (`NEXUS_EVALUATION_TEST_CAPABILITIES=true` on the Nexus server) and verifies observed server
+  version and build digest from `/ready`, `/v1/eval/v1/capabilities`, seed and reset responses before
+  use. It proves empty state before every seed/reset, resets tenant-scoped evaluation state after
+  each trial with a read-back empty-state proof, and fails closed on identity or reset mismatch.
+- Nexus test-scope state is tenant-wide, so concrete configuration rejects `isolatedNamespaces: true`
+  and `maxConcurrentLeases > 1` with `PERSISTENT_ISOLATION_UNVERIFIED`. Leases are exclusive; the
+  generic `PersistentServerManager` still supports isolated namespaces for drivers that prove them.
+- Registration requires the declared capabilities, an explicit connection/runtime reference and an
+  active-quarantine check. Before each trial the driver verifies empty state, then seeds test data,
+  invokes, and resets after the trial. A dirty pre-state, failed reset or missing capability creates
+  an active quarantine and fails the lease; release eligibility stays blocked (`isReleaseEligible`)
+  until a verified `retryReset()` clears the quarantine. CLI and API quarantine retry re-registers
+  the matching configured server with `allowQuarantined: true`, performs the verified reset and
+  releases the quarantine only on a successful empty-state proof. Host target resolution supplies
+  connection credentials host-side without persisting them; credentials remain in host memory and
+  redacted command/API outputs never include resolved values.
+
+The Nexus test routes are versioned under `/v1/eval/v1/capabilities` and
+`/v1/eval/v1/scopes/:scopeId/{state,seed,reset}` and exist only when
+`NEXUS_EVALUATION_TEST_CAPABILITIES=true`; the reset route is admin-only, refuses active runs,
+deletes tenant-scoped evaluation rows in FK-safe order and preserves tenants, principals, API keys,
+sessions, audit records, default project/environment and the migration ledger. The migration is
+`0068_evaluation_scope_state.sql`.
 
 ## Scoped state, test accounts and external effects
 
@@ -435,8 +475,22 @@ run-owned bindings cleaned or failed.
 `ExternalOperationTracker` persists an intent receipt before an external write, deduplicates by
 idempotency key, verifies committed effects before retrying, enforces call/cost limits, blocks
 unapproved irreversible destinations and production/protected tenants, cleans up with a separate
-cleanup identity, reconciles pending receipts, and quarantines dirty accounts. These building blocks
-are tested with deterministic adapters; live integrations still require real approved test accounts.
+cleanup identity, reconciles pending receipts, quarantines dirty accounts and releases the quarantine
+only after a verified cleanup retry. `HttpExternalServiceAdapter`
+(`packages/core/src/external-operations.ts`) executes these create/find/cleanup calls as real HTTP
+requests against explicitly configured operation endpoints on approved destination hosts, with
+separate host-resolved run and cleanup identities, bounded timeouts, redacted errors and no
+persisted response headers or credentials. It is wired into environment execution through
+`externalOperations` (`adapterFor`, optional `seed`, `limits`, `accountId`, `provider`,
+`onQuarantine`): seeding and cleanup receipts are recorded as redacted `externalOperations` evidence
+and cleanup failure quarantines the account and fails the arm. Host-local service configuration is
+loaded by the CLI/headless plan execution path from `.runtime/external-services.json` (override
+`EVALS_EXTERNAL_SERVICES_FILE`) or inline `EVALS_EXTERNAL_SERVICES`; each service explicitly lists
+its allowed `environmentIds` (and optional `profileIds`), approved `allowedDestinations`, operation
+endpoint mapping, run/cleanup auth header + host-local secret references (`env:`/`connection:`),
+optional seed operations and call/cost limits. Unknown fields, raw secrets, credential headers and
+ambiguous matches fail closed. Tests use a loopback HTTP service stand-in for the external API; live
+integrations still require real approved test accounts.
 
 ## Environment-backed regression plans
 
@@ -528,8 +582,13 @@ evals environment quarantine retry-reset <quarantineId> [--actor WHO] [--json]
 ```
 
 `inventory` and `reconcile` exit `1` when leaked resources remain; `lease-retry-cleanup` and
-`quarantine retry-reset` exit `1` when cleanup is still failing. Persistent quarantine retry requires
-a host-injected persistent-server driver and fails closed in the standalone CLI.
+`quarantine retry-reset` exit `1` when cleanup is still failing. Quarantine retry loads the matching
+persistent server (or external service) from host-local configuration: persistent servers run a
+verified reset, external-service quarantines reconcile run-owned records with the cleanup identity
+and release the account only when cleanup verifies, and both fail closed when configuration is
+absent or invalid. The API exposes the same behavior under
+`POST /api/environment-host/quarantines/:id/retry-reset`. A quarantined external test account blocks
+new trials for that provider/account before any seed or external write (`ENV_EXTERNAL_ACCOUNT_QUARANTINED`).
 
 Headless routes under `/api/environment-host`:
 `GET /inventory`, `POST /reconcile`, `GET /leases`, `GET /leases/:id`,
@@ -554,11 +613,15 @@ The server loads host files from `.runtime/host-capabilities.json` and `.runtime
   `EVALS_REAL_CONTAINER_REHEARSAL=1`, `EVALS_REHEARSAL_RUNTIME_REF`,
   `EVALS_REHEARSAL_RUNTIME_DIGEST` (`sha256:<64 hex>`),
   `EVALS_REHEARSAL_POSTGRES_IMAGE_DIGEST` (`sha256:<64 hex>`) and optionally
-  `EVALS_REHEARSAL_POSTGRES_IMAGE` and `EVALS_CONTAINER_COMMAND`. It provisions a real isolated
-  runtime through the host manager, verifies loopback readiness/observed build digest and scoped
-  credential auth, captures redacted evidence, destroys owned resources and verifies zero leaks and
-  quarantines. It performs no profile deployment or model calls and exits `2` fail-closed when opt-in or
-  approved digests are missing.
+  `EVALS_REHEARSAL_POSTGRES_IMAGE` and `EVALS_CONTAINER_COMMAND`. It provisions two concurrent real
+  isolated runtimes through the host manager, verifies loopback readiness/observed build digest and
+  scoped credential auth, proves the trials share no network, volume, container, port, database,
+  credential or tenant, verifies cross-trial workspace storage and network membership are isolated,
+  captures redacted evidence, destroys owned resources and verifies zero leaks and quarantines. It
+  performs no profile deployment or model calls and exits `2` fail-closed when opt-in or approved
+  digests are missing. Full Nexus profile deployment/task execution through CLI and headless API
+  still requires an approved Nexus runtime image and is not yet part of this script; the
+  deterministic rehearsal covers the full CLI plan workflow with a test double.
 - `examples/ci/environments.yml` shows CI wiring: a PR job runs the deterministic rehearsal and
   uploads its report; an opt-in `workflow_dispatch` job runs the real container rehearsal from
   repository variables with no credentials in portable files. Existing plan CI examples cover
@@ -576,7 +639,12 @@ The server loads host files from `.runtime/host-capabilities.json` and `.runtime
 - **Required configuration names:** host capability/binding files via
   `.runtime/host-capabilities.json` / `EVALS_HOST_CAPABILITIES_FILE` and
   `.runtime/host-bindings.json` / `EVALS_HOST_BINDINGS_FILE`; local container execution via
-  `EVALS_CONTAINER_COMMAND` (default `podman`); workspace/actor via `EVALS_WORKSPACE_ID`,
+  `EVALS_CONTAINER_COMMAND` (default `podman`) and `EVALS_CONTAINER_RUNTIME_ENV`; persistent Nexus
+  server config via `.runtime/persistent-servers.json` / `EVALS_PERSISTENT_SERVERS_FILE` or inline
+  `EVALS_PERSISTENT_SERVERS`; external service operations via
+  `.runtime/external-services.json` / `EVALS_EXTERNAL_SERVICES_FILE` or inline
+  `EVALS_EXTERNAL_SERVICES`; Nexus test-scope routes on the server via
+  `NEXUS_EVALUATION_TEST_CAPABILITIES=true`; workspace/actor via `EVALS_WORKSPACE_ID`,
   `EVALS_ACTOR`; vault key via `EVALS_SECRETS_KEY`; results via `EVALS_RESULTS_DIR`. Secrets and
   host paths stay out of portable plans and environment definitions.
 - **Drain and rollback:** archiving an environment immediately blocks new reservations while
@@ -609,6 +677,8 @@ definition-of-done items that depend on them are left unchecked:
 - Live Codex/OpenCode binaries, real Agno/HTTP agents and real Nexus image smoke tests are not run
   here; adapter conformance tests use deterministic command/HTTP doubles and mark unavailable
   observations explicitly.
-- Persistent-server workflows require a host-injected driver; the standalone CLI intentionally fails
-  closed without one.
+- Persistent-server workflows are implemented and unit/API-tested against a loopback Nexus-compatible
+  test server; a live persistent Nexus run and the DB-backed `0068` migration integration require an
+  approved Nexus runtime image and `DATABASE_URL` PostgreSQL instance (not available in the
+  development environment). Nexus test-scope server tests skip the DB cases without `DATABASE_URL`.
 

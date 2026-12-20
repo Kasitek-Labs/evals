@@ -3,6 +3,7 @@ import type { EnvironmentLeaseRecord, EnvironmentPreparationRequest } from "@kas
 import {
   LocalContainerHostAdapter,
   minimalContainerProcessEnv,
+  normalizeRuntimeEnv,
   type LocalContainerCommandRunner,
   type LocalContainerCommandResult,
 } from "../src/local-container-adapter.js";
@@ -100,8 +101,40 @@ function adapterWith(options: {
   postgresImageDigest?: string;
   localSourceBuild?: { contextDir: string; dockerfile?: string; imageTag: string };
   allowUnapprovedLocalBuild?: boolean;
+  imageDigestForInspect?: string;
+  runtimeEnv?: Record<string, string>;
 } = {}) {
-  const { runner, calls } = recordingRunner(options.handler);
+  let lastRuntimeDigest: string | undefined;
+  let lastRuntimeRef: string | undefined;
+  const innerHandler = options.handler ?? (() => ({ code: 0, stdout: "", stderr: "" }));
+  const { runner: rawRunner, calls } = recordingRunner((args) => {
+    const result = innerHandler(args);
+    if (args[0] === "run") {
+      const ref = args.at(-1) ?? "";
+      if (args.some((arg) => arg.startsWith("evals-api-"))) {
+        lastRuntimeRef = ref;
+        lastRuntimeDigest = ref.includes("@") ? ref.split("@").at(-1) : options.imageDigestForInspect ?? RUNTIME_DIGEST;
+      }
+    }
+    if (args[0] === "image" && args[1] === "inspect") {
+      const existing = result.code === 0 ? result.stdout.match(/sha256:[a-f0-9]{64}/i)?.[0] : undefined;
+      if (existing) return result;
+      if (result.code !== 0) return result;
+      const ref = args.at(-1) ?? "";
+      const digest = args.includes("{{.Digest}}")
+        ? (ref.includes("@") ? ref.split("@").at(-1) : (lastRuntimeDigest ?? options.imageDigestForInspect ?? RUNTIME_DIGEST))
+        : JSON.stringify([`${ref.split("@")[0]}@${ref.includes("@") ? ref.split("@").at(-1) : (lastRuntimeDigest ?? options.imageDigestForInspect ?? RUNTIME_DIGEST)}`]);
+      return { code: 0, stdout: digest ?? "", stderr: "" };
+    }
+    if (args[0] === "inspect" && args[1] === "--type" && args[2] === "container") {
+      if (result.code === 0 && result.stdout.trim()) return result;
+      if (result.code !== 0) return result;
+      const digest = lastRuntimeDigest ?? options.imageDigestForInspect ?? RUNTIME_DIGEST;
+      return { code: 0, stdout: args.includes("{{.ImageDigest}}") ? digest : `id-${digest.slice(-12)}`, stderr: "" };
+    }
+    return result;
+  });
+  const runner: LocalContainerCommandRunner = async (command, args, opts) => rawRunner(command, args, opts);
   let port = 55000;
   const adapter = new LocalContainerHostAdapter({
     command: "docker",
@@ -117,6 +150,7 @@ function adapterWith(options: {
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.localSourceBuild ? { localSourceBuild: options.localSourceBuild } : {}),
     ...(options.allowUnapprovedLocalBuild ? { allowUnapprovedLocalBuild: true } : {}),
+    ...(options.runtimeEnv ? { runtimeEnv: options.runtimeEnv } : {}),
   });
   return { adapter, calls };
 }
@@ -146,6 +180,30 @@ describe("local container host adapter", () => {
     await expect(adapter.prepare(request({ runtimeRef: `ghcr.io/kasitek/evals-runtime:agent@sha256:dddddddddddddddd` }))).rejects.toMatchObject({ code: "ENV_HOST_DIGEST_MISMATCH" });
     await expect(adapter.prepare(request({ lifecycle: "connected" }))).rejects.toMatchObject({ code: "ENV_HOST_LIFECYCLE_UNSUPPORTED" });
     expect(calls).toHaveLength(0);
+  });
+
+  it("fails closed before provisioning when the engine image digest mismatches or is unverifiable", async () => {
+    const mismatched = adapterWith({
+      handler: (args) => {
+        if (args[0] === "image" && args[1] === "inspect") {
+          return { code: 0, stdout: `sha256:${"c".repeat(64)}`, stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    await expect(mismatched.adapter.prepare(request())).rejects.toMatchObject({ code: "ENV_HOST_BUILD_MISMATCH" });
+    expect(mismatched.calls.some((call) => call.args[0] === "run")).toBe(false);
+
+    const unverifiable = adapterWith({
+      handler: (args) => {
+        if ((args[0] === "image" && args[1] === "inspect") || args[0] === "inspect") {
+          return { code: 1, stdout: "", stderr: "no digest" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    await expect(unverifiable.adapter.prepare(request())).rejects.toMatchObject({ code: "ENV_HOST_BUILD_UNVERIFIED" });
+    expect(unverifiable.calls.some((call) => call.args[0] === "run")).toBe(false);
   });
 
   it("fails closed when the Postgres image digest is missing or mismatched", async () => {
@@ -206,6 +264,18 @@ describe("local container host adapter", () => {
       .not.toBe(second.resources.find((resource) => resource.kind === "network")?.resourceId);
   });
 
+  it("passes only allowlisted non-secret runtime config and rejects unsafe runtime env overrides", async () => {
+    expect(() => normalizeRuntimeEnv({ MODEL_MODE: "deterministic" })).not.toThrow();
+    expect(() => normalizeRuntimeEnv({ OPENAI_API_KEY: "sk-test" })).toThrow(/not allowlisted/);
+    expect(() => normalizeRuntimeEnv({ MODEL_MODE: "provider\nDATABASE_URL=postgres://" })).toThrow(/single-line/);
+    expect(() => normalizeRuntimeEnv({ MODEL_MODE: "sk-secret_123456" })).toThrow(/raw secret/);
+    const { adapter, calls } = adapterWith({ runtimeEnv: { MODEL_MODE: "deterministic", KNOWLEDGE_EMBEDDING_PROVIDER: "deterministic" } });
+    await adapter.prepare(request());
+    const runtimeArgs = calls.find((call) => call.args[0] === "run" && call.args.some((arg) => arg.startsWith("evals-api-")))?.args ?? [];
+    expect(runtimeArgs).toContain("MODEL_MODE=deterministic");
+    expect(runtimeArgs).toContain("KNOWLEDGE_EMBEDDING_PROVIDER=deterministic");
+  });
+
   it("exposes partial resources on startup failure so the host can clean or quarantine them", async () => {
     const { adapter, calls } = adapterWith({
       handler: (args) => {
@@ -250,10 +320,33 @@ describe("local container host adapter", () => {
       if (path === "/ready") return new Response(JSON.stringify({ ready: true }), { status: 200 });
       return new Response("{}", { status: 404 });
     }) as unknown as typeof fetch;
+    // Even if readiness omits the digest, the adapter observes the running image digest.
     const { adapter: missingAdapter } = adapterWith({ fetchImpl: missingDigest });
-    const unverified = await missingAdapter.checkReadiness({ lease });
+    const observedFromRuntime = await missingAdapter.checkReadiness({ lease });
+    expect(observedFromRuntime.buildDigest).toBe(RUNTIME_DIGEST);
+    expect(observedFromRuntime.unverified).toBeUndefined();
+
+    // Missing runtime identity is never replaced by the requested pin.
+    const noIdentity = (args: string[]) => {
+      if (args[0] === "inspect" || (args[0] === "image" && args[1] === "inspect")) {
+        return { code: 1, stdout: "", stderr: "inspect unsupported" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const { adapter: unidentifiableAdapter } = adapterWith({ fetchImpl: missingDigest, handler: noIdentity });
+    const unverified = await unidentifiableAdapter.checkReadiness({ lease });
     expect(unverified.buildDigest).toBeUndefined();
     expect(unverified.unverified?.length).toBeGreaterThan(0);
+
+    // A readiness digest that disagrees with the running image fails closed.
+    const wrongReadyDigest = (async (url: string | URL) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/health") return new Response("{}", { status: 200 });
+      if (path === "/ready") return new Response(JSON.stringify({ ready: true, buildDigest: `sha256:${"f".repeat(64)}` }), { status: 200 });
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+    const { adapter: lyingAdapter } = adapterWith({ fetchImpl: wrongReadyDigest });
+    await expect(lyingAdapter.checkReadiness({ lease })).rejects.toMatchObject({ code: "ENV_HOST_BUILD_MISMATCH" });
 
     const neverReady = (async () => new Response("{}", { status: 503 })) as unknown as typeof fetch;
     const { adapter: timeoutAdapter } = adapterWith({ fetchImpl: neverReady });

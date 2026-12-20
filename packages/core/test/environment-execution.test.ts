@@ -22,7 +22,9 @@ import { PersistentServerManager, type PersistentServerDriver, type PersistentSe
 import { createProfile } from "../src/profile-lifecycle.js";
 import { saveEvaluationEnvironment } from "../src/evaluation-environments.js";
 import { createWorkspaceConnection, testWorkspaceConnection } from "../src/workspace-connections.js";
-import { deriveEnvironmentScope } from "../src/environment-scope.js";
+import { deriveEnvironmentScope, type ExternalOperationTracker, type ExternalServiceAdapter } from "../src/environment-scope.js";
+import { createToolConfig } from "../src/tool-configs.js";
+import { createMcpConnectionConfig } from "../src/mcp-connections.js";
 
 const dirs: string[] = [];
 const previousKey = process.env.EVALS_SECRETS_KEY;
@@ -229,6 +231,30 @@ class FakeEphemeralAdapter implements EnvironmentHostAdapter {
       })),
       failures: [],
     };
+  }
+}
+
+class FakeExternalOperationService implements ExternalServiceAdapter {
+  readonly service = "tickets";
+  readonly objects = new Map<string, { scopeId: string; idempotencyKey: string; payload: JsonObject }>();
+  failCleanup = false;
+  private next = 1;
+
+  async create(input: { scopeId: string; idempotencyKey: string; payload: JsonObject }): Promise<{ objectId: string }> {
+    const objectId = `ticket-${this.next++}`;
+    this.objects.set(objectId, { scopeId: input.scopeId, idempotencyKey: input.idempotencyKey, payload: input.payload });
+    return { objectId };
+  }
+  async find(input: { scopeId: string; idempotencyKey: string; objectId?: string }) {
+    if (input.objectId) {
+      return this.objects.has(input.objectId) ? { objectId: input.objectId } : undefined;
+    }
+    const match = [...this.objects.entries()].find(([, entry]) => entry.scopeId === input.scopeId && entry.idempotencyKey === input.idempotencyKey);
+    return match ? { objectId: match[0] } : undefined;
+  }
+  async cleanup(input: { objectId: string }) {
+    if (this.failCleanup) return { removed: false };
+    return { removed: this.objects.delete(input.objectId) };
   }
 }
 
@@ -795,5 +821,500 @@ describe("persistent server lifecycle", () => {
     expect(failed.code).toBe("PERSISTENT_NOT_EMPTY");
     expect(failed.environmentRecord?.cleanupStatus).toBe("failed");
     expect(await manager.activeQuarantines("server-1")).toHaveLength(1);
+  });
+});
+
+describe("test-account binding preparation in environment execution", () => {
+  function bindingProfile(id: string, toolConfigId: string, mcpConfigId: string) {
+    return {
+      schemaVersion: "1.0" as const,
+      id,
+      title: id,
+      agent: {
+        name: id,
+        instructions: "Use the bound tools.",
+        model: { provider: "openai", model: "test/model" },
+        builtinTools: ["web_search"],
+        toolConfigIds: [toolConfigId],
+        mcpConnectionConfigIds: [mcpConfigId],
+      },
+      requires: {
+        connections: [
+          { name: "model", kind: "model-provider", required: true, connectionRef: "conn-model" },
+          { name: "search", kind: "web-search", required: true, connectionRef: "conn-search" },
+          { name: "tickets", kind: "tool", required: true, connectionRef: "conn-tool", allowedTools: ["ticket_lookup"] },
+          { name: "crm", kind: "mcp", required: true, connectionRef: "conn-mcp", allowedTools: ["lookup_ticket"] },
+        ],
+        toolRefs: ["ticket_tool"],
+      },
+    };
+  }
+
+  async function seedVerifiedConnection(
+    store: SqliteEvalStore,
+    input: Parameters<typeof createWorkspaceConnection>[1],
+    probeToolNames?: string[],
+  ) {
+    await createWorkspaceConnection(store, input);
+    const tested = await testWorkspaceConnection(store, input.id, {
+      actor: { workspaceId: "ws-test", actor: "owner-user" },
+      probe: (async ({ connection, secret }) => ({
+        checks: [{ name: "probe", ok: true, detail: "ok" }],
+        observed: {
+          destination: connection.destination,
+          ...(connection.kind === "mcp" && probeToolNames
+            ? {
+                tools: probeToolNames.map((name) => ({ name })),
+              }
+            : {}),
+          ...(connection.kind === "model-provider" ? { modelCount: 2 } : {}),
+        },
+      })) as never,
+    });
+    expect(tested.ok).toBe(true);
+  }
+
+  function fakeClient() {
+    const calls = {
+      providers: [] as Array<Record<string, unknown>>,
+      webSearch: [] as Array<Record<string, unknown>>,
+      tools: [] as Array<Record<string, unknown>>,
+      mcpCreated: [] as Array<Record<string, unknown>>,
+      mcpDiscover: [] as string[],
+    };
+    const tools: Array<Record<string, unknown>> = [];
+    const mcpConnections: Array<Record<string, unknown>> = [];
+    return {
+      calls,
+      tools,
+      mcpConnections,
+      client: {
+        providerConfig: async () => ({ provider: null, presets: [] }),
+        saveProviderConfig: async (input: Record<string, unknown>) => {
+          calls.providers.push(input);
+          return { provider: input.provider };
+        },
+        saveWebSearch: async (input: Record<string, unknown>) => {
+          calls.webSearch.push(input);
+          return input;
+        },
+        tools: async () => [...tools],
+        createTool: async (input: Record<string, unknown>) => {
+          calls.tools.push(input);
+          const created = { id: `tool-${String(input.name)}`, name: input.name, config: input.config };
+          tools.push(created);
+          return created;
+        },
+        mcpConnections: async () => [...mcpConnections],
+        createMcpConnection: async (input: Record<string, unknown>) => {
+          calls.mcpCreated.push(input);
+          const created = { id: "mcp-server-1", name: input.name, status: "pending" };
+          mcpConnections.push(created);
+          const config = input.config && typeof input.config === "object" ? input.config as Record<string, unknown> : {};
+          tools.push({
+            id: "tool-mcp-1",
+            name: `mcp_${String(input.name).toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+            config: { mcp: { connectionId: "mcp-server-1" } },
+            ...config,
+          });
+          return created;
+        },
+        deleteMcpConnection: async () => undefined,
+        discoverMcpConnection: async (id: string) => {
+          calls.mcpDiscover.push(id);
+          const row = mcpConnections.find((entry) => entry.id === id);
+          if (row) row.status = "connected";
+          return row;
+        },
+        mcpConnectionTools: async () => [{ name: "lookup_ticket" }],
+      },
+    };
+  }
+
+  it("prepares, verifies and provisions provider, web search, API tool and MCP bindings before deployment", async () => {
+    const store = await freshStore();
+    const environment = await seedEnvironment(store, {
+      ...ephemeralDefinition,
+      policy: {
+        ...ephemeralDefinition.policy,
+        allowedDestinations: ["api.example.test", "search.example.test", "tickets.example.test", "mcp.example.test"],
+      },
+    });
+    process.env.EVALS_TEST_TOOL_SECRET = "tool-secret-value-123";
+    const toolConfig = await createToolConfig(store, {
+      name: "ticket_tool",
+      kind: "http",
+      url: "https://tickets.example.test/api",
+      inputSchema: { type: "object", properties: {} },
+      config: { apiKey: "{{credentials.apiKey}}" },
+      credentials: { apiKey: "tool-secret-value-123" },
+    });
+    const mcpConfig = await createMcpConnectionConfig(store, {
+      name: "crm-mcp",
+      serverUrl: "https://mcp.example.test/mcp",
+      transport: "streamable_http",
+      authType: "bearer",
+      token: "mcp-token-secret-456",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-model", workspaceId: "ws-test", name: "Model", kind: "model-provider",
+      service: "openai", destination: "https://api.example.test", authType: "api-key",
+      secret: "model-secret-key-123", owner: "owner-user",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-search", workspaceId: "ws-test", name: "Search", kind: "web-search",
+      service: "tavily", destination: "https://search.example.test", authType: "api-key",
+      secret: "search-secret-key-123", owner: "owner-user",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-tool", workspaceId: "ws-test", name: "Tickets", kind: "tool",
+      service: "ticket_tool", destination: "https://tickets.example.test", authType: "api-key",
+      allowedTools: ["ticket_lookup"], secret: "tool-conn-secret-789",
+      metadata: { toolConfigId: toolConfig.id }, owner: "owner-user",
+    });
+    const mcpProbe = ["lookup_ticket", "delete_ticket"];
+    await seedVerifiedConnection(store, {
+      id: "conn-mcp", workspaceId: "ws-test", name: "CRM MCP", kind: "mcp",
+      service: "crm-mcp", destination: "https://mcp.example.test/mcp", authType: "bearer",
+      allowedTools: ["lookup_ticket"], secret: "mcp-token-secret-456",
+      metadata: { mcpConnectionConfigId: mcpConfig.id, transport: "streamable_http" }, owner: "owner-user",
+    }, mcpProbe);
+
+    const stored = (await createProfile(store, bindingProfile("agent-bindings", toolConfig.id, mcpConfig.id) as never, {
+      actor: "tester",
+      now: "2026-01-01T00:00:00.000Z",
+    })).profile!;
+
+    const adapter = new FakeEphemeralAdapter();
+    const host = hostFor(store, adapter);
+    const fake = fakeClient();
+    const deployments: Array<Record<string, unknown>> = [];
+    const cleaned: Array<Record<string, unknown>> = [];
+    const runtime = new DefaultEnvironmentExecutionRuntime({
+      store,
+      host,
+      createClient: (() => fake.client) as never,
+      testAccounts: {
+        probe: (async ({ connection }) => ({
+          checks: [{ name: "probe", ok: true, detail: "ok" }],
+          observed: {
+            destination: connection.destination,
+            ...(connection.kind === "mcp" ? { tools: mcpProbe.map((name) => ({ name })) } : {}),
+            ...(connection.kind === "model-provider" ? { modelCount: 2 } : {}),
+          },
+        })) as never,
+        cleanupBinding: async (binding) => { cleaned.push({ requirement: binding.requirement, connectionId: binding.connectionId }); },
+      },
+      deployProfile: async (input) => {
+        deployments.push({
+          profileId: input.profile.id,
+          preparedToolIds: input.preparedToolIds,
+          preparedMcpToolIds: input.preparedMcpToolIds,
+          extraToolIds: input.extraToolIds,
+          accountBindings: input.profile.requires?.connections?.length,
+        });
+        return {
+          profileId: input.profile.id,
+          revision: input.profileRevision,
+          agentId: "agent-bound",
+          version: 1,
+        };
+      },
+    });
+
+    const session = await runtime.beginArm(armInput({ environment, profile: stored!, arm: "baseline" }));
+    expect(fake.calls.providers).toEqual([expect.objectContaining({
+      provider: "openai", baseUrl: "https://api.example.test", model: "test/model", apiKey: "model-secret-key-123",
+    })]);
+    expect(fake.calls.webSearch).toEqual([expect.objectContaining({
+      provider: "tavily", baseUrl: "https://search.example.test", apiKey: "search-secret-key-123", enabled: true,
+    })]);
+    expect(fake.calls.tools).toHaveLength(1);
+    expect(fake.calls.tools[0]).toMatchObject({ name: "ticket_tool" });
+    expect((fake.calls.tools[0]!.config as Record<string, unknown>).apiKey).toBe("tool-secret-value-123");
+    expect(fake.calls.mcpCreated).toHaveLength(1);
+    expect(fake.calls.mcpCreated[0]).toMatchObject({
+      serverUrl: "https://mcp.example.test/mcp",
+      authType: "bearer",
+      token: "mcp-token-secret-456",
+      includeTools: ["lookup_ticket"],
+    });
+    expect(fake.calls.mcpDiscover).toEqual(["mcp-server-1"]);
+    expect(deployments).toHaveLength(1);
+    expect(deployments[0]).toMatchObject({
+      preparedToolIds: { [toolConfig.id]: "tool-ticket_tool" },
+      preparedMcpToolIds: { [mcpConfig.id]: "tool-mcp-1" },
+      extraToolIds: expect.arrayContaining(["tool-ticket_tool", "tool-mcp-1"]),
+    });
+    expect(session.record.accountBindings).toMatchObject({ cleanupStatus: "pending", redacted: true });
+    expect(JSON.stringify(session.record)).not.toContain("model-secret-key-123");
+    expect(JSON.stringify(session.record)).not.toContain("search-secret-key-123");
+    expect(JSON.stringify(session.record)).not.toContain("mcp-token-secret-456");
+    expect(JSON.stringify(session.record)).not.toContain("tool-secret-value-123");
+
+    const completion = await runtime.endArm({ session, outcome: "completed" });
+    expect(completion.record.cleanupStatus).toBe("cleaned");
+    expect(completion.record.accountBindings).toMatchObject({ cleanupStatus: "cleaned", redacted: true });
+    expect(cleaned.map((entry) => entry.requirement).sort()).toEqual(["crm", "model", "search", "tickets"]);
+    const serialized = JSON.stringify(completion.record);
+    for (const secret of ["model-secret-key-123", "search-secret-key-123", "mcp-token-secret-456", "tool-secret-value-123", "tool-conn-secret-789"]) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it("fails closed before deployment when account verification fails and cleans up the lease and bindings", async () => {
+    const store = await freshStore();
+    const environment = await seedEnvironment(store, {
+      ...ephemeralDefinition,
+      policy: {
+        ...ephemeralDefinition.policy,
+        allowedDestinations: ["api.example.test", "search.example.test", "tickets.example.test", "mcp.example.test"],
+      },
+    });
+    const toolConfig = await createToolConfig(store, {
+      name: "ticket_tool", kind: "http", url: "https://tickets.example.test", inputSchema: { type: "object", properties: {} },
+    });
+    const mcpConfig = await createMcpConnectionConfig(store, {
+      name: "crm-mcp", serverUrl: "https://mcp.example.test/mcp", transport: "streamable_http", authType: "bearer", token: "t",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-model", workspaceId: "ws-test", name: "Model", kind: "model-provider",
+      service: "openai", destination: "https://api.example.test", authType: "api-key", secret: "model-secret-key-123", owner: "owner-user",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-search", workspaceId: "ws-test", name: "Search", kind: "web-search",
+      service: "tavily", destination: "https://search.example.test", authType: "api-key", secret: "search-secret-key-123", owner: "owner-user",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-tool", workspaceId: "ws-test", name: "Tickets", kind: "tool",
+      service: "ticket_tool", destination: "https://tickets.example.test", authType: "none",
+      allowedTools: ["ticket_lookup"], metadata: { toolConfigId: toolConfig.id }, owner: "owner-user",
+    });
+    await seedVerifiedConnection(store, {
+      id: "conn-mcp", workspaceId: "ws-test", name: "CRM MCP", kind: "mcp",
+      service: "crm-mcp", destination: "https://mcp.example.test/mcp", authType: "none",
+      allowedTools: ["lookup_ticket"], metadata: { mcpConnectionConfigId: mcpConfig.id }, owner: "owner-user",
+    }, ["lookup_ticket"]);
+    const stored = (await createProfile(store, bindingProfile("agent-bindings-fail", toolConfig.id, mcpConfig.id) as never, {
+      actor: "tester",
+      now: "2026-01-01T00:00:00.000Z",
+    })).profile!;
+
+    const adapter = new FakeEphemeralAdapter();
+    const host = hostFor(store, adapter);
+    const fake = fakeClient();
+    let deployed = false;
+    const cleaned: string[] = [];
+    const runtime = new DefaultEnvironmentExecutionRuntime({
+      store,
+      host,
+      createClient: (() => fake.client) as never,
+      testAccounts: {
+        // Probe reports the wrong destination for the search connection.
+        probe: (async ({ connection }) => ({
+          checks: [{ name: "probe", ok: true, detail: "ok" }],
+          observed: {
+            destination: connection.id === "conn-search" ? "https://unapproved.example.test" : connection.destination,
+            ...(connection.kind === "mcp" ? { tools: [{ name: "lookup_ticket" }] } : {}),
+          },
+        })) as never,
+        cleanupBinding: async (binding) => { cleaned.push(binding.requirement); },
+      },
+      deployProfile: async () => {
+        deployed = true;
+        throw new Error("must not deploy");
+      },
+    });
+    const failed = await runtime.beginArm(armInput({ environment, profile: stored! }))
+      .catch((error) => error as Error & { code?: string; environmentRecord?: EnvironmentArmExecutionRecord });
+    expect(failed).toMatchObject({ code: "ENV_TEST_ACCOUNT_UNVERIFIED" });
+    expect(deployed).toBe(false);
+    expect(fake.calls.tools).toHaveLength(0);
+    expect(cleaned.length).toBeGreaterThan(0);
+    expect(failed.environmentRecord?.cleanupStatus).toBe("cleaned");
+    expect(failed.environmentRecord?.accountBindings).toMatchObject({ cleanupStatus: "cleaned" });
+    expect(await host.inventory().then((inventory) => inventory.leakedResources)).toEqual([]);
+  });
+
+  it("seeds and cleans real external operations through the tracker for each trial", async () => {
+    const store = await freshStore();
+    const environment = await seedEnvironment(store, ephemeralDefinition);
+    const profile = await seedProfile(store);
+    const adapter = new FakeEphemeralAdapter();
+    const external = new FakeExternalOperationService();
+    let tracker: ExternalOperationTracker | undefined;
+    const runtime = new DefaultEnvironmentExecutionRuntime({
+      store,
+      host: hostFor(store, adapter),
+      deployProfile: async () => ({ profileId: profile.id, revision: 1, agentId: "agent-ext" }),
+      externalOperations: {
+        accountId: "support-test-account",
+        adapterFor: () => external,
+        seed: async (input) => {
+          tracker = input.tracker;
+          await input.tracker.perform({
+            scopeId: input.scope.scopeId,
+            idempotencyKey: "seed-ticket",
+            operation: "create-ticket",
+            payload: { subject: "seed" },
+            effect: "write",
+          });
+        },
+      },
+    });
+    const session = await runtime.beginArm(armInput({
+      environment,
+      profile,
+      binding: {
+        schemaVersion: "1.0",
+        environmentId: environment.id,
+        environmentRevision: environment.revision,
+        runnerId: "runner-local",
+        approved: true,
+        credentialRefs: { "knowledge-token": "env:EVALS_TEST_KNOWLEDGE_TOKEN" },
+      },
+    }));
+    expect(tracker).toBeDefined();
+    const scopeId = session.scope.scopeId;
+    await tracker!.perform({
+      scopeId,
+      idempotencyKey: "run-ticket",
+      operation: "create-ticket",
+      payload: { subject: "run" },
+      effect: "write",
+    });
+    expect(external.objects.size).toBe(2);
+    const completion = await runtime.endArm({ session, outcome: "completed" });
+    expect(completion.record.cleanupStatus).toBe("cleaned");
+    expect(completion.record.externalOperations).toMatchObject({ cleanupStatus: "cleaned", redacted: true });
+    expect((completion.record.externalOperations?.cleaned as string[]).length).toBe(2);
+    expect(external.objects.size).toBe(0);
+    expect(completion.record.evidence?.details.externalOperations).toMatchObject({ cleanupStatus: "cleaned" });
+    expect(JSON.stringify(completion.record)).not.toContain("service-secret-token");
+  });
+
+  it("fails the arm and quarantines the account when external cleanup cannot be verified", async () => {
+    const store = await freshStore();
+    const environment = await seedEnvironment(store, ephemeralDefinition);
+    const profile = await seedProfile(store);
+    const adapter = new FakeEphemeralAdapter();
+    const external = new FakeExternalOperationService();
+    const runtime = new DefaultEnvironmentExecutionRuntime({
+      store,
+      host: hostFor(store, adapter),
+      deployProfile: async () => ({ profileId: profile.id, revision: 1, agentId: "agent-ext" }),
+      externalOperations: {
+        accountId: "support-test-account",
+        adapterFor: () => external,
+        seed: async (input) => {
+          await input.tracker.perform({
+            scopeId: input.scope.scopeId,
+            idempotencyKey: "seed-ticket",
+            operation: "create-ticket",
+            payload: { subject: "seed" },
+            effect: "write",
+          });
+        },
+      },
+    });
+    const session = await runtime.beginArm(armInput({
+      environment,
+      profile,
+      binding: {
+        schemaVersion: "1.0",
+        environmentId: environment.id,
+        environmentRevision: environment.revision,
+        runnerId: "runner-local",
+        approved: true,
+        credentialRefs: { "knowledge-token": "env:EVALS_TEST_KNOWLEDGE_TOKEN" },
+      },
+    }));
+    external.failCleanup = true;
+    const failed = await runtime.endArm({ session, outcome: "completed" })
+      .catch((error) => error as EnvironmentExecutionError & { environmentRecord?: EnvironmentArmExecutionRecord });
+    expect(failed.code).toBe("ENV_EXTERNAL_CLEANUP_FAILED");
+    expect(failed.environmentRecord?.cleanupStatus).toBe("failed");
+    expect(failed.environmentRecord?.externalOperations).toMatchObject({ cleanupStatus: "failed" });
+    const quarantines = await store.listEnvironmentQuarantines({ workspaceId: "ws-test", status: "active" });
+    expect(quarantines).toHaveLength(1);
+    expect(quarantines[0]).toMatchObject({ provider: "tickets", resourceId: "support-test-account", cleanupVerified: false });
+    expect(external.objects.size).toBe(1);
+    const blocked = await runtime.beginArm(armInput({
+      environment,
+      profile,
+      binding: {
+        schemaVersion: "1.0",
+        environmentId: environment.id,
+        environmentRevision: environment.revision,
+        runnerId: "runner-local",
+        approved: true,
+        credentialRefs: { "knowledge-token": "env:EVALS_TEST_KNOWLEDGE_TOKEN" },
+      },
+    })).catch((error) => error as Error & { code?: string });
+    expect(blocked).toMatchObject({ code: "ENV_EXTERNAL_ACCOUNT_QUARANTINED" });
+  });
+
+  it("does not prepare or mutate bindings for connected agents", async () => {
+    const store = await freshStore();
+    const environment = await seedEnvironment(store, connectedDefinition);
+    const profile = await seedProfile(store);
+    const actor = { workspaceId: "ws-test", actor: "owner-user" };
+    await createWorkspaceConnection(store, {
+      id: "conn-agent", workspaceId: "ws-test", name: "Nexus agent server", kind: "agent-server",
+      destination: "https://nexus.example.test", authType: "none", accountId: "principal-1",
+      tenantId: "tenant-1", scopes: ["agents:read"], allowedTools: ["chat"], owner: "owner-user",
+    });
+    await testWorkspaceConnection(store, "conn-agent", {
+      actor,
+      fetchImpl: (async (url: string | URL) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/health") return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        if (path === "/v1/auth/me") return new Response(JSON.stringify({ tenantId: "tenant-1", principalId: "principal-1", grants: ["agents:read"] }), { status: 200 });
+        return new Response(JSON.stringify({ agents: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    const connectedStored = await store.getAgentProfile(profile.id);
+    await store.saveAgentProfile({
+      ...connectedStored!,
+      requires: { connections: [{ name: "model", kind: "model-provider", required: true, connectionRef: "conn-missing" }] },
+    } as never);
+    const adapter = new ConnectedEnvironmentHostAdapter({
+      store,
+      workspaceId: "ws-test",
+      actor,
+      approvedConnections: ["conn-agent"],
+      agentIds: { "env-connected": "agent-1" },
+      fetchImpl: (async (url: string | URL) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/health") return new Response(JSON.stringify({ ok: true, serverVersion: "1.2.3" }), { status: 200 });
+        if (path === "/v1/auth/me") return new Response(JSON.stringify({ tenantId: "tenant-1", principalId: "principal-1", serverVersion: "1.2.3", grants: ["agents:read"] }), { status: 200 });
+        if (path === "/v1/agents/agent-1") return new Response(JSON.stringify({ agent: { latestVersion: 1, deploymentId: "dep-1" } }), { status: 200 });
+        return new Response("{}", { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+    let managerUsed = false;
+    const runtime = new DefaultEnvironmentExecutionRuntime({
+      store,
+      host: hostFor(store, adapter),
+      testAccounts: {
+        requirements: () => { managerUsed = true; return []; },
+      },
+    });
+    const session = await runtime.beginArm(armInput({
+      environment,
+      profile: (await store.getAgentProfile(profile.id))!,
+      binding: { schemaVersion: "1.0", environmentId: "env-connected", runnerId: "connected-runner", approved: true, agentId: "agent-1" },
+    }));
+    expect(managerUsed).toBe(false);
+    expect(session.deployment).toBeUndefined();
+    expect(session.record.accountBindings).toBeUndefined();
+    const completion = await runtime.endArm({ session, outcome: "completed" });
+    expect(completion.record.accountBindings).toBeUndefined();
+    expect(completion.record.evidence?.details).toMatchObject({
+      mutationsPerformed: 0,
+      profileDeployments: 0,
+      resetsPerformed: 0,
+      controlledComparisonEligible: false,
+    });
   });
 });

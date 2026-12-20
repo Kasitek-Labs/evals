@@ -108,6 +108,10 @@ export interface EnvironmentArmExecutionRecord {
     createdVersion?: boolean;
   };
   credentialsResolved?: boolean;
+  /** Redacted test-account binding receipt summary for the trial scope. */
+  accountBindings?: JsonObject;
+  /** Redacted external-operation receipt/cleanup summary for the trial scope. */
+  externalOperations?: JsonObject;
   blockedReason?: string;
   error?: string;
   startedAt?: string;
