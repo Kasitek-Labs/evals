@@ -1,0 +1,154 @@
+{
+  "generatedAt": "2026-12-20T20:52:12.732Z",
+  "workspaceId": "ws-rehearsal",
+  "environmentId": "env-rehearsal",
+  "profileId": "rehearsal-agent",
+  "suiteId": "env-dispatch",
+  "planId": "plan-env-rehearsal",
+  "digests": {
+    "baseline": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "faulty": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "fixed": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "runtimeRef": "ghcr.io/kasitek/evals-runtime:rehearsal"
+  },
+  "steps": {
+    "setup": {
+      "environment": {
+        "id": "env-rehearsal",
+        "revision": 1,
+        "status": "published"
+      },
+      "profile": {
+        "id": "rehearsal-agent",
+        "revision": 1
+      },
+      "suite": {
+        "id": "env-dispatch"
+      }
+    },
+    "preview": {
+      "ok": true,
+      "provisioning": false,
+      "runner": {
+        "runnerId": "rehearsal-local",
+        "placement": "local"
+      },
+      "lifecycle": "ephemeral",
+      "baselineBuild": "build-a",
+      "candidateBuild": "build-b",
+      "matrixJobs": [
+        "rehearsal-agent@1:env-dispatch:assign-technician:r1",
+        "rehearsal-agent@1:env-dispatch:confirm-work-order:r1"
+      ],
+      "containerCommandsDuringPreview": 0,
+      "baselineCommandRejected": {
+        "exitCode": 2,
+        "message": "plan baseline is not applicable to environment-backed plans: plan run executes fresh baseline and candidate arms in isolated scopes"
+      }
+    },
+    "faultyRun": {
+      "executionId": "450d5098-c27d-4187-a53e-e154b252548a",
+      "status": "completed",
+      "verdict": "fail",
+      "blockRelease": true,
+      "failingCase": "assign-technician",
+      "passingCase": "confirm-work-order",
+      "behavioralFailures": [
+        {
+          "taskId": "assign-technician",
+          "classification": "regressed",
+          "message": "case assign-technician pass rate dropped 100.0pp (1/1 -> 0/1)"
+        }
+      ],
+      "arms": [
+        {
+          "jobId": "rehearsal-agent@1:env-dispatch:assign-technician:r1",
+          "baselineScopeId": "44c36a37bf871abfce5e32945b936fae4699246c7dbe5bde15679104555b2fe5",
+          "candidateScopeId": "8948a10ebd59bbd9fac1686fbdfccb0752af698cb7f812425b09da2743054966",
+          "baselineLeaseId": "c876f83f-a3ca-4ed1-a1c3-554fa4b9922e",
+          "candidateLeaseId": "8de2c527-d945-49d9-aa11-7a9b51e39780",
+          "baselineAgentId": "agent-1",
+          "candidateAgentId": "agent-1"
+        },
+        {
+          "jobId": "rehearsal-agent@1:env-dispatch:confirm-work-order:r1",
+          "baselineScopeId": "cbfd99882a33cf5fb052ec71881d0e34b206e2a846ef861b502cbf25596b66ca",
+          "candidateScopeId": "3773ca419fadd840c297218a0c742205d6ecc053de73726b36617213d2f803db",
+          "baselineLeaseId": "71d969fc-9c4b-4546-abaf-0c35849219ca",
+          "candidateLeaseId": "5b7bac68-6a43-40ec-9825-5fecf9eb21c3",
+          "baselineAgentId": "agent-1",
+          "candidateAgentId": "agent-1"
+        }
+      ],
+      "leasesPersisted": 4,
+      "leakedResources": 0,
+      "quarantines": 0,
+      "runtimeRequests": 56
+    },
+    "fixedRun": {
+      "executionId": "7a8f4893-d512-45c0-879b-3c1c8edb2a55",
+      "status": "completed",
+      "verdict": "pass",
+      "planRevision": 2,
+      "cases": [
+        {
+          "caseId": "assign-technician",
+          "status": "passed"
+        },
+        {
+          "caseId": "confirm-work-order",
+          "status": "passed"
+        }
+      ],
+      "leasesPersisted": 8,
+      "baselinesAutoPromoted": 0
+    },
+    "recovery": {
+      "faultExecutionId": "rehearsal-recovery-fault",
+      "faultStatus": "partial",
+      "faultVerdict": "inconclusive",
+      "failedJobId": "rehearsal-agent@1:env-dispatch:assign-technician:r1",
+      "failedLeaseId": "dc646403-30fa-4a2e-83c2-6d22931c669b",
+      "leakedResourcesDetected": 12,
+      "quarantinesDetected": 2,
+      "retries": [
+        {
+          "quarantineId": "94d36ac6-77b5-4473-b97d-efdb0769de45",
+          "exitCode": 0,
+          "released": true,
+          "cleanupStatus": "cleaned",
+          "leaseId": "95d2e32f-aa92-4778-8296-788c5362a054"
+        },
+        {
+          "quarantineId": "9c412967-6fb9-4727-b992-3456654c94d7",
+          "exitCode": 0,
+          "released": true,
+          "cleanupStatus": "cleaned",
+          "leaseId": "dc646403-30fa-4a2e-83c2-6d22931c669b"
+        }
+      ],
+      "afterRecovery": {
+        "leakedResources": 0,
+        "activeQuarantines": 0,
+        "totalLeases": 10,
+        "releasedLeases": 10,
+        "quarantineRecords": 2
+      }
+    }
+  },
+  "ok": true,
+  "summary": {
+    "containerCommands": 220,
+    "runtimeRequests": 140,
+    "leases": 10,
+    "quarantines": 2,
+    "leakedResources": 0,
+    "steps": [
+      "setup",
+      "preview",
+      "faultyRun",
+      "fixedRun",
+      "recovery"
+    ]
+  }
+}

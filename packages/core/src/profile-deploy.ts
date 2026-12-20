@@ -114,6 +114,10 @@ export interface PreflightProfileDeployOptions {
   credentials?: Record<string, string>;
   client?: AgentServerClient;
   store?: EvalStore;
+  /** Vault tool-config id -> server tool id provisioned into an allocated trial scope. */
+  preparedToolIds?: Record<string, string>;
+  /** Vault MCP-config id -> materialized server tool id provisioned into an allocated trial scope. */
+  preparedMcpToolIds?: Record<string, string>;
 }
 
 function webSearchActive(stored: StoredAgentProfile): boolean {
@@ -232,6 +236,19 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
       ? await options.store.getToolConfig(toolConfigId).catch(() => undefined)
       : undefined;
     if (vaultTool) catalogToolNames.add(vaultTool.name);
+    const preparedToolId = options.preparedToolIds?.[toolConfigId];
+    if (preparedToolId) {
+      const destinations = await serverTools();
+      const found = destinations?.find((row) => textValue(row.id) === preparedToolId);
+      push(
+        `toolConfig:${vaultTool?.name ?? preparedToolId}`,
+        Boolean(found),
+        found
+          ? `trial harness tool provisioned in scope (${preparedToolId})`
+          : `provisioned trial tool ${preparedToolId} missing on this server`,
+      );
+      continue;
+    }
     if (binding) {
       const destinations = await serverTools();
       const found = destinations?.find((row) => textValue(row.id) === binding.destinationToolId);
@@ -263,6 +280,11 @@ export async function preflightProfileDeploy(options: PreflightProfileDeployOpti
     try {
       const connections = await client.mcpConnections();
       for (const mcpId of stored.agent.mcpConnectionConfigIds ?? []) {
+        const preparedMcpToolId = options.preparedMcpToolIds?.[mcpId];
+        if (preparedMcpToolId) {
+          push(`mcpConnection:${mcpId}`, true, `trial harness MCP connection provisioned in scope (${preparedMcpToolId})`);
+          continue;
+        }
         const row = connections.find((item) => textValue(item.id) === mcpId);
         const status = row ? textValue(row.status) : "";
         const ok = Boolean(row) && status !== "needs_auth" && status !== "error" && status !== "disabled";
@@ -367,6 +389,9 @@ export interface DeployStoredProfileOptions {
   /** Host-side synthetic connection for an ephemeral/persistent lease (never persisted as a secret). */
   connection?: AgentConnection;
   credentials?: Record<string, string>;
+  preparedToolIds?: Record<string, string>;
+  preparedMcpToolIds?: Record<string, string>;
+  extraToolIds?: string[];
   connectionsPath?: string;
   client?: AgentServerClient;
   onProgress?: (event: RuntimeStartProgress) => void;
@@ -407,6 +432,8 @@ export async function deployStoredProfile(
     credentials: options.credentials,
     client,
     store,
+    ...(options.preparedToolIds ? { preparedToolIds: options.preparedToolIds } : {}),
+    ...(options.preparedMcpToolIds ? { preparedMcpToolIds: options.preparedMcpToolIds } : {}),
   });
   let saved = false;
   const saveFailed = async (message: string): Promise<ProfileDeploymentRecord> => {
@@ -440,11 +467,16 @@ export async function deployStoredProfile(
       await ensureWebSearchOnServer(client, wantedProvider);
       emit("Configuring web search", 26, "Web search configured on server");
     }
-    const serverToolIds: string[] = [];
+    const serverToolIds: string[] = [...new Set(options.extraToolIds ?? [])];
     const toolConfigIds = stored.agent.toolConfigIds ?? [];
     if (toolConfigIds.length > 0) {
       emit("Configuring tools", 26, `Resolving ${toolConfigIds.length} server-owned tool(s)`);
       for (const toolConfigId of toolConfigIds) {
+        const preparedToolId = options.preparedToolIds?.[toolConfigId];
+        if (preparedToolId) {
+          serverToolIds.push(preparedToolId);
+          continue;
+        }
         // Resolve and verify only (AGT-18): deploy never provisions tools or
         // resolves legacy vault secrets. Unbound tools block with an
         // actionable switch instruction.
@@ -473,6 +505,11 @@ export async function deployStoredProfile(
     if (mcpConnectionIds.length > 0 || mcpCatalogueIds.length > 0) {
       emit("Configuring MCP", 29, `Connecting ${mcpConnectionIds.length + mcpCatalogueIds.length} MCP connection(s) on server`);
       for (const mcpConfigId of mcpConnectionIds) {
+        const preparedMcpToolId = options.preparedMcpToolIds?.[mcpConfigId];
+        if (preparedMcpToolId) {
+          serverToolIds.push(preparedMcpToolId);
+          continue;
+        }
         const connections = await client.mcpConnections();
         const row = connections.find((item) => textValue(item.id) === mcpConfigId);
         if (!row) throw new Error(`MCP connection ${mcpConfigId} not found on this server — add it in Settings → MCP servers`);
@@ -512,7 +549,7 @@ export async function deployStoredProfile(
     delete agentClone.mcpCatalogueIds;
     if (serverToolIds.length > 0) {
       const existingToolIds = Array.isArray(agentClone.toolIds) ? agentClone.toolIds.map(String).filter(Boolean) : [];
-      agentClone.toolIds = [...existingToolIds, ...serverToolIds];
+      agentClone.toolIds = [...new Set([...existingToolIds, ...serverToolIds])];
     }
     const profileForDeploy = {
       schemaVersion: "1.0",

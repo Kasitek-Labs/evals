@@ -12,10 +12,26 @@ import type {
   PlatformBuildInfo,
   StoredAgentProfile,
   TargetConfig,
+  TestAccountBinding,
+  TestAccountBindingReceipt,
 } from "@kasitek/evals-contracts";
 import type { ArtifactStore } from "./artifacts/types.js";
 import { AgentServerClient, targetConfigForAgent } from "./agent-server.js";
-import { deriveEnvironmentScope } from "./environment-scope.js";
+import {
+  ExternalOperationTracker,
+  TestAccountBindingManager,
+  bindingReceiptSummary,
+  deriveEnvironmentScope,
+  type ExternalOperationLimits,
+  type ExternalServiceAdapter,
+  type TestAccountRequirementInput,
+} from "./environment-scope.js";
+import { externalOperationReceiptSummary } from "./external-operations.js";
+import {
+  deriveTestAccountRequirements,
+  provisionTestAccountBindingsOnServer,
+  type PreparedServerBindings,
+} from "./environment-bindings.js";
 import { EnvironmentHostError, EnvironmentHostManager } from "./environment-host.js";
 import {
   PersistentServerManager,
@@ -29,6 +45,7 @@ import {
   resolveWorkspaceConnectionForExecution,
   type ResolvedWorkspaceConnection,
   type WorkspaceConnectionActor,
+  type WorkspaceConnectionProbe,
 } from "./workspace-connections.js";
 
 export class EnvironmentExecutionError extends Error {
@@ -111,6 +128,74 @@ export interface EnvironmentExecutionRuntime {
 export interface PersistentServerEntry {
   registration: PersistentServerRegistration;
   driver: PersistentServerDriver;
+  /** Optional host-local seed applied after the empty-state proof before each trial. */
+  seed?: JsonObject;
+}
+
+export interface EnvironmentTestAccountExecutionOptions {
+  /** Optional pre-constructed manager (otherwise built per arm from store/workspace/actor). */
+  manager?: TestAccountBindingManager;
+  actor?: WorkspaceConnectionActor;
+  allowedDestinations?: string[];
+  probe?: WorkspaceConnectionProbe;
+  cleanupBinding?: (binding: TestAccountBinding) => Promise<void>;
+  /** Override automatic requirement derivation from profile/environment/host binding. */
+  requirements?: (input: {
+    profile: StoredAgentProfile;
+    environment: EvaluationEnvironmentRecord;
+    binding?: EvaluationEnvironmentHostBinding;
+    scope: EnvironmentDerivedScope;
+    arm: EnvironmentArm;
+  }) => TestAccountRequirementInput[];
+  /** Re-run non-mutating probes to verify account, tenant, destination, scopes and tool schema. */
+  verify?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  /** Provision verified bindings onto fresh Nexus runtimes before profile deployment (default true). */
+  provisionOnServer?: boolean;
+}
+
+export interface EnvironmentExternalOperationResolveInput {
+  workspaceId: string;
+  scope: EnvironmentDerivedScope;
+  arm: EnvironmentArm;
+  environment: EvaluationEnvironmentRecord;
+  profile: StoredAgentProfile;
+  actor: string;
+}
+
+export interface EnvironmentExternalOperationSeedInput extends EnvironmentExternalOperationResolveInput {
+  tracker: ExternalOperationTracker;
+}
+
+export interface ResolvedEnvironmentExternalOperations {
+  adapter: ExternalServiceAdapter;
+  seed?: (input: EnvironmentExternalOperationSeedInput) => Promise<void> | void;
+  limits?: ExternalOperationLimits;
+  accountId?: string;
+  provider?: string;
+  onQuarantine?: (record: import("@kasitek/evals-contracts").EnvironmentQuarantineRecord) => Promise<void>;
+}
+
+export interface EnvironmentExternalOperationExecutionOptions {
+  /** Resolve the real external-service adapter for one trial scope. */
+  adapterFor?: (input: EnvironmentExternalOperationResolveInput) => Promise<ExternalServiceAdapter | undefined> | ExternalServiceAdapter | undefined;
+  /** Per-run resolution when configuration depends on environment/profile/host-local settings. */
+  resolve?: (input: EnvironmentExternalOperationResolveInput) => Promise<ResolvedEnvironmentExternalOperations | undefined> | ResolvedEnvironmentExternalOperations | undefined;
+  /** Seed equivalent external test data for a trial through the tracker before invocation. */
+  seed?: (input: EnvironmentExternalOperationSeedInput) => Promise<void> | void;
+  limits?: ExternalOperationLimits;
+  accountId?: string;
+  provider?: string;
+  onQuarantine?: (record: import("@kasitek/evals-contracts").EnvironmentQuarantineRecord) => Promise<void>;
+}
+
+interface AttachedExternalOperations {
+  tracker: ExternalOperationTracker;
+  scopeId: string;
+  accountId?: string;
+  provider: string;
+  cleaned?: boolean;
 }
 
 export interface DefaultEnvironmentExecutionRuntimeOptions {
@@ -123,6 +208,10 @@ export interface DefaultEnvironmentExecutionRuntimeOptions {
     /** Optional seed data applied after the empty-state proof before invoking. */
     seedFor?: (input: EnvironmentArmBeginInput) => JsonObject | undefined;
   };
+  /** Test-account binding preparation/verification. Enabled by default when requirements exist. */
+  testAccounts?: EnvironmentTestAccountExecutionOptions;
+  /** Optional real external-service operation tracking/cleanup for each trial scope. */
+  externalOperations?: EnvironmentExternalOperationExecutionOptions;
   /** Resolve a host-local secret reference (for example env:NAME or connection:ID). Never persisted. */
   resolveSecretRef?: (ref: string, context: { workspaceId: string; actor: string }) => Promise<string | undefined> | string | undefined;
   configureProvider?: (input: {
@@ -141,6 +230,9 @@ export interface DefaultEnvironmentExecutionRuntimeOptions {
     arm: EnvironmentArm;
     environment: EvaluationEnvironmentRecord;
     targetConnectionId?: string;
+    preparedToolIds?: Record<string, string>;
+    preparedMcpToolIds?: Record<string, string>;
+    extraToolIds?: string[];
   }) => Promise<EnvironmentProfileDeploymentReceipt>;
   createClient?: (options: { baseUrl: string; apiKey: string }) => AgentServerClient;
   /** Build target config for external adapters (http-json/agno) where no Nexus agent is deployed. */
@@ -304,6 +396,9 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
     arm: EnvironmentArm;
     environment: EvaluationEnvironmentRecord;
     targetConnectionId?: string;
+    preparedToolIds?: Record<string, string>;
+    preparedMcpToolIds?: Record<string, string>;
+    extraToolIds?: string[];
   }): Promise<EnvironmentProfileDeploymentReceipt> {
     if (!this.options.artifacts) {
       throw new EnvironmentExecutionError("profile deployment requires an artifact store", "ENV_ARTIFACTS_REQUIRED");
@@ -324,6 +419,9 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
       },
       credentials: input.credentials,
       client: input.client,
+      ...(input.preparedToolIds ? { preparedToolIds: input.preparedToolIds } : {}),
+      ...(input.preparedMcpToolIds ? { preparedMcpToolIds: input.preparedMcpToolIds } : {}),
+      ...(input.extraToolIds?.length ? { extraToolIds: input.extraToolIds } : {}),
     });
     return {
       profileId: deployed.deployment.profileId,
@@ -339,6 +437,187 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
     };
   }
 
+  private async cleanupAccountBindings(
+    session: EnvironmentArmSession,
+    secrets: string[],
+  ): Promise<{ summary?: JsonObject; failure?: string }> {
+    const state = session.internal?.accountBindings as
+      | { manager: TestAccountBindingManager; receipt: TestAccountBindingReceipt }
+      | undefined;
+    if (!state) return {};
+    try {
+      const cleaned = await state.manager.cleanup({
+        scopeId: session.scope.scopeId,
+        bindings: state.receipt.bindings,
+      });
+      state.receipt = cleaned;
+      session.internal = { ...(session.internal ?? {}), accountBindings: state };
+      const summary = bindingReceiptSummary(cleaned);
+      session.record.accountBindings = summary;
+      if (cleaned.cleanupStatus === "failed") {
+        return {
+          summary,
+          failure: sanitizeText(cleaned.cleanupDetail ?? "test-account binding cleanup failed", secrets),
+        };
+      }
+      return { summary };
+    } catch (error) {
+      const message = sanitizeText(error instanceof Error ? error.message : String(error), secrets);
+      const failed: TestAccountBindingReceipt = {
+        ...state.receipt,
+        cleanupStatus: "failed",
+        cleanupDetail: message,
+      };
+      state.receipt = failed;
+      session.internal = { ...(session.internal ?? {}), accountBindings: state };
+      const summary = bindingReceiptSummary(failed);
+      session.record.accountBindings = summary;
+      return { summary, failure: message };
+    }
+  }
+
+  private async cleanupExternalOperations(
+    state: AttachedExternalOperations | undefined,
+    secrets: string[],
+  ): Promise<{ summary?: JsonObject; failure?: string }> {
+    if (!state || state.cleaned) return {};
+    state.cleaned = true;
+    try {
+      const result = await state.tracker.cleanupScope({
+        scopeId: state.scopeId,
+        ...(state.accountId ? { accountId: state.accountId } : {}),
+        provider: state.provider,
+      });
+      const summary: JsonObject = {
+        scopeId: state.scopeId,
+        redacted: true,
+        cleanupStatus: result.failed.length === 0 ? "cleaned" : "failed",
+        cleaned: result.cleaned,
+        failed: result.failed,
+        receipts: result.receipts.map(externalOperationReceiptSummary),
+        ...(result.quarantined
+          ? { quarantine: { id: result.quarantined.id, status: result.quarantined.status, resourceId: result.quarantined.resourceId } }
+          : {}),
+        ...(result.releasedQuarantines?.length ? { releasedQuarantines: result.releasedQuarantines } : {}),
+      };
+      if (result.failed.length > 0) {
+        return {
+          summary,
+          failure: sanitizeText(
+            result.quarantined?.reason ?? `external cleanup failed for ${result.failed.join(", ")}`,
+            secrets,
+          ),
+        };
+      }
+      return { summary };
+    } catch (error) {
+      const message = sanitizeText(error instanceof Error ? error.message : String(error), secrets);
+      return {
+        summary: {
+          scopeId: state.scopeId,
+          redacted: true,
+          cleanupStatus: "failed",
+          error: message,
+        },
+        failure: message,
+      };
+    }
+  }
+
+  private async prepareTestAccountBindings(input: {
+    session: EnvironmentArmSession;
+    profile: StoredAgentProfile;
+    environment: EvaluationEnvironmentRecord;
+    binding?: EvaluationEnvironmentHostBinding;
+    client: AgentServerClient;
+    secrets: string[];
+    actor: string;
+    workspaceId: string;
+  }): Promise<PreparedServerBindings | undefined> {
+    const options = this.options.testAccounts ?? {};
+    const derived = options.requirements
+      ? {
+          requirements: options.requirements({
+            profile: input.profile,
+            environment: input.environment,
+            ...(input.binding ? { binding: input.binding } : {}),
+            scope: input.session.scope,
+            arm: input.session.arm,
+          }),
+          missingRequired: [] as string[],
+        }
+      : deriveTestAccountRequirements({
+          profile: input.profile,
+          environment: input.environment,
+          ...(input.binding ? { binding: input.binding } : {}),
+        });
+    if (derived.missingRequired.length > 0) {
+      throw new EnvironmentExecutionError(
+        `profile requirements have no approved test-account connection mapping: ${derived.missingRequired.join(", ")}`,
+        "ENV_TEST_ACCOUNT_UNMAPPED",
+      );
+    }
+    if (derived.requirements.length === 0) return undefined;
+
+    const allowedDestinations = options.allowedDestinations
+      ?? input.environment.definition.policy?.allowedDestinations;
+    const manager = options.manager ?? new TestAccountBindingManager({
+      store: this.options.store,
+      workspaceId: input.workspaceId,
+      actor: options.actor ?? actorFor({ workspaceId: input.workspaceId, actor: input.actor }),
+      ...(allowedDestinations?.length ? { allowedDestinations } : {}),
+      ...(options.probe ? { probe: options.probe } : {}),
+      ...(options.cleanupBinding ? { cleanupBinding: options.cleanupBinding } : {}),
+      now: () => this.clock(),
+    });
+    const prepared = await manager.prepare({
+      scopeId: input.session.scope.scopeId,
+      requirements: derived.requirements,
+    });
+    const bindingSecrets = Object.values(prepared.secrets).filter((value): value is string => Boolean(value));
+    input.secrets.push(...bindingSecrets);
+    // Persist the host-only manager state before provisioning so partial
+    // startup failures still clean run-owned bindings.
+    input.session.internal = {
+      ...(input.session.internal ?? {}),
+      accountBindings: { manager, receipt: prepared.receipt },
+    };
+    input.session.record.accountBindings = bindingReceiptSummary(prepared.receipt);
+
+    let receipt = prepared.receipt;
+    if (options.verify !== false) {
+      const verified = await manager.verify({
+        scopeId: input.session.scope.scopeId,
+        bindings: receipt.bindings,
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      });
+      receipt = verified.receipt;
+      input.session.internal = {
+        ...(input.session.internal ?? {}),
+        accountBindings: { manager, receipt },
+      };
+      input.session.record.accountBindings = bindingReceiptSummary(receipt);
+      if (!verified.ok) {
+        throw new EnvironmentExecutionError(
+          `test-account bindings failed verification: ${verified.blockers.join(", ")}`,
+          "ENV_TEST_ACCOUNT_UNVERIFIED",
+        );
+      }
+    }
+
+    if (options.provisionOnServer === false) return undefined;
+    return await provisionTestAccountBindingsOnServer({
+      store: this.options.store,
+      client: input.client,
+      scope: input.session.scope,
+      profile: input.profile,
+      bindings: receipt.bindings,
+      secrets: prepared.secrets,
+      now: this.clock(),
+    });
+  }
+
   private async prepareNexusScope(input: {
     session: EnvironmentArmSession;
     profile: StoredAgentProfile;
@@ -349,6 +628,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
     authType?: string;
     actor: string;
     workspaceId: string;
+    environment: EvaluationEnvironmentRecord;
     binding?: EvaluationEnvironmentHostBinding;
     secrets: string[];
     targetConnectionId?: string;
@@ -360,6 +640,16 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
     const client = (this.options.createClient ?? ((options) => new AgentServerClient(options)))({ baseUrl, apiKey });
     let deployment: EnvironmentProfileDeploymentReceipt | undefined;
     if (input.deploy) {
+      const serverBindings = await this.prepareTestAccountBindings({
+        session,
+        profile,
+        environment: input.environment,
+        ...(binding ? { binding } : {}),
+        client,
+        secrets: input.secrets,
+        actor: input.actor,
+        workspaceId: input.workspaceId,
+      });
       const credentials = await this.resolveProfileCredentials(
         profile,
         binding,
@@ -391,24 +681,13 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
         client,
         scope: session.scope,
         arm: session.arm,
-        environment: {
-          id: session.environmentId,
-          revision: session.environmentRevision,
-          contentHash: "",
-          status: "published",
-          workspaceId: input.workspaceId,
-          definition: {
-            schemaVersion: "1.0",
-            id: session.environmentId,
-            name: session.environmentId,
-            workspaceId: input.workspaceId,
-            lifecycle: session.lifecycle,
-            adapter: { id: "nexus-agent-server" },
-          },
-          createdAt: this.clock(),
-          updatedAt: this.clock(),
-        },
+        environment: input.environment,
         ...(input.targetConnectionId ? { targetConnectionId: input.targetConnectionId } : {}),
+        ...(serverBindings ? {
+          preparedToolIds: serverBindings.toolConfigBindings,
+          preparedMcpToolIds: serverBindings.mcpConfigBindings,
+          extraToolIds: serverBindings.toolIds,
+        } : {}),
       });
       session.deployment = deployment;
       session.record.deployment = {
@@ -477,8 +756,78 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
     let managedLease: EnvironmentLeaseRecord | undefined;
     let reservedLeaseId: string | undefined;
     let persistentLeaseId: string | undefined;
+    let armSession: EnvironmentArmSession | undefined;
+    let externalState: AttachedExternalOperations | undefined;
+    const attachExternal = (session: EnvironmentArmSession): EnvironmentArmSession => {
+      if (externalState) {
+        session.internal = { ...(session.internal ?? {}), externalOperations: externalState };
+      }
+      return session;
+    };
 
     try {
+      if (this.options.externalOperations) {
+        const options = this.options.externalOperations;
+        const resolveInput: EnvironmentExternalOperationResolveInput = {
+          workspaceId: input.workspaceId,
+          scope,
+          arm: input.arm,
+          environment: input.environment,
+          profile: input.profile,
+          actor: input.actor,
+        };
+        const resolved: ResolvedEnvironmentExternalOperations | undefined = options.resolve
+          ? await options.resolve(resolveInput)
+          : options.adapterFor
+            ? await (async () => {
+                const adapter = await options.adapterFor!(resolveInput);
+                if (!adapter) return undefined;
+                return {
+                  adapter,
+                  ...(options.seed ? { seed: options.seed } : {}),
+                  ...(options.limits ? { limits: options.limits } : {}),
+                  ...(options.accountId ? { accountId: options.accountId } : {}),
+                  ...(options.provider ? { provider: options.provider } : {}),
+                  ...(options.onQuarantine ? { onQuarantine: options.onQuarantine } : {}),
+                };
+              })()
+            : undefined;
+        if (resolved) {
+          const quarantineProvider = resolved.provider ?? resolved.adapter.service;
+          if (resolved.accountId) {
+            const active = await this.options.store.listEnvironmentQuarantines({
+              workspaceId: input.workspaceId,
+              provider: quarantineProvider,
+              resourceId: resolved.accountId,
+              status: "active",
+              limit: 10,
+            });
+            if (active.length > 0) {
+              throw new EnvironmentExecutionError(
+                `external test account ${resolved.accountId} for ${quarantineProvider} is quarantined: ${active[0]!.reason}`,
+                "ENV_EXTERNAL_ACCOUNT_QUARANTINED",
+              );
+            }
+          }
+          const tracker = new ExternalOperationTracker({
+            store: this.options.store,
+            workspaceId: input.workspaceId,
+            adapter: resolved.adapter,
+            ...(resolved.limits ? { limits: resolved.limits } : {}),
+            ...(resolved.onQuarantine ? { onQuarantine: resolved.onQuarantine } : {}),
+            now: () => this.clock(),
+          });
+          externalState = {
+            tracker,
+            scopeId: scope.scopeId,
+            provider: quarantineProvider,
+            ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
+          };
+          if (resolved.seed) {
+            await resolved.seed?.({ ...resolveInput, tracker });
+          }
+        }
+      }
       if (lifecycle === "persistent") {
         const persistent = this.options.persistent;
         if (!persistent) {
@@ -539,6 +888,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
           },
           internal: { persistentEntry: entry, persistentSession: true },
         };
+        armSession = session;
         let target: PersistentServerTarget | undefined;
         if (driver.resolveTarget) {
           target = await driver.resolveTarget({ serverId: registration.serverId, scopeId: scope.scopeId, namespace: scope.namespace });
@@ -584,6 +934,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
             ...(target.authType ? { authType: target.authType } : {}),
             actor: input.actor,
             workspaceId: input.workspaceId,
+            environment: input.environment,
             ...(input.binding ? { binding: input.binding } : {}),
             secrets,
             targetConnectionId: definition.connectionRef ?? registration.connectionRef,
@@ -620,7 +971,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
         session.credentials = { baseUrl: target.baseUrl, apiKey: target.apiKey ?? "" };
         session.internal = { ...(session.internal ?? {}), secrets: [...secrets] };
         session.record.credentialsResolved = true;
-        return session;
+        return attachExternal(session);
       }
 
       // Connected and ephemeral lifecycles use the host lifecycle manager.
@@ -676,6 +1027,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
         },
         internal: { hostManaged: true },
       };
+      armSession = session;
       let credentials: Record<string, string>;
       try {
         credentials = await this.options.host.resolveLeaseCredentials({
@@ -743,7 +1095,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
           session.targetConfig = targetConfig;
         }
         session.internal = { ...(session.internal ?? {}), secrets: [...secrets] };
-        return session;
+        return attachExternal(session);
       }
 
       // Ephemeral runtime
@@ -766,6 +1118,7 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
           apiKey,
           actor: input.actor,
           workspaceId: input.workspaceId,
+          environment: input.environment,
           ...(input.binding ? { binding: input.binding } : {}),
           secrets,
           deploy: true,
@@ -790,12 +1143,28 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
         session.targetConfig = targetConfig;
       }
       session.internal = { ...(session.internal ?? {}), secrets: [...secrets] };
-      return session;
+      return attachExternal(session);
     } catch (error) {
       let message = sanitizeText(error instanceof Error ? error.message : String(error), secrets);
       baseRecord.error = message;
       baseRecord.blockedReason = (error as { code?: string } | undefined)?.code;
       baseRecord.completedAt = this.clock();
+      if (armSession) {
+        const bindingCleanup = await this.cleanupAccountBindings(armSession, secrets);
+        if (bindingCleanup.summary) baseRecord.accountBindings = bindingCleanup.summary;
+        if (bindingCleanup.failure) {
+          message = `${message}; binding cleanup failed: ${bindingCleanup.failure}`;
+          baseRecord.error = message;
+          baseRecord.cleanupStatus = "failed";
+        }
+      }
+      const externalCleanup = await this.cleanupExternalOperations(externalState, secrets);
+      if (externalCleanup.summary) baseRecord.externalOperations = externalCleanup.summary;
+      if (externalCleanup.failure) {
+        message = `${message}; external cleanup failed: ${externalCleanup.failure}`;
+        baseRecord.error = message;
+        baseRecord.cleanupStatus = "failed";
+      }
       // Partial startup/configure failures must still release/cleanup the lease.
       const explicitLeaseId = typeof (error as { leaseId?: unknown } | undefined)?.leaseId === "string"
         ? (error as { leaseId: string }).leaseId
@@ -926,6 +1295,21 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
       ...(input.details ?? {}),
     };
     const error = input.error ? sanitizeText(input.error, secrets) : undefined;
+    const bindingCleanup = await this.cleanupAccountBindings(session, secrets);
+    if (bindingCleanup.summary) {
+      details.accountBindings = bindingCleanup.summary;
+      session.record.accountBindings = bindingCleanup.summary;
+    }
+    const bindingCleanupFailure = bindingCleanup.failure;
+    const externalState = session.internal?.externalOperations as AttachedExternalOperations | undefined;
+    const externalCleanup = await this.cleanupExternalOperations(externalState, secrets);
+    if (externalCleanup.summary) {
+      details.externalOperations = externalCleanup.summary;
+      session.record.externalOperations = externalCleanup.summary;
+    }
+    const externalCleanupFailure = externalCleanup.failure;
+    const cleanupFailure = [bindingCleanupFailure, externalCleanupFailure].filter(Boolean).join("; ") || undefined;
+    const cleanupFailureCode = bindingCleanupFailure ? "ENV_BINDING_CLEANUP_FAILED" : "ENV_EXTERNAL_CLEANUP_FAILED";
 
     try {
       if (session.lifecycle === "persistent") {
@@ -981,7 +1365,10 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
           capturedAt: this.clock(),
           lifecycle: "persistent",
           ...(lease.identity ? { identity: lease.identity } : {}),
-          cleanup: { status: lease.cleanupStatus, failures: resetError ? [resetError] : [] },
+          cleanup: {
+            status: cleanupFailure && lease.cleanupStatus === "cleaned" ? "failed" : lease.cleanupStatus,
+            failures: [...(resetError ? [resetError] : []), ...(cleanupFailure ? [cleanupFailure] : [])],
+          },
           redacted: true,
           details: {
             provider: session.provider,
@@ -996,13 +1383,22 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
           phase: lease.phase,
           cleanupStatus: lease.cleanupStatus,
           ...(lease.resetStatus ? { resetStatus: lease.resetStatus } : {}),
+          ...(cleanupFailure && lease.cleanupStatus === "cleaned" ? { cleanupStatus: "failed" as const } : {}),
+          ...(bindingCleanup.summary ? { accountBindings: bindingCleanup.summary } : {}),
+          ...(externalCleanup.summary ? { externalOperations: externalCleanup.summary } : {}),
           evidence,
-          ...(error ?? resetError ? { error: [error, resetError].filter(Boolean).join("; ") } : {}),
+          ...(error ?? resetError ?? cleanupFailure ? { error: [error, resetError, cleanupFailure].filter(Boolean).join("; ") } : {}),
           completedAt: this.clock(),
         };
         if (resetError) {
           throw Object.assign(
             new EnvironmentExecutionError(record.error ?? resetError, "PERSISTENT_RESET_FAILED"),
+            { environmentRecord: record },
+          );
+        }
+        if (cleanupFailure) {
+          throw Object.assign(
+            new EnvironmentExecutionError(record.error ?? cleanupFailure, cleanupFailureCode),
             { environmentRecord: record },
           );
         }
@@ -1034,8 +1430,10 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
           provider: session.provider,
           phase: lease?.phase ?? "failed",
           cleanupStatus: "failed",
+          ...(bindingCleanup.summary ? { accountBindings: bindingCleanup.summary } : {}),
+          ...(externalCleanup.summary ? { externalOperations: externalCleanup.summary } : {}),
           evidence,
-          error: [error, message].filter(Boolean).join("; "),
+          error: [error, message, cleanupFailure].filter(Boolean).join("; "),
           completedAt: this.clock(),
         };
         throw Object.assign(new EnvironmentExecutionError(record.error ?? message, "ENVIRONMENT_CLEANUP_FAILED"), { environmentRecord: record });
@@ -1045,14 +1443,22 @@ export class DefaultEnvironmentExecutionRuntime implements EnvironmentExecutionR
         leaseId: release.lease.id,
         provider: release.lease.provider,
         phase: release.lease.phase,
-        cleanupStatus: release.lease.cleanupStatus,
+        cleanupStatus: cleanupFailure && release.lease.cleanupStatus === "cleaned" ? "failed" : release.lease.cleanupStatus,
         ...(release.lease.resetStatus ? { resetStatus: release.lease.resetStatus } : {}),
         ...(release.lease.identity ? { identity: release.lease.identity } : {}),
         ...(release.lease.endpoint ? { endpoint: release.lease.endpoint } : {}),
+        ...(bindingCleanup.summary ? { accountBindings: bindingCleanup.summary } : {}),
+        ...(externalCleanup.summary ? { externalOperations: externalCleanup.summary } : {}),
         ...(release.evidence ? { evidence: release.evidence } : {}),
-        ...(error ? { error } : {}),
+        ...(error ?? cleanupFailure ? { error: [error, cleanupFailure].filter(Boolean).join("; ") } : {}),
         completedAt: this.clock(),
       };
+      if (cleanupFailure) {
+        throw Object.assign(
+          new EnvironmentExecutionError(record.error ?? cleanupFailure, cleanupFailureCode),
+          { environmentRecord: record },
+        );
+      }
       return { record, lease: release.lease, ...(release.evidence ? { evidence: release.evidence } : {}) };
     } catch (finishError) {
       if (finishError instanceof EnvironmentExecutionError && (finishError as { environmentRecord?: EnvironmentArmExecutionRecord }).environmentRecord) {

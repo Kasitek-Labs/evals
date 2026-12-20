@@ -22,6 +22,8 @@ export function createBuiltInEnvironmentHostAdapters(input: {
   bindings: EvaluationEnvironmentHostBinding[];
   containerCommand?: string;
   allowUnapprovedLocalBuild?: boolean;
+  /** Non-secret runtime env overrides passed to provisioned local runtimes. */
+  runtimeEnv?: Record<string, string>;
 }): EnvironmentHostAdapter[] {
   const scoped = input.capabilities.filter((capability) => !capability.workspaceId || capability.workspaceId === input.workspaceId);
   const approvedConnections = [...new Set(scoped.flatMap((capability) => capability.approvedConnections ?? []))].sort();
@@ -65,6 +67,7 @@ export function createBuiltInEnvironmentHostAdapters(input: {
     adapters: ["nexus-agent-server"],
     ...(maxConcurrency.length ? { maxConcurrency: Math.max(...maxConcurrency) } : {}),
     ...(input.allowUnapprovedLocalBuild ? { allowUnapprovedLocalBuild: true } : {}),
+    ...(input.runtimeEnv ? { runtimeEnv: input.runtimeEnv } : {}),
   });
   return [connected, local];
 }
@@ -78,6 +81,7 @@ export function createBuiltInEnvironmentHostManager(input: {
   runnerId?: string;
   containerCommand?: string;
   allowUnapprovedLocalBuild?: boolean;
+  runtimeEnv?: Record<string, string>;
   now?: () => string;
 }): EnvironmentHostManager {
   const adapters = createBuiltInEnvironmentHostAdapters(input);

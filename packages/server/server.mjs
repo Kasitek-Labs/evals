@@ -198,6 +198,49 @@ function hostBindingsPath(root) {
   return process.env.EVALS_HOST_BINDINGS_FILE?.trim() || join(root, ".runtime", "host-bindings.json");
 }
 
+async function resolveHostSecretRefForServer(input) {
+  if (input.ref.startsWith("env:")) {
+    const name = input.ref.slice(4).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+    const value = process.env[name];
+    return value && value.length > 0 ? value : undefined;
+  }
+  if (input.ref.startsWith("connection:")) {
+    const connectionId = input.ref.slice("connection:".length).trim();
+    if (!connectionId) return undefined;
+    const resolved = await core.resolveWorkspaceConnectionForExecution(input.store, {
+      connectionId,
+      actor: { workspaceId: input.workspaceId, actor: input.actor },
+      requirement: "persistent evaluation server",
+    });
+    return resolved.secret || undefined;
+  }
+  return undefined;
+}
+
+async function persistentServerEntryFor(root, store, workspaceId, actor, serverId) {
+  let configs;
+  try {
+    configs = await core.loadNexusPersistentServerConfigs(core.persistentServersFile(root));
+  } catch (error) {
+    throw Object.assign(
+      new Error(`persistent server configuration is invalid: ${error instanceof Error ? error.message : String(error)}`),
+      { code: "PERSISTENT_CONFIG_INVALID" },
+    );
+  }
+  const resolved = new Map();
+  const entries = core.createNexusPersistentServers({
+    configs,
+    resolveSecret: async (ref) => {
+      if (!resolved.has(ref)) {
+        resolved.set(ref, await resolveHostSecretRefForServer({ store, workspaceId, actor, ref }).catch(() => undefined));
+      }
+      return resolved.get(ref);
+    },
+  });
+  return entries.find((candidate) => candidate.registration.serverId === serverId);
+}
+
 async function openEvalStore(root) {
   return core.createEvalStore({ path: storePathFor(root) });
 }
@@ -446,6 +489,7 @@ async function environmentHostManagerFor(root, store, workspaceId, actor) {
     core.loadHostCapabilities(hostCapabilitiesPath(root)).catch(() => []),
     core.loadHostBindings(hostBindingsPath(root)).catch(() => []),
   ]);
+  const runtimeEnv = core.containerRuntimeEnvFromProcess();
   return core.createBuiltInEnvironmentHostManager({
     store,
     workspaceId,
@@ -454,6 +498,7 @@ async function environmentHostManagerFor(root, store, workspaceId, actor) {
     bindings,
     ...(process.env.EVALS_CONTAINER_COMMAND?.trim() ? { containerCommand: process.env.EVALS_CONTAINER_COMMAND.trim() } : {}),
     ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
+    ...(runtimeEnv ? { runtimeEnv } : {}),
   });
 }
 
@@ -3646,14 +3691,56 @@ export function createEvalsServer(options = {}) {
           if (action === "" && request.method === "GET") return send(response, 200, { quarantine: record });
           if (action === "retry-reset" && request.method === "POST") {
             const input = await body(request);
+            const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
             if (record.provider.startsWith("persistent:")) {
+              const serverId = record.provider.slice("persistent:".length);
+              const entry = await persistentServerEntryFor(root, store, workspaceId, actor, serverId);
+              if (!entry) {
+                return send(response, 409, {
+                  error: `persistent quarantine reset requires a host-injected persistent-server driver; no registered test-only server "${serverId}" was found in ${core.persistentServersFile(root)}`,
+                  code: "PERSISTENT_DRIVER_REQUIRED",
+                });
+              }
+              const manager = new core.PersistentServerManager({ store, workspaceId });
+              await manager.register(entry.registration, entry.driver, { allowQuarantined: true });
+              const result = await manager.retryReset({
+                quarantineId: record.id,
+                driver: entry.driver,
+                actor,
+                ...(record.scopeId ? { scopeId: record.scopeId } : {}),
+              });
+              return send(response, result.released ? 200 : 409, result);
+            }
+            let externalConfigs = [];
+            try {
+              externalConfigs = await core.loadExternalServiceConfigs(core.externalServicesFile(root));
+            } catch (error) {
               return send(response, 409, {
-                error: "persistent quarantine reset requires a host-injected persistent-server driver",
-                code: "PERSISTENT_DRIVER_REQUIRED",
+                error: `external services configuration is invalid: ${error instanceof Error ? error.message : String(error)}`,
+                code: "EXTERNAL_SERVICE_CONFIG_INVALID",
               });
             }
+            const externalConfig = externalConfigs.find((config) =>
+              config.service === record.provider || config.provider === record.provider);
+            if (externalConfig) {
+              if (!record.scopeId) return send(response, 409, { error: "external quarantine has no trial scope to reconcile", code: "EXTERNAL_SCOPE_MISSING" });
+              const adapter = await core.createExternalServiceAdapterFromConfig(externalConfig, (ref) =>
+                resolveHostSecretRefForServer({ store, workspaceId, actor, ref }).catch(() => undefined));
+              const tracker = new core.ExternalOperationTracker({
+                store,
+                workspaceId,
+                adapter,
+                ...(externalConfig.limits ? { limits: externalConfig.limits } : {}),
+              });
+              const cleanup = await tracker.cleanupScope({
+                scopeId: record.scopeId,
+                accountId: record.resourceId,
+                provider: record.provider,
+              });
+              const released = cleanup.failed.length === 0;
+              return send(response, released ? 200 : 409, { released, cleanup, quarantineId: record.id });
+            }
             if (!record.leaseId) return send(response, 409, { error: "quarantine has no linked lease to clean up" });
-            const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
             const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
             const result = await manager.retryCleanup({ leaseId: record.leaseId, actor });
             return send(response, result.released ? 200 : 409, result);

@@ -86,7 +86,7 @@ export class PersistentServerManager {
       || record.resourceId === registration.runtimeRef);
   }
 
-  async register(registration: PersistentServerRegistration, driver?: PersistentServerDriver): Promise<PersistentServerRegistration> {
+  async register(registration: PersistentServerRegistration, driver?: PersistentServerDriver, options: { allowQuarantined?: boolean } = {}): Promise<PersistentServerRegistration> {
     if (registration.testOnly !== true) {
       throw new PersistentServerError("persistent server must be explicitly registered as test-only", "PERSISTENT_NOT_TEST_ONLY");
     }
@@ -103,7 +103,7 @@ export class PersistentServerManager {
         throw new PersistentServerError(`persistent server missing capabilities: ${missing.join(", ")}`, "PERSISTENT_CAPABILITY_MISSING");
       }
     }
-    {
+    if (options.allowQuarantined !== true) {
       const quarantines = await this.activeQuarantinesForRegistration(registration);
       if (quarantines.length > 0) {
         throw new PersistentServerError(`persistent server ${registration.serverId} is quarantined: ${quarantines[0]!.reason}`, "PERSISTENT_QUARANTINED");

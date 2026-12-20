@@ -53,7 +53,11 @@ export * from "./regression-triage.js";
 export * from "./plan-execution.js";
 
 export * from "./environment-scope.js";
+export * from "./external-operations.js";
+export * from "./external-service-config.js";
+export * from "./environment-bindings.js";
 export * from "./persistent-server.js";
+export * from "./nexus-persistent-driver.js";
 export * from "./environment-host.js";
 export * from "./environment-host-setup.js";
 export * from "./local-container-adapter.js";

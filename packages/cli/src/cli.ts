@@ -150,7 +150,17 @@ import {
   executionSummaryLine,
   DefaultEnvironmentExecutionRuntime,
   EnvironmentHostManager,
+  PersistentServerManager,
   createBuiltInEnvironmentHostManager,
+  createNexusPersistentServers,
+  containerRuntimeEnvFromProcess,
+  createExternalServiceAdapterFromConfig,
+  ExternalOperationTracker,
+  loadExternalServiceConfigs,
+  matchExternalServiceForRun,
+  seedConfiguredExternalOperations,
+  loadNexusPersistentServerConfigs,
+  persistentServersFile,
   LocalContainerHostAdapter,
   ConnectedEnvironmentHostAdapter,
   runEnvironmentPlanJob,
@@ -437,6 +447,59 @@ async function agentsCommand(parsed: Parsed): Promise<number> {
     }
   }
   return 0;
+}
+
+async function resolveHostSecretRef(input: {
+  store: EvalStore;
+  workspaceId: string;
+  actor: string;
+  ref: string;
+}): Promise<string | undefined> {
+  if (input.ref.startsWith("env:")) {
+    const name = input.ref.slice(4).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+    const value = process.env[name];
+    return value && value.length > 0 ? value : undefined;
+  }
+  if (input.ref.startsWith("connection:")) {
+    const connectionId = input.ref.slice("connection:".length).trim();
+    if (!connectionId) return undefined;
+    const resolved = await resolveWorkspaceConnectionForExecution(input.store, {
+      connectionId,
+      actor: { workspaceId: input.workspaceId, actor: input.actor },
+      requirement: "persistent evaluation server",
+    });
+    return resolved.secret || undefined;
+  }
+  return undefined;
+}
+
+async function loadPersistentServerEntriesForCli(input: {
+  store: EvalStore;
+  workspaceId: string;
+  actor: string;
+}): Promise<ReturnType<typeof createNexusPersistentServers>> {
+  let configs: Awaited<ReturnType<typeof loadNexusPersistentServerConfigs>>;
+  try {
+    configs = await loadNexusPersistentServerConfigs();
+  } catch (error) {
+    throw new CliError(`persistent server configuration is invalid: ${error instanceof Error ? error.message : String(error)}`, 2);
+  }
+  const resolved = new Map<string, string | undefined>();
+  return createNexusPersistentServers({
+    configs,
+    resolveSecret: async (ref) => {
+      if (!resolved.has(ref)) {
+        resolved.set(ref, await resolveHostSecretRef({
+          store: input.store,
+          workspaceId: input.workspaceId,
+          actor: input.actor,
+          ref,
+        }).catch(() => undefined));
+      }
+      return resolved.get(ref);
+    },
+  });
 }
 
 async function openProfileStore(flags: Flags): Promise<{ store: EvalStore; artifacts: Awaited<ReturnType<typeof createArtifactStore>> }> {
@@ -825,6 +888,7 @@ async function environmentCommand(parsed: Parsed): Promise<number> {
         loadHostCapabilities().catch(() => []),
         loadHostBindings().catch(() => []),
       ]);
+      const runtimeEnv = containerRuntimeEnvFromProcess();
       const manager = createBuiltInEnvironmentHostManager({
         store,
         workspaceId,
@@ -833,6 +897,7 @@ async function environmentCommand(parsed: Parsed): Promise<number> {
         bindings,
         ...(process.env.EVALS_CONTAINER_COMMAND?.trim() ? { containerCommand: process.env.EVALS_CONTAINER_COMMAND.trim() } : {}),
         ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
+        ...(runtimeEnv ? { runtimeEnv } : {}),
       });
       if (action === "leases") {
         const leases = await manager.listLeases({
@@ -949,7 +1014,60 @@ async function environmentCommand(parsed: Parsed): Promise<number> {
         const record = await store.getEnvironmentQuarantine(id);
         if (!record || record.workspaceId !== workspaceId) throw new CliError(`environment quarantine not found: ${id}`, 2);
         if (record.provider.startsWith("persistent:")) {
-          throw new CliError("persistent quarantine reset requires a host-injected persistent-server driver; none is registered in this CLI process (fail closed)", 2);
+          const serverId = record.provider.slice("persistent:".length);
+          const entries = await loadPersistentServerEntriesForCli({ store, workspaceId, actor });
+          const entry = entries.find((candidate) => candidate.registration.serverId === serverId);
+          if (!entry) {
+            throw new CliError(
+              `persistent quarantine reset requires a host-injected persistent-server driver; no registered test-only server "${serverId}" was found in ${persistentServersFile()} (fail closed)`,
+              2,
+            );
+          }
+          const persistentManager = new PersistentServerManager({ store, workspaceId });
+          await persistentManager.register(entry.registration, entry.driver, { allowQuarantined: true });
+          const result = await persistentManager.retryReset({
+            quarantineId: record.id,
+            driver: entry.driver,
+            actor,
+            ...(record.scopeId ? { scopeId: record.scopeId } : {}),
+          });
+          if (jsonMode(flags)) console.log(JSON.stringify({ ok: result.released, data: result }));
+          else console.log(`${result.released ? "released" : "reset still failing"} quarantine ${record.id}${result.detail ? ` (${result.detail})` : ""}`);
+          return result.released ? 0 : 1;
+        }
+        let externalConfigs: Awaited<ReturnType<typeof loadExternalServiceConfigs>> = [];
+        try {
+          externalConfigs = await loadExternalServiceConfigs();
+        } catch (error) {
+          throw new CliError(`external services configuration is invalid: ${error instanceof Error ? error.message : String(error)}`, 2);
+        }
+        const externalConfig = externalConfigs.find((config) =>
+          config.service === record.provider || config.provider === record.provider);
+        if (externalConfig) {
+          if (!record.scopeId) {
+            throw new CliError(`external quarantine ${id} has no trial scope id to reconcile cleanup (fail closed)`, 2);
+          }
+          if (record.provider !== externalConfig.service && record.provider !== (externalConfig.provider ?? externalConfig.service)) {
+            throw new CliError(`quarantine ${id} provider ${record.provider} does not match external service ${externalConfig.service}`, 2);
+          }
+          const adapter = await createExternalServiceAdapterFromConfig(externalConfig, (ref) =>
+            resolveLocalHostSecretRef({ store, workspaceId, actor, ref, requirement: "external service cleanup" }));
+          const tracker = new ExternalOperationTracker({
+            store,
+            workspaceId,
+            adapter,
+            ...(externalConfig.limits ? { limits: externalConfig.limits } : {}),
+          });
+          const cleanup = await tracker.cleanupScope({
+            scopeId: record.scopeId,
+            accountId: record.resourceId,
+            provider: record.provider,
+          });
+          const released = cleanup.failed.length === 0;
+          const data = { released, cleanup, quarantineId: record.id };
+          if (jsonMode(flags)) console.log(JSON.stringify({ ok: released, data }));
+          else console.log(`${released ? "released" : "external cleanup still failing"} quarantine ${record.id}${cleanup.failed.length ? ` (${cleanup.failed.join(", ")})` : ""}`);
+          return released ? 0 : 1;
         }
         if (!record.leaseId) throw new CliError(`quarantine ${id} has no linked lease to clean up; manual resource verification is required`, 2);
         const result = await manager.retryCleanup({ leaseId: record.leaseId, actor });
@@ -1079,6 +1197,32 @@ async function resolvePlanRunTarget(plan: import("@kasitek/evals-contracts").Reg
   throw new CliError("plan has no target and no targets/fixture.yaml exists; pass --target <file>", 2);
 }
 
+async function resolveLocalHostSecretRef(input: {
+  store: EvalStore;
+  workspaceId: string;
+  actor: string;
+  ref: string;
+  requirement?: string;
+}): Promise<string | undefined> {
+  if (input.ref.startsWith("env:")) {
+    const name = input.ref.slice(4).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+    const value = process.env[name];
+    return value && value.length > 0 ? value : undefined;
+  }
+  if (input.ref.startsWith("connection:")) {
+    const connectionId = input.ref.slice("connection:".length).trim();
+    if (!connectionId) return undefined;
+    const resolved = await resolveWorkspaceConnectionForExecution(input.store, {
+      connectionId,
+      actor: { workspaceId: input.workspaceId, actor: input.actor },
+      requirement: input.requirement ?? "profile credential",
+    });
+    return resolved.secret || undefined;
+  }
+  return undefined;
+}
+
 async function buildEnvironmentPlanRuntime(input: {
   store: EvalStore;
   artifacts: Awaited<ReturnType<typeof createArtifactStore>>;
@@ -1136,6 +1280,7 @@ async function buildEnvironmentPlanRuntime(input: {
     throw new CliError(`host runner ${capability.runnerId} does not support adapter ${definition.adapter.id}`, 2);
   }
   const adapters: import("@kasitek/evals-contracts").EnvironmentHostAdapter[] = [];
+  let persistentRuntime: ConstructorParameters<typeof DefaultEnvironmentExecutionRuntime>[0]["persistent"];
   if (definition.lifecycle === "connected") {
     const agentIds: Record<string, string> = {};
     if (binding?.agentId) {
@@ -1156,6 +1301,12 @@ async function buildEnvironmentPlanRuntime(input: {
       throw new CliError(`local container execution does not implement runtime adapter ${definition.adapter.id}; use a host runner that provides it`, 2);
     }
     const command = process.env.EVALS_CONTAINER_COMMAND?.trim();
+    let runtimeEnv: Record<string, string> | undefined;
+    try {
+      runtimeEnv = containerRuntimeEnvFromProcess();
+    } catch (error) {
+      throw new CliError(error instanceof Error ? error.message : String(error), 2);
+    }
     adapters.push(new LocalContainerHostAdapter({
       ...(command ? { command } : {}),
       approvedImages: capability.approvedImages ?? [],
@@ -1165,12 +1316,44 @@ async function buildEnvironmentPlanRuntime(input: {
       runnerId: capability.runnerId,
       ...(capability.maxConcurrency !== undefined ? { maxConcurrency: capability.maxConcurrency } : {}),
       ...(process.env.EVALS_ALLOW_UNAPPROVED_LOCAL_BUILD === "true" ? { allowUnapprovedLocalBuild: true } : {}),
+      ...(runtimeEnv ? { runtimeEnv } : {}),
     }));
   } else {
-    throw new CliError(
-      `persistent environment ${record.id} requires a host-injected persistent-server driver; none is registered in this CLI process (fail closed)`,
-      2,
-    );
+    if (!(capability.resetModes ?? []).includes("verified-reset")) {
+      throw new CliError(`host runner ${capability.runnerId} cannot verify reset for persistent environment ${record.id}`, 2);
+    }
+    const servers = await loadPersistentServerEntriesForCli({
+      store: input.store,
+      workspaceId: input.workspaceId,
+      actor: input.actor,
+    });
+    if (servers.length === 0) {
+      throw new CliError(
+        `persistent environment ${record.id} requires a registered test-only Nexus server in ${persistentServersFile()} (fail closed)`,
+        2,
+      );
+    }
+    const matching = servers.find((candidate) => {
+      const registration = candidate.registration;
+      return (binding?.persistentServerId && registration.serverId === binding.persistentServerId)
+        || (definition.connectionRef && registration.connectionRef === definition.connectionRef)
+        || (definition.runtimeRef && registration.runtimeRef === definition.runtimeRef)
+        || registration.serverId === record.id;
+    });
+    if (!matching) {
+      throw new CliError(
+        `persistent environment ${record.id} has no matching registered test-only server in ${persistentServersFile()} (fail closed)`,
+        2,
+      );
+    }
+    if (definition.runtimeDigest && matching.registration.runtimeDigest && definition.runtimeDigest !== matching.registration.runtimeDigest) {
+      throw new CliError(`persistent server ${matching.registration.serverId} runtime digest does not match environment pin ${definition.runtimeDigest}`, 2);
+    }
+    persistentRuntime = {
+      manager: new PersistentServerManager({ store: input.store, workspaceId: input.workspaceId }),
+      servers,
+      ...(matching.seed ? { seedFor: () => matching.seed } : {}),
+    };
   }
   const host = new EnvironmentHostManager({
     store: input.store,
@@ -1179,28 +1362,58 @@ async function buildEnvironmentPlanRuntime(input: {
     owner: input.actor,
     runnerId: capability.runnerId,
   });
+  let externalConfigs: Awaited<ReturnType<typeof loadExternalServiceConfigs>> = [];
+  try {
+    externalConfigs = await loadExternalServiceConfigs();
+  } catch (error) {
+    throw new CliError(`external services configuration is invalid: ${error instanceof Error ? error.message : String(error)}`, 2);
+  }
+  const resolveHostSecret = async (ref: string, context: { workspaceId: string; actor: string }): Promise<string | undefined> => {
+    if (ref.startsWith("env:")) {
+      const name = ref.slice(4).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
+      const value = process.env[name];
+      return value && value.length > 0 ? value : undefined;
+    }
+    if (ref.startsWith("connection:")) {
+      const connectionId = ref.slice("connection:".length).trim();
+      const resolved = await resolveWorkspaceConnectionForExecution(input.store, {
+        connectionId,
+        actor: { workspaceId: context.workspaceId, actor: context.actor },
+        requirement: "profile credential",
+      });
+      return resolved.secret || undefined;
+    }
+    return undefined;
+  };
   const runtime = new DefaultEnvironmentExecutionRuntime({
     store: input.store,
     artifacts: input.artifacts,
     host,
-    resolveSecretRef: async (ref, context) => {
-      if (ref.startsWith("env:")) {
-        const name = ref.slice(4).trim();
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
-        const value = process.env[name];
-        return value && value.length > 0 ? value : undefined;
-      }
-      if (ref.startsWith("connection:")) {
-        const connectionId = ref.slice("connection:".length).trim();
-        const resolved = await resolveWorkspaceConnectionForExecution(input.store, {
-          connectionId,
-          actor: { workspaceId: context.workspaceId, actor: context.actor },
-          requirement: "profile credential",
-        });
-        return resolved.secret || undefined;
-      }
-      return undefined;
-    },
+    ...(persistentRuntime ? { persistent: persistentRuntime } : {}),
+    ...(externalConfigs.length > 0 ? {
+      externalOperations: {
+        resolve: async (run) => {
+          const config = matchExternalServiceForRun(externalConfigs, {
+            environmentId: run.environment.id,
+            profileId: run.profile.id,
+          });
+          if (!config) return undefined;
+          const adapter = await createExternalServiceAdapterFromConfig(config, (ref) =>
+            resolveHostSecret(ref, { workspaceId: run.workspaceId, actor: run.actor }));
+          return {
+            adapter,
+            accountId: config.accountId,
+            provider: config.provider ?? config.service,
+            ...(config.limits ? { limits: config.limits } : {}),
+            seed: async ({ tracker, scope }) => {
+              await seedConfiguredExternalOperations({ config, tracker, scopeId: scope.scopeId });
+            },
+          };
+        },
+      },
+    } : {}),
+    resolveSecretRef: async (ref, context) => resolveHostSecret(ref, context),
   });
   return { runtime, environment: record, ...(binding ? { binding } : {}) };
 }

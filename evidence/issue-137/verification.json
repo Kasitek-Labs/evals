@@ -1,0 +1,66 @@
+{
+  "issue": 137,
+  "generatedAt": "2026-12-20T22:51:30Z",
+  "repositories": {
+    "evals": {
+      "branch": "main",
+      "baseCommit": "ffbd565ea1251295c59371eec3d8ebc6e5e15be4",
+      "state": "dirty working tree (uncommitted implementation)"
+    },
+    "agents": {
+      "branch": "main",
+      "baseCommit": "abb23fdf57a110296beed643288fa0c42b05544d",
+      "state": "dirty working tree (uncommitted implementation)"
+    }
+  },
+  "commands": {
+    "evalsVerify": {
+      "command": "pnpm verify",
+      "exitCode": 0,
+      "testFiles": "92 passed | 1 skipped (93)",
+      "tests": "566 passed | 2 skipped (568)"
+    },
+    "deterministicEnvironmentRehearsal": {
+      "command": "node scripts/rehearse-environments.mjs --json --report evidence/issue-137/deterministic-rehearsal.json",
+      "exitCode": 0,
+      "ok": true,
+      "steps": ["setup", "preview", "faultyRun", "fixedRun", "recovery"],
+      "faultyBuildVerdict": "fail",
+      "faultyCase": "assign-technician",
+      "fixedBuildVerdict": "pass",
+      "recoveryLeaksAfterRetry": 0,
+      "recoveryActiveQuarantinesAfterRetry": 0
+    },
+    "realContainerRehearsalFailClosed": {
+      "command": "node scripts/rehearse-environments-containers.mjs",
+      "exitCode": 2,
+      "message": "opt-in required: set EVALS_REAL_CONTAINER_REHEARSAL=1 plus approved runtime/Postgres digest environment variables"
+    },
+    "agentsTargetedTests": {
+      "command": "pnpm exec vitest run test/config.test.ts test/evaluation-test-scopes.test.ts",
+      "testFiles": "2 passed (2)",
+      "tests": "4 passed | 2 skipped (6)",
+      "skippedReason": "DB-backed evaluation test-scope cases require DATABASE_URL with PostgreSQL"
+    },
+    "agentsTypecheck": {
+      "command": "pnpm typecheck",
+      "exitCode": 0
+    }
+  },
+  "addedCoverage": [
+    "Nexus build identity observed from image/container inspection and reported by /ready and /v1/eval/v1/capabilities",
+    "Versioned Nexus test-only scope state/seed/reset routes with empty-state proof and build identity checks",
+    "Host-local persistent Nexus server config loading and quarantine retry-reset in CLI and headless API",
+    "Test-account binding derivation/provisioning and zero-mutation connected lifecycle",
+    "Real HTTP external service adapter, host-local service config, seeding, durable receipts, cleanup quarantine and quarantine retry-reset",
+    "Two-trial concurrent real container rehearsal isolation checks (fail-closed without approved digest pins)"
+  ],
+  "unverifiedLivePrerequisites": [
+    "Approved digest-pinned Nexus evaluation runtime image and runtime configuration (no approved image locally)",
+    "Real provider model account, API-key tool account and OAuth MCP test server with approved test destinations",
+    "PostgreSQL DATABASE_URL for DB-backed Nexus evaluation test-scope integration tests",
+    "Run of the real container rehearsal and full CLI/headless API task execution against a real Nexus image",
+    "Live pinned Codex/OpenCode binaries, real independent HTTP/Agno agent smoke tests, and plan/host wiring of those adapters",
+    "Hosted Spectra UI/workflow integration and browser journeys in kastek products/spectra (untouched dirty workspace)"
+  ]
+}
