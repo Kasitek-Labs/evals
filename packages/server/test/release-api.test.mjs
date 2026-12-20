@@ -313,4 +313,160 @@ describe("release API", () => {
     const missingTriage = await json("/api/regression-triage/does-not-exist");
     expect(missingTriage.response.status).toBe(404);
   }, 120_000);
+
+  it("manages evaluation environments and resolves offline plan previews against host config", async () => {
+    await mkdir(join(root, ".runtime"), { recursive: true });
+    await writeFile(join(root, ".runtime", "host-capabilities.json"), JSON.stringify({
+      capabilities: [{
+        runnerId: "runner-local",
+        placement: "local",
+        workspaceId: "local",
+        lifecycles: ["ephemeral"],
+        adapters: ["nexus-agent-server"],
+        capabilities: ["streaming"],
+        available: true,
+        resetModes: ["fresh"],
+        approvedImages: ["sha256:api1111"],
+        approvedRuntimeRefs: ["ghcr.io/kasitek/evals-runtime:agent"],
+        approvedConnections: ["conn-api-test"],
+        availableSecretRefs: ["vault:api-key"],
+        maxConcurrency: 2,
+        estimatedCostPerExecutionUsd: 0.05,
+      }],
+    }), "utf8");
+    await writeFile(join(root, ".runtime", "host-bindings.json"), JSON.stringify({
+      bindings: [{
+        schemaVersion: "1.0",
+        environmentId: "env-api",
+        environmentRevision: 1,
+        runnerId: "runner-local",
+        adapter: "nexus-agent-server",
+        imageDigest: "sha256:api1111",
+        secretRefs: ["vault:api-key"],
+        approved: true,
+      }],
+    }), "utf8");
+
+    const createdProfile = await post("/api/agent-profiles/create", {
+      id: "env-api-agent",
+      title: "Env API Agent",
+      agent: { name: "Env API Agent", instructions: "Be concise.", model: { model: "test/model" } },
+      suites: ["api-suite"],
+      actor: "api-tester",
+    });
+    expect(createdProfile.response.status).toBe(201);
+
+    const createdEnv = await post("/api/environments", {
+      workspaceId: "local",
+      actor: "api-tester",
+      definition: {
+        schemaVersion: "1.0",
+        id: "env-api",
+        name: "API environment",
+        workspaceId: "local",
+        lifecycle: "ephemeral",
+        adapter: { id: "nexus-agent-server", capabilities: ["streaming"] },
+        runtimeRef: "ghcr.io/kasitek/evals-runtime:agent",
+        runtimeDigest: "sha256:api1111",
+        reset: { mode: "fresh" },
+        retention: { mode: "destroy-on-completion" },
+        policy: {
+          tools: [{ name: "crm", mode: "real", required: true, connectionRef: "conn-api-test", effect: "read" }],
+        },
+      },
+    });
+    expect(createdEnv.response.status).toBe(201);
+    expect(createdEnv.body.record).toMatchObject({ id: "env-api", revision: 1, status: "published" });
+
+    const listed = await json("/api/environments?workspaceId=local");
+    expect(listed.body.environments.map((record) => record.id)).toContain("env-api");
+    const shown = await json("/api/environments/env-api");
+    expect(shown.body.record.revision).toBe(1);
+
+    const savedPlan = await post("/api/regression-plans", {
+      schemaVersion: "1.0",
+      id: "env-api-plan",
+      name: "Env API plan",
+      comparisonMode: "platform-release",
+      profiles: [{ profileId: "env-api-agent", profileRevision: 1, suites: ["api-suite"] }],
+      baselineSource: { mode: "none" },
+      target: {
+        targetId: "fixture",
+        build: { buildId: "api-build-new", components: { agents: "1.0.0" } },
+        baselineBuild: { buildId: "api-build-old", components: { agents: "1.0.0" } },
+      },
+      environment: { id: "env-api", revision: 1, runnerId: "runner-local" },
+      concurrency: 1,
+      repetitions: 1,
+      maxCostUsd: 1,
+      gateRules: { ...core.normalizeGateRules() },
+      actor: "api-tester",
+    });
+    expect(savedPlan.response.status).toBe(201);
+
+    const preview = await post("/api/regression-plans/preview", { id: "env-api-plan" });
+    expect(preview.response.status).toBe(200);
+    expect(preview.body.preview.ok).toBe(true);
+    expect(preview.body.preview.environment.provisioning).toBe(false);
+    expect(preview.body.preview.environment.runner).toEqual({ runnerId: "runner-local", placement: "local" });
+    expect(preview.body.preview.environment.comparisons.baseline.build.buildId).toBe("api-build-old");
+    expect(preview.body.preview.environment.comparisons.candidate.build.buildId).toBe("api-build-new");
+    expect(preview.body.preview.environment.toolPolicy).toEqual([expect.objectContaining({ name: "crm", mode: "real", status: "ready" })]);
+
+    const standalone = await post("/api/environments/preflight", { id: "env-api" });
+    expect(standalone.response.status).toBe(200);
+    expect(standalone.body).toMatchObject({ ok: true, compatibleRunners: ["runner-local"], blockers: [] });
+
+    const withPlan = await post("/api/environments/preflight", { id: "env-api", planId: "env-api-plan" });
+    expect(withPlan.response.status).toBe(200);
+    expect(withPlan.body.ok).toBe(true);
+    expect(withPlan.body.environment.runner.runnerId).toBe("runner-local");
+
+    const updated = await json("/api/environments/env-api", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        workspaceId: "local",
+        actor: "api-tester",
+        expectedRevision: 1,
+        definition: { ...createdEnv.body.record.definition, name: "API environment v2" },
+      }),
+    });
+    expect(updated.response.status).toBe(201);
+    expect(updated.body.record.revision).toBe(2);
+    expect(updated.body.record.definition.name).toBe("API environment v2");
+    const staleUpdate = await json("/api/environments/env-api", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        workspaceId: "local",
+        expectedRevision: 1,
+        definition: { ...createdEnv.body.record.definition, name: "Stale update" },
+      }),
+    });
+    expect(staleUpdate.response.status).toBe(400);
+    expect(staleUpdate.body.code).toBe("ENVIRONMENT_REVISION_CONFLICT");
+    const foreignUpdate = await json("/api/environments/env-api", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        workspaceId: "other-workspace",
+        definition: { ...createdEnv.body.record.definition, name: "Foreign update" },
+      }),
+    });
+    expect(foreignUpdate.response.status).toBe(403);
+    expect(foreignUpdate.body.code).toBe("ENVIRONMENT_WORKSPACE_MISMATCH");
+
+    const revisions = await json("/api/environments/env-api/revisions");
+    expect(revisions.body.revisions.map((record) => record.revision)).toEqual([1, 2]);
+    const archived = await post("/api/environments/env-api/archive", { actor: "api-tester", reason: "retired" });
+    expect(archived.body.record.status).toBe("archived");
+
+    const blocked = await post("/api/regression-plans/preview", { id: "env-api-plan" });
+    expect(blocked.response.status).toBe(200);
+    expect(blocked.body.preview.ok).toBe(false);
+    expect(blocked.body.preview.missingSetup.map((entry) => entry.code)).toContain("environment_archived");
+    const listAfterArchive = await json("/api/environments?workspaceId=local");
+    expect(listAfterArchive.body.environments.map((record) => record.id)).not.toContain("env-api");
+  }, 120_000);
 });

@@ -62,6 +62,17 @@ Scoring modes:
 - `weighted` — weighted score against the threshold.
 - `hybrid` — weighted score plus hard-gate short-circuiting.
 
+## Evaluation environment schema
+
+`schemaVersion` is `"1.0"`. Portable definitions contain references only (no credentials, secret
+values or executable shell text) and are scoped to a workspace. Lifecycles are `connected`
+(existing authorised connection, no reset/provisioning), `ephemeral` (pinned runtime reference and
+digest, no connection reuse) and `persistent` (explicit `testOnly: true` server with
+`verified-reset`). Tool policy (`real`, `disabled`, `mock`, `simulation`, `replay`) is separate from
+lifecycle and is always reported with its effective mode. Host-local bindings and runner capabilities
+are stored separately and carry secret references only. See
+[Evaluation environments](evaluation-environments.md) for fields, blockers and API/CLI flows.
+
 ## Target adapter
 
 Adapters expose `id`, `capabilities`, `healthCheck`, and `runTrial`.

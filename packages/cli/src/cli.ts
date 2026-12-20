@@ -100,6 +100,12 @@ import {
   importProfileWithPolicy,
   preflightProfileRevision,
   saveRegressionPlan,
+  saveEvaluationEnvironment,
+  archiveEvaluationEnvironment,
+  listEvaluationEnvironmentRevisions,
+  loadHostCapabilities,
+  loadHostBindings,
+  normalizeEvaluationEnvironmentDefinition,
   normalizeRegressionPlan,
   planContentHash,
   duplicateRegressionPlan,
@@ -209,6 +215,12 @@ function usage(): string {
   evals profile attach-suite <id> <suiteId> [--json]
   evals profile detach-suite <id> <suiteId> [--json]
   evals profile preflight-revision <id> --connection ID [--revision N] [--json]
+  evals environment save <file> [--workspace ID] [--actor WHO] [--note TEXT] [--status draft|published] [--expected-revision N] [--json]
+  evals environment list [--workspace ID] [--include-archived] [--json]
+  evals environment show <id> [--revision N] [--json]
+  evals environment revisions <id> [--json]
+  evals environment preflight <id> [--revision N] [--plan ID] [--json]
+  evals environment archive <id> [--actor WHO] [--reason TEXT] [--json]
   evals plan list [--include-archived] [--json]
   evals plan show <id> [--revision N] [--json]
   evals plan presets [--json]
@@ -398,6 +410,209 @@ async function openProfileStore(flags: Flags): Promise<{ store: EvalStore; artif
     root: process.env.EVALS_RESULTS_DIR ?? join(process.cwd(), "results"),
   });
   return { store, artifacts };
+}
+
+async function loadEnvironmentHostOptions(): Promise<{
+  hostCapabilities?: import("@kasitek/evals-contracts").EvaluationHostCapability[];
+  hostBindings?: import("@kasitek/evals-contracts").EvaluationEnvironmentHostBinding[];
+}> {
+  const [hostCapabilities, hostBindings] = await Promise.all([
+    loadHostCapabilities().catch(() => []),
+    loadHostBindings().catch(() => []),
+  ]);
+  return {
+    ...(hostCapabilities.length ? { hostCapabilities } : {}),
+    ...(hostBindings.length ? { hostBindings } : {}),
+  };
+}
+
+async function environmentCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0];
+  const flags = parsed.flags;
+  const workspaceId = flag(flags, "workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local";
+  const actor = flag(flags, "actor") ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner";
+  const { store } = await openProfileStore(flags);
+  try {
+    if (action === "save") {
+      const file = parsed.positionals[1];
+      if (!file) throw new CliError("environment save requires <file>", 2);
+      const raw = await readJsonInput(file);
+      const status = flag(flags, "status");
+      if (status && status !== "draft" && status !== "published") throw new CliError("--status must be draft or published", 2);
+      const expectedRevisionRaw = flag(flags, "expected-revision");
+      const expectedRevision = expectedRevisionRaw !== undefined ? Number(expectedRevisionRaw) : undefined;
+      if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) {
+        throw new CliError("--expected-revision must be a positive integer", 2);
+      }
+      const result = await saveEvaluationEnvironment(store, raw, {
+        workspaceId,
+        actor,
+        ...(flag(flags, "note") ? { note: flag(flags, "note")! } : {}),
+        ...(status ? { status: status as "draft" | "published" } : {}),
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { record: result.record, createdRevision: result.createdRevision } }));
+      if (!jsonMode(flags)) {
+        console.log(`${result.createdRevision ? "saved" : "unchanged"} environment ${result.record.id} r${result.record.revision} (${result.record.status})`);
+      }
+      return 0;
+    }
+    if (action === "list") {
+      const includeArchived = has(flags, "include-archived");
+      const records = await store.listEvaluationEnvironments({ workspaceId, includeArchived });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { environments: records } }));
+      if (!jsonMode(flags)) {
+        if (records.length === 0) console.log("no evaluation environments");
+        for (const record of records) {
+          console.log(`${record.id} r${record.revision} ${record.status} ${record.definition.lifecycle} ${record.definition.adapter.id} ${record.definition.name}`);
+        }
+      }
+      return 0;
+    }
+    if (action === "show") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("environment show requires <id>", 2);
+      const revisionRaw = flag(flags, "revision");
+      const revision = revisionRaw !== undefined ? Number(revisionRaw) : undefined;
+      if (revision !== undefined && (!Number.isInteger(revision) || revision < 1)) throw new CliError("--revision must be a positive integer", 2);
+      const record = await store.getEvaluationEnvironment(id, revision);
+      if (!record || record.workspaceId !== workspaceId) throw new CliError(`evaluation environment not found: ${id}`, 2);
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { record } }));
+      if (!jsonMode(flags)) {
+        console.log(`${record.id} r${record.revision} ${record.status} ${record.definition.lifecycle}`);
+        console.log(`  name: ${record.definition.name}`);
+        console.log(`  workspace: ${record.workspaceId}`);
+        console.log(`  adapter: ${record.definition.adapter.id}`);
+        if (record.definition.runtimeRef) console.log(`  runtime: ${record.definition.runtimeRef} @ ${record.definition.runtimeDigest ?? "unpinned"}`);
+        if (record.definition.connectionRef) console.log(`  connection: ${record.definition.connectionRef}`);
+        console.log(`  contentHash: ${record.contentHash}`);
+      }
+      return 0;
+    }
+    if (action === "revisions") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("environment revisions requires <id>", 2);
+      const revisions = await listEvaluationEnvironmentRevisions(store, id);
+      if (revisions.length === 0 || revisions[0]!.workspaceId !== workspaceId) throw new CliError(`evaluation environment not found: ${id}`, 2);
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { revisions } }));
+      if (!jsonMode(flags)) {
+        for (const record of revisions) console.log(`${record.id} r${record.revision} ${record.status} ${record.contentHash}`);
+      }
+      return 0;
+    }
+    if (action === "archive") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("environment archive requires <id>", 2);
+      const record = await archiveEvaluationEnvironment(store, id, {
+        actor,
+        workspaceId,
+        ...(flag(flags, "reason") ? { reason: flag(flags, "reason")! } : {}),
+      });
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: true, data: { record } }));
+      if (!jsonMode(flags)) console.log(`archived environment ${record.id} at r${record.revision}`);
+      return 0;
+    }
+    if (action === "preflight") {
+      const id = parsed.positionals[1];
+      if (!id) throw new CliError("environment preflight requires <id>", 2);
+      const revisionRaw = flag(flags, "revision");
+      const revision = revisionRaw !== undefined ? Number(revisionRaw) : undefined;
+      if (revision !== undefined && (!Number.isInteger(revision) || revision < 1)) throw new CliError("--revision must be a positive integer", 2);
+      const record = await store.getEvaluationEnvironment(id, revision);
+      if (!record) throw new CliError(`evaluation environment not found: ${id}`, 2);
+      if (record.workspaceId !== workspaceId && !flag(flags, "plan")) {
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: false, data: { blockers: [{ code: "environment_workspace_mismatch", message: `environment ${id} belongs to another workspace` }] } }));
+        if (!jsonMode(flags)) console.log(`environment ${id} belongs to another workspace`);
+        return 1;
+      }
+      let definition;
+      try {
+        definition = normalizeEvaluationEnvironmentDefinition(record.definition, { workspaceId: record.workspaceId });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: false, error: message }));
+        if (!jsonMode(flags)) console.log(`environment ${id} is invalid: ${message}`);
+        return 1;
+      }
+      const planId = flag(flags, "plan");
+      if (planId) {
+        const planRecord = await store.getRegressionPlan(planId);
+        if (!planRecord) throw new CliError(`regression plan not found: ${planId}`, 2);
+        const { suites } = await loadWorkspaceSuiteMap();
+        const hostOptions = await loadEnvironmentHostOptions();
+        const preview = await previewRegressionPlan(store, {
+          ...planRecord,
+          plan: { ...planRecord.plan, environment: { id, ...(revision !== undefined ? { revision } : {}) } },
+        }, { suites, workspaceId, connections: await loadConnections().catch(() => []), ...hostOptions });
+        if (jsonMode(flags)) console.log(JSON.stringify({ ok: preview.ok, data: { preflight: preview.environment, preview } }));
+        if (!jsonMode(flags)) {
+          const env = preview.environment;
+          if (env) {
+            console.log(`environment ${env.environmentId}${env.environmentRevision ? ` r${env.environmentRevision}` : ""} ${env.lifecycle ?? ""} runner ${env.runner?.runnerId ?? "none"}`);
+            for (const blocker of env.blockers) console.log(`  BLOCK ${blocker.code}: ${blocker.message}`);
+            for (const warning of env.warnings) console.log(`  WARN ${warning.code}: ${warning.message}`);
+          }
+        }
+        return preview.ok ? 0 : 1;
+      }
+      const capabilities = await loadHostCapabilities().catch(() => []);
+      const bindings = await loadHostBindings().catch(() => []);
+      const scopedCapabilities = capabilities
+        .filter((capability) => !capability.workspaceId || capability.workspaceId === record.workspaceId)
+        .sort((a, b) => a.runnerId.localeCompare(b.runnerId));
+      const compatible = scopedCapabilities.filter((capability) =>
+        capability.adapters.includes(definition.adapter.id)
+        && capability.lifecycles.includes(definition.lifecycle)
+        && (definition.adapter.capabilities ?? []).every((required) => (capability.capabilities ?? []).includes(required)));
+      const availableCompatible = compatible.filter((capability) => capability.available);
+      const blockers: Array<{ code: string; message: string }> = [];
+      if (record.status === "archived") blockers.push({ code: "environment_archived", message: "environment is archived" });
+      else if (record.status === "draft") blockers.push({ code: "environment_not_published", message: "environment is a draft" });
+      if (record.workspaceId !== workspaceId) blockers.push({ code: "environment_workspace_mismatch", message: `environment belongs to workspace ${record.workspaceId}` });
+      if (scopedCapabilities.length === 0) blockers.push({ code: "host_capabilities_missing", message: "no host capabilities are declared for this host" });
+      else if (compatible.length === 0) blockers.push({ code: "runner_not_found", message: "no approved runner supports this lifecycle, adapter and capabilities" });
+      else if (availableCompatible.length === 0) blockers.push({ code: "runner_unavailable", message: "no compatible approved runner is available" });
+      else if (availableCompatible.length > 1) blockers.push({ code: "runner_ambiguous", message: `multiple approved runners (${availableCompatible.map((capability) => capability.runnerId).join(", ")}) support this environment; run plan preflight with a runner pin` });
+      const runners = availableCompatible.length ? availableCompatible : compatible;
+      if (definition.lifecycle === "persistent" && !runners.some((capability) => (capability.resetModes ?? []).includes("verified-reset"))) {
+        blockers.push({ code: "reset_unsupported", message: "no compatible runner can verify reset" });
+      }
+      if (definition.lifecycle !== "connected" && definition.runtimeDigest && !runners.some((capability) => (capability.approvedImages ?? []).includes(definition.runtimeDigest!))) {
+        blockers.push({ code: "image_not_approved", message: `runtime digest ${definition.runtimeDigest} is not approved` });
+      }
+      if (definition.lifecycle !== "connected" && definition.runtimeRef && !runners.some((capability) => (capability.approvedRuntimeRefs ?? []).includes(definition.runtimeRef!))) {
+        blockers.push({ code: "runtime_not_approved", message: `runtime reference ${definition.runtimeRef} is not approved` });
+      }
+      if (definition.lifecycle === "connected" && !runners.some((capability) => (capability.approvedConnections ?? []).includes(definition.connectionRef!))) {
+        blockers.push({ code: "connection_not_approved", message: `connection ${definition.connectionRef} is not approved` });
+      }
+      const revisionBindings = bindings.filter((entry) => entry.environmentId === record.id && (entry.environmentRevision === undefined || entry.environmentRevision === record.revision));
+      if (bindings.some((entry) => entry.environmentId === record.id) && revisionBindings.length === 0) {
+        blockers.push({ code: "host_binding_revision_mismatch", message: `no host binding matches revision ${record.revision}` });
+      } else if (revisionBindings.length > 1) {
+        blockers.push({ code: "host_binding_ambiguous", message: "multiple host bindings match this environment revision" });
+      }
+      const binding = revisionBindings.length === 1 ? revisionBindings[0] : undefined;
+      if (binding?.approved === false) blockers.push({ code: "host_binding_not_approved", message: "host binding is not approved" });
+      if (binding?.adapter && binding.adapter !== definition.adapter.id) blockers.push({ code: "host_binding_adapter_mismatch", message: `host binding adapter ${binding.adapter} does not match ${definition.adapter.id}` });
+      if (binding?.imageDigest && definition.runtimeDigest && binding.imageDigest !== definition.runtimeDigest) blockers.push({ code: "runtime_pin_mismatch", message: "host binding digest does not match the environment pin" });
+      if (binding?.connectionRef && definition.connectionRef && binding.connectionRef !== definition.connectionRef) blockers.push({ code: "host_binding_connection_mismatch", message: "host binding connection does not match the environment" });
+      for (const secretRef of binding?.secretRefs ?? []) {
+        if (!runners.some((capability) => (capability.availableSecretRefs ?? []).includes(secretRef))) {
+          blockers.push({ code: "secret_missing", message: `secret reference ${secretRef} is not available on a compatible runner` });
+        }
+      }
+      if (jsonMode(flags)) console.log(JSON.stringify({ ok: blockers.length === 0, data: { record, compatibleRunners: runners.map((capability) => capability.runnerId), blockers } }));
+      if (!jsonMode(flags)) {
+        if (blockers.length === 0) console.log(`environment ${id} r${record.revision} is ready on ${runners.map((capability) => capability.runnerId).join(", ")}`);
+        for (const blocker of blockers) console.log(`  BLOCK ${blocker.code}: ${blocker.message}`);
+      }
+      return blockers.length === 0 ? 0 : 1;
+    }
+    throw new CliError("usage: evals environment save|list|show|revisions|preflight|archive", 2);
+  } finally {
+    await store.close();
+  }
 }
 
 async function walkWorkspaceFiles(dir: string): Promise<string[]> {
@@ -1082,10 +1297,12 @@ async function planCommand(parsed: Parsed): Promise<number> {
       }
       if (!planInput) throw new CliError(`plan not found: ${target}`, 2);
       const normalized = source === "store" ? (planInput as import("@kasitek/evals-contracts").RegressionPlanRecord).plan : normalizeRegressionPlan(planInput);
+      const hostOptions = await loadEnvironmentHostOptions();
       const preview = await previewRegressionPlan(store, source === "store" ? planInput as import("@kasitek/evals-contracts").RegressionPlanRecord : normalized, {
         suites,
         workspaceId,
         connections: await loadConnections().catch(() => []),
+        ...hostOptions,
       });
       jsonOut({ valid: true, preview }, preview.ok);
       if (!jsonMode(flags)) {
@@ -1103,14 +1320,22 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const record = await store.getRegressionPlan(id);
       if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
       const { suites } = await loadWorkspaceSuiteMap();
+      const hostOptions = await loadEnvironmentHostOptions();
       const preview = await previewRegressionPlan(store, record, {
         suites,
         workspaceId,
         connections: await loadConnections().catch(() => []),
+        ...hostOptions,
       });
       jsonOut({ preview }, preview.ok);
       if (!jsonMode(flags)) {
         console.log(`${preview.planId}@${preview.planRevision ?? "?"} ${preview.comparisonMode}: ${preview.counts.executions} execution(s), est $${preview.estimatedCostUsd.toFixed(4)}`);
+        if (preview.environment) {
+          const env = preview.environment;
+          console.log(`  environment ${env.environmentId}${env.environmentRevision ? ` r${env.environmentRevision}` : ""} ${env.lifecycle ?? ""} runner ${env.runner ? `${env.runner.runnerId} (${env.runner.placement})` : "none"}`);
+          if (env.comparisons.baseline.build) console.log(`  baseline build ${env.comparisons.baseline.build.buildId} · candidate build ${env.comparisons.candidate.build?.buildId ?? "?"}`);
+          for (const tool of env.toolPolicy) console.log(`  tool ${tool.name} mode=${tool.mode} status=${tool.status}`);
+        }
         for (const blocker of preview.missingSetup) console.log(`  BLOCK ${blocker.code}: ${blocker.message}`);
         for (const warning of preview.warnings) console.log(`  WARN ${warning.code}: ${warning.message}`);
         for (const job of preview.matrix.slice(0, 40)) console.log(`  ${job.jobId}`);
@@ -1135,6 +1360,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
       process.once("SIGINT", onSignal);
       process.once("SIGTERM", onSignal);
       try {
+        const hostOptions = await loadEnvironmentHostOptions();
         const execution = await runPlanExecution({
           store,
           plan: record,
@@ -1146,6 +1372,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
           ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
           ...(flag(flags, "idempotency-key") ? { idempotencyKey: flag(flags, "idempotency-key")! } : {}),
           ...(flag(flags, "execution-id") ? { executionId: flag(flags, "execution-id")! } : {}),
+          ...hostOptions,
           signal: controller.signal,
         });
         jsonOut({ execution });
@@ -1163,7 +1390,8 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const record = await store.getRegressionPlan(id);
       if (!record) throw new CliError(`regression plan not found: ${id}`, 2);
       const { suites, paths } = await loadWorkspaceSuiteMap();
-      const preview = await previewRegressionPlan(store, record, { suites, workspaceId, allowMissingBaseline: true });
+      const hostOptions = await loadEnvironmentHostOptions();
+      const preview = await previewRegressionPlan(store, record, { suites, workspaceId, allowMissingBaseline: true, ...hostOptions });
       if (!preview.ok) {
         throw new CliError(`plan is not ready: ${preview.missingSetup.map((blocker) => blocker.message).join("; ")}`, 1);
       }
@@ -1286,6 +1514,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
       if (!execution) throw new CliError(`plan execution not found: ${id}`, 2);
       const { suites, paths } = await loadWorkspaceSuiteMap();
       const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed });
+      const hostOptions = await loadEnvironmentHostOptions();
       const resumed = await resumePlanExecution({
         store,
         executionId: id,
@@ -1294,6 +1523,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
         suites,
         runJob,
         ...(targetBuild ? { targetBuild } : {}),
+        ...hostOptions,
       });
       jsonOut({ execution: resumed });
       if (!jsonMode(flags)) printPlanExecution(resumed);
@@ -1308,6 +1538,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
       const { suites, paths } = await loadWorkspaceSuiteMap();
       const { runJob, targetBuild } = await makePlanJobRunner({ store, artifacts, suites, suitePaths: paths, plan: execution.plan, parsed });
       const jobIds = flagAll(flags, "job");
+      const hostOptions = await loadEnvironmentHostOptions();
       const rerun = await rerunPlanExecution({
         store,
         executionId: id,
@@ -1319,6 +1550,7 @@ async function planCommand(parsed: Parsed): Promise<number> {
         ...(targetBuild ? { targetBuild } : {}),
         ...(flag(flags, "idempotency-key") ? { idempotencyKey: flag(flags, "idempotency-key")! } : {}),
         ...(flag(flags, "execution-id") ? { newExecutionId: flag(flags, "execution-id")! } : {}),
+        ...hostOptions,
       });
       jsonOut({ execution: rerun });
       if (!jsonMode(flags)) printPlanExecution(rerun);
@@ -3165,6 +3397,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return dbCommand(parsed);
     case "baseline":
       return baselineCommand(parsed);
+    case "environment":
+      return environmentCommand(parsed);
     case "plan":
       return planCommand(parsed);
     case "gate":

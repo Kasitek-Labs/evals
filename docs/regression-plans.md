@@ -54,6 +54,16 @@ Legacy `suite:<suiteId>` and `profile:<profileId>::suite:<suiteId>` baselines re
 existing workspaces and ordinary CLI flows. They are shown as legacy suite baselines and cannot be
 used for controlled release decisions.
 
+## Evaluation environments
+
+Plans may optionally reference a versioned evaluation environment (`environment: { id, revision?,
+runnerId? }`) for connected, ephemeral or persistent runtimes. The definition, tool policy, host
+binding/capability contract, offline preview blockers and CLI/API flows are documented in
+[Evaluation environments](evaluation-environments.md). Legacy plans without an `environment` field
+keep their existing target semantics and content hashes. Preview resolution is offline and performs
+zero provisioning, deployments or model calls; launch captures the resolved environment snapshot on
+the execution record.
+
 ## Quickstart: blank workspace to first verified fix
 
 The repository ships synthetic reference profiles (`profiles/ref-*.json`), fixture policies

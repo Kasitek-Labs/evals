@@ -180,6 +180,7 @@ scheduling/retention/recovery guidance.
 - [Architecture](docs/architecture.md)
 - [Contracts and schemas](docs/contracts.md)
 - [Regression plans and controlled comparisons](docs/regression-plans.md)
+- [Evaluation environments](docs/evaluation-environments.md)
 - [Run results](results/README.md)
 - [Security policy](SECURITY.md)
 
