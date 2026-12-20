@@ -566,6 +566,29 @@ The server loads host files from `.runtime/host-capabilities.json` and `.runtime
   Environment plan runs can use the same JSON output/artifact pattern; upload only restricted evidence
   and reports, never credential values.
 
+## Versions, migration, rollback and operator controls
+
+- **Supported versions:** evaluation environment definitions, host bindings, lease records and the
+  runtime adapter contract use schema version `1.0`; the hosted/private host protocol is version
+  `1.0`. Store schema v9 adds `eval_environment_leases`, `eval_environment_quarantines` and
+  `eval_external_operation_receipts` additively in SQLite and Postgres; existing plans, profiles,
+  targets, bundles, baselines and historical runs keep their shapes and remain readable.
+- **Required configuration names:** host capability/binding files via
+  `.runtime/host-capabilities.json` / `EVALS_HOST_CAPABILITIES_FILE` and
+  `.runtime/host-bindings.json` / `EVALS_HOST_BINDINGS_FILE`; local container execution via
+  `EVALS_CONTAINER_COMMAND` (default `podman`); workspace/actor via `EVALS_WORKSPACE_ID`,
+  `EVALS_ACTOR`; vault key via `EVALS_SECRETS_KEY`; results via `EVALS_RESULTS_DIR`. Secrets and
+  host paths stay out of portable plans and environment definitions.
+- **Drain and rollback:** archiving an environment immediately blocks new reservations while
+  preserving immutable revisions and history. Active leases can be stopped with
+  `evals environment lease-cancel` / host protocol `lease.cancel`, then cleaned with `reconcile` or
+  `retry-cleanup`. Setting the host-protocol quota `maxConcurrentLeases` to `0` disables new
+  allocations on that host while existing evidence and bundles remain readable. Rollback to an
+  earlier application version leaves the additive v9 tables and environment records intact.
+- **Operator capacity:** runner `maxConcurrency`, lease TTL/heartbeat expiry, host-protocol quotas,
+  quarantine inventory and `reconcile` provide capacity, expiry and orphan controls; rollout can stay
+  local/private first and enable managed execution only behind host capabilities.
+
 ## Limits and unverified items
 
 The following remain fail-closed or unverified until exercised on real infrastructure; the issue
