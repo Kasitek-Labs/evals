@@ -256,6 +256,14 @@ export interface GateRules {
   maxLatencyP50IncreasePct?: number;
   maxCostUsd?: number;
   maxCostUsdIncreasePct?: number;
+  /** Gate blocks candidate runs whose reported model attempts exceed this budget. */
+  maxModelCalls?: number;
+  maxModelCallsIncreasePct?: number;
+  maxToolCalls?: number;
+  maxTotalTokens?: number;
+  maxTotalTokensIncreasePct?: number;
+  /** Minimum independent trials per case required before a release verdict may pass. */
+  minTrialsPerCase?: number;
   requireControlled: boolean;
   requireConfirmationForFlaky: boolean;
   confirmationTrials?: number;

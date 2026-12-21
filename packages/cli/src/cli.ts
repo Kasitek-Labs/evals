@@ -59,7 +59,7 @@ import {
   createArtifactStore,
   createEvalStore,
   deployStoredProfile,
-  diffAtifTrajectories,
+  diffTrialExecutions,
   gradeTrial,
   exportProfileBundle,
   importBundle,
@@ -2999,25 +2999,7 @@ async function diffCommand(parsed: Parsed): Promise<number> {
     const candidateTrial = candidate.trials.find((trial) => trial.taskId === taskId && trial.trial === trialNumber);
     if (!baselineTrial) throw new CliError(`baseline trial not found: ${taskId}#${trialNumber}`, 2);
     if (!candidateTrial) throw new CliError(`candidate trial not found: ${taskId}#${trialNumber}`, 2);
-    const normalize = (trial: TrialResult) =>
-      normalizeToAtifTrajectory(trial.execution.trajectory, {
-        agent: { name: trial.targetId },
-        trajectoryId: `${trial.runId}:${trial.taskId}:${trial.trial}`,
-        transcript: trial.execution.transcript,
-        toolCalls: trial.execution.toolCalls,
-        approvals: trial.execution.approvals,
-        metrics: trial.execution.metrics,
-      });
-    const diff = diffAtifTrajectories(normalize(baselineTrial), normalize(candidateTrial), {
-      taskId,
-      trial: trialNumber,
-      baselineRunId: baseline.record.runId,
-      candidateRunId: candidate.record.runId,
-      baselineMetrics: baselineTrial.execution.metrics,
-      candidateMetrics: candidateTrial.execution.metrics,
-      baselinePassed: baselineTrial.passed,
-      candidatePassed: candidateTrial.passed,
-    });
+    const { diff, baselineView, candidateView } = diffTrialExecutions(baselineTrial, candidateTrial);
     const ok = diff.classification !== "behavioral_regression";
     if (jsonMode(parsed.flags)) {
       console.log(JSON.stringify({ ok, data: diff }));
@@ -3025,6 +3007,8 @@ async function diffCommand(parsed: Parsed): Promise<number> {
       console.log(`${diff.taskId}#${diff.trial}  ${diff.classification}`);
       console.log(`  steps ${signed(diff.stepDelta)}  tools ${signed(diff.toolCallDelta)}  errors ${signed(diff.toolErrorDelta)}  tokens ${signed(diff.tokenDelta)}  latency ${signed(diff.latencyDeltaMs)}ms  cost ${diff.costDeltaUsd >= 0 ? "+" : ""}$${diff.costDeltaUsd.toFixed(4)}`);
       if (diff.firstDivergence) console.log(`  first divergence: step ${diff.firstDivergence.step} · ${diff.firstDivergence.reason}`);
+      console.log(`  sources: baseline ${baselineView.sourceFormat} (${baselineView.sourceKind})  candidate ${candidateView.sourceFormat} (${candidateView.sourceKind})`);
+      for (const warning of diff.warnings ?? []) console.log(`  warning: ${warning}`);
       console.log(`  baseline tools: ${diff.baselineToolSequence.join(" -> ") || "none"}`);
       console.log(`  candidate tools: ${diff.candidateToolSequence.join(" -> ") || "none"}`);
       if (diff.toolSequenceAdded.length > 0) console.log(`  added: ${diff.toolSequenceAdded.join(", ")}`);

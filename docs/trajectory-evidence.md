@@ -197,3 +197,59 @@ pnpm exec vitest run \
   packages/core/test/release-plans.test.ts
 pnpm test
 ```
+
+
+## Trajectory comparisons, assertions and gates
+
+`diffTrialExecutions` (in `@kasitek/evals-core`, used by `evals diff`) builds a
+common ATIF view for each trial:
+
+- validated ATIF v2 consolidated trajectories are projected to the legacy
+  comparison shape (`sourceFormat: "ATIF-v2.0"`, `sourceKind: "native"` /
+  `"converted"`), retaining per-step/action `event_ids` references, warnings,
+  losses, converter version and `totalWork` metrics from the evidence rollup;
+- historical ATIF v1.8 artifacts are read unchanged (`sourceKind: "legacy"`);
+- trials without an immutable trajectory derive a view from normalized fields
+  and report the derivation as a loss.
+
+Cross-format v1.8/v2 comparisons run on the common evidence subset and emit an
+explicit `cross-format comparison` warning; conversion losses and source kinds
+are attached to `AtifTraceDiff`. Comparisons align calls by ID where present,
+ignore completion order among calls recorded in the same step (independent
+parallel tools), and flag argument/observation changes, added/removed calls,
+first divergence and metric deltas. Invalid v2 evidence falls back to the
+immutable legacy artifact with visible diagnostics instead of mutating or
+rewriting evidence.
+
+### Assertions and gate budgets
+
+- `transcript_limits` graders accept `maxModelCalls` (actual provider attempts
+  only), `maxToolCalls`, `maxTotalTokens`, `maxLatencyMs`, `maxCostUsd` and
+  `maxTurns`. If a configured limit's metric is missing/unknown, the grader
+  fails with `missingMetrics` evidence ("transcript limits cannot be verified")
+  instead of assuming zero.
+- Release gate rules accept `maxModelCalls`, `maxModelCallsIncreasePct`,
+  `maxToolCalls`, `maxTotalTokens`, `maxTotalTokensIncreasePct`,
+  `maxLatencyP50Ms`, `maxLatencyP50IncreasePct`, `maxCostUsd`,
+  `maxCostUsdIncreasePct`, and `minTrialsPerCase`. Unknown required evidence
+  yields `inconclusive`; budget exceedances are `blocker` reasons with exact
+  actual/threshold values and the verdict is never auto-promoted.
+- Existing `approval_behavior` and `effect_receipts` graders cover
+  approval-before-write, verified outcome receipts, duplicate/extra committed
+  effects, actor/workspace boundaries and handoff narrowing; `tool_calls`
+  covers required/forbidden/argument/count assertions. Repeated-trial
+  reliability is available through plan repetitions/confirmation plus
+  `minTrialsPerCase`.
+
+### Reproducible over-call blocking example
+
+`examples/trajectory-gates.mjs` builds a baseline trial with 3 model calls and a
+candidate trial with the same passing answer but 9 model calls. Both answer
+graders pass; the candidate's 5-call limit fails with
+`maxModelCalls: 9 > 5` (evidence attached), and `evaluateGate` blocks release
+with `model_call_budget_exceeded`.
+
+```bash
+pnpm --filter @kasitek/evals-core build
+node examples/trajectory-gates.mjs
+```

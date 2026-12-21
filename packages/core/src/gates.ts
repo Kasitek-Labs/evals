@@ -564,6 +564,81 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
         }
       }
     }
+    if (rules.maxModelCalls !== undefined) {
+      if (candidateSummary.modelCalls === undefined) {
+        addReason(
+          "missing_model_call_evidence",
+          "candidate model-call count is unknown; a model-call budget cannot be verified",
+          "inconclusive",
+        );
+      } else if (candidateSummary.modelCalls > rules.maxModelCalls) {
+        addReason(
+          "model_call_budget_exceeded",
+          `candidate model calls ${candidateSummary.modelCalls} exceed ${rules.maxModelCalls}`,
+          "blocker",
+        );
+      }
+    }
+    if (rules.maxModelCallsIncreasePct !== undefined && baselineSummary) {
+      if (candidateSummary.modelCalls === undefined || baselineSummary.modelCalls === undefined) {
+        addReason(
+          "missing_model_call_evidence",
+          "candidate or baseline model-call count is unknown; model-call increase cannot be verified",
+          "inconclusive",
+        );
+      } else if (baselineSummary.modelCalls > 0) {
+        const increase =
+          ((candidateSummary.modelCalls - baselineSummary.modelCalls) / baselineSummary.modelCalls) * 100;
+        if (increase > rules.maxModelCallsIncreasePct) {
+          addReason(
+            "model_call_increase_exceeded",
+            `candidate model calls increased ${increase.toFixed(1)}% over baseline`,
+            "blocker",
+          );
+        }
+      }
+    }
+    if (rules.maxToolCalls !== undefined && candidateSummary.toolCalls > rules.maxToolCalls) {
+      addReason(
+        "tool_call_budget_exceeded",
+        `candidate tool calls ${candidateSummary.toolCalls} exceed ${rules.maxToolCalls}`,
+        "blocker",
+      );
+    }
+    if (rules.maxTotalTokens !== undefined) {
+      if (candidateSummary.totalTokens === undefined) {
+        addReason(
+          "missing_token_evidence",
+          "candidate token count is unknown; a token budget cannot be verified",
+          "inconclusive",
+        );
+      } else if (candidateSummary.totalTokens > rules.maxTotalTokens) {
+        addReason(
+          "token_budget_exceeded",
+          `candidate total tokens ${candidateSummary.totalTokens} exceed ${rules.maxTotalTokens}`,
+          "blocker",
+        );
+      }
+    }
+    if (rules.maxTotalTokensIncreasePct !== undefined && baselineSummary) {
+      if (candidateSummary.totalTokens === undefined || baselineSummary.totalTokens === undefined) {
+        addReason(
+          "missing_token_evidence",
+          "candidate or baseline token count is unknown; token increase cannot be verified",
+          "inconclusive",
+        );
+      } else if (baselineSummary.totalTokens > 0) {
+        const increase =
+          ((candidateSummary.totalTokens - baselineSummary.totalTokens) / baselineSummary.totalTokens) * 100;
+        if (increase > rules.maxTotalTokensIncreasePct) {
+          addReason(
+            "token_increase_exceeded",
+            `candidate tokens increased ${increase.toFixed(1)}% over baseline`,
+            "blocker",
+          );
+        }
+      }
+    }
     if (rules.maxLatencyP50Ms !== undefined && candidateSummary.latencyP50Ms > rules.maxLatencyP50Ms) {
       addReason("latency_budget_exceeded", `candidate p50 latency ${candidateSummary.latencyP50Ms.toFixed(0)}ms exceeds ${rules.maxLatencyP50Ms}ms`, "blocker");
     }
@@ -579,6 +654,19 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
         `candidate mean score dropped ${(baselineSummary.meanScore - candidateSummary.meanScore).toFixed(3)} (max ${rules.maxScoreDrop})`,
         "blocker",
       );
+    }
+  }
+
+  if (rules.minTrialsPerCase !== undefined) {
+    for (const taskId of [...expectedCaseMap.keys()].sort()) {
+      const observed = candidateByTask.get(taskId)?.length ?? 0;
+      if (observed < rules.minTrialsPerCase) {
+        addReason(
+          "insufficient_trial_samples",
+          `case ${taskId} has ${observed} trial(s); at least ${rules.minTrialsPerCase} independent trials are required`,
+          "inconclusive",
+        );
+      }
     }
   }
 

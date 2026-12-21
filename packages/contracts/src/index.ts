@@ -213,6 +213,8 @@ export interface OutcomeStateGrader {
 export interface TranscriptLimitsGrader {
   type: "transcript_limits";
   maxTurns?: number;
+  /** Maximum actual provider model attempts; unavailable counts fail verification. */
+  maxModelCalls?: number;
   maxToolCalls?: number;
   maxTotalTokens?: number;
   maxLatencyMs?: number;
@@ -1079,6 +1081,13 @@ export interface AtifTraceDiff {
   firstDivergence?: { step: number; reason: string };
   argumentChanges: AtifArgumentChange[];
   observationChanges: Array<{ toolCallId: string; before?: string; after?: string }>;
+  /** Source format/kind of each side when produced through the common v1.8/v2 view. */
+  baselineSourceFormat?: string;
+  candidateSourceFormat?: string;
+  baselineSourceKind?: string;
+  candidateSourceKind?: string;
+  /** Cross-format, conversion-loss or incompatibility warnings for the comparison. */
+  warnings?: string[];
 }
 
 export function isJsonObject(value: unknown): value is JsonObject {

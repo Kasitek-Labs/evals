@@ -709,21 +709,35 @@ export interface AtifV2CaptureManifest {
 export interface AtifV2TrajectoryProjection {
   trajectoryId?: string;
   sessionId?: string;
+  parentTrajectoryId?: string;
+  parentReason?: string;
   status?: string;
   agentName?: string;
   agentVersion?: string;
   modelName?: string;
+  modelProvider?: string;
+  startTime?: string;
+  endTime?: string;
   steps: Array<{
     stepId: number;
     source: "system" | "user" | "agent";
+    timestamp?: string;
     text: string;
+    reasoning?: string;
+    modelName?: string;
+    eventIds?: string[];
     actions: Array<{
       actionId: string;
       name: string;
+      type?: string;
       arguments: JsonObject;
       output?: JsonValue;
       status: "ok" | "error";
       denied?: boolean;
+      eventIds?: string[];
+      startTime?: string;
+      endTime?: string;
+      canonical?: Record<string, unknown>;
     }>;
     metrics?: Record<string, unknown>;
     extensions?: Record<string, unknown>;
@@ -752,12 +766,17 @@ export function projectAtifV2Trajectory(
       const trajectory = ensure(record.trajectory_id, record.session_id);
       const data = record.trajectory;
       if (typeof data.status === "string") trajectory.status = data.status;
+      if (typeof data.parent_trajectory_id === "string") trajectory.parentTrajectoryId = data.parent_trajectory_id;
+      if (typeof data.parent_reason === "string") trajectory.parentReason = data.parent_reason;
+      if (typeof data.start_time === "string") trajectory.startTime = data.start_time;
+      if (typeof data.end_time === "string") trajectory.endTime = data.end_time;
       const agent = isRecord(data.agent) ? data.agent : undefined;
       if (agent) {
         if (typeof agent.name === "string") trajectory.agentName = agent.name;
         if (typeof agent.version === "string") trajectory.agentVersion = agent.version;
         const model = isRecord(agent.model) ? agent.model : undefined;
         if (model && typeof model.name === "string") trajectory.modelName = model.name;
+        if (model && typeof model.provider === "string") trajectory.modelProvider = model.provider;
       }
       if (isRecord(data.final_metrics)) trajectory.finalMetrics = data.final_metrics;
     } else if (record.type === "step") {
@@ -768,6 +787,17 @@ export function projectAtifV2Trajectory(
         .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
         .filter(Boolean)
         .join("");
+      const reasoning = content
+        .map((part) => {
+          if (!isRecord(part)) return "";
+          if (part.type === "reasoning" && isRecord(part.reasoning) && typeof part.reasoning.text === "string") {
+            return part.reasoning.text;
+          }
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n\n");
+      const stepModel = isRecord(step.model) ? step.model : undefined;
       const actions = (Array.isArray(step.actions) ? step.actions : []).map((rawAction) => {
         const action = isRecord(rawAction) ? rawAction : {};
         const actionId = typeof action.action_id === "string" ? action.action_id : "action";
@@ -790,16 +820,29 @@ export function projectAtifV2Trajectory(
         return {
           actionId,
           name: typeof action.name === "string" ? action.name : "tool",
+          ...(typeof action.type === "string" ? { type: action.type } : {}),
           arguments: isRecord(action.arguments) ? (action.arguments as JsonObject) : {},
           ...(output !== undefined ? { output } : {}),
           status: action.errored === true ? ("error" as const) : ("ok" as const),
           ...(denied ? { denied: true } : {}),
+          ...(Array.isArray(action.event_ids)
+            ? { eventIds: action.event_ids.filter((entry): entry is string => typeof entry === "string") }
+            : {}),
+          ...(typeof action.start_time === "string" ? { startTime: action.start_time } : {}),
+          ...(typeof action.end_time === "string" ? { endTime: action.end_time } : {}),
+          ...(isRecord(action.canonical) ? { canonical: action.canonical } : {}),
         };
       });
       trajectory.steps.push({
         stepId: typeof step.step_id === "number" ? step.step_id : trajectory.steps.length + 1,
         source: step.source === "system" || step.source === "user" ? step.source : "agent",
+        ...(typeof step.start_time === "string" ? { timestamp: step.start_time } : {}),
         text,
+        ...(reasoning ? { reasoning } : {}),
+        ...(stepModel && typeof stepModel.name === "string" ? { modelName: stepModel.name } : {}),
+        ...(Array.isArray(step.event_ids)
+          ? { eventIds: step.event_ids.filter((entry): entry is string => typeof entry === "string") }
+          : {}),
         actions,
         ...(isRecord(step.metrics) ? { metrics: step.metrics } : {}),
         ...(isRecord(step.extensions) ? { extensions: step.extensions } : {}),

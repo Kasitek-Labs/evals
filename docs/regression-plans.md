@@ -217,8 +217,20 @@ Default gate rules (`gateRules.version: "1.0"`):
 }
 ```
 
+Optional budget/reliability gate rules (non-negative; absent means unset):
+`maxModelCalls`, `maxModelCallsIncreasePct`, `maxToolCalls`, `maxTotalTokens`,
+`maxTotalTokensIncreasePct`, `maxLatencyP50Ms`, `maxLatencyP50IncreasePct`,
+`maxCostUsd`, `maxCostUsdIncreasePct`, and `minTrialsPerCase`. Unknown
+model/token/cost evidence for a configured budget returns `inconclusive`
+(`missing_*_evidence`) rather than passing; a sample count below
+`minTrialsPerCase` returns `inconclusive` (`insufficient_trial_samples`).
+Suite graders also support `transcript_limits` fields `maxModelCalls`,
+`maxTotalTokens`, `maxCostUsd`, and `maxToolCalls`; the grader fails when the
+limited metric is unavailable instead of treating unknown as zero.
+
 - **Fail** blocks release: behavioral regressions beyond thresholds, critical/mandatory failures,
-  security/hard-gate violations, failed grader/contamination, spend limit exceeded.
+  security/hard-gate violations, failed grader/contamination, spend limit exceeded, and
+  model/tool/token call budget exceedances.
 - **Inconclusive** blocks release: missing/incompatible baseline, missing setup, target outage,
   incomplete gradable coverage, cancelled/partial execution, unconfirmed flaky cases.
 - **Pass** requires sufficient gradable coverage and no blockers. A plan with an approved or

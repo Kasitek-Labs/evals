@@ -10,7 +10,7 @@ export function resolveGraderDimension(grader: GraderSpec): EvalDimension {
   }
   if (grader.type === "transcript_limits") {
     if (grader.maxLatencyMs !== undefined) return "latency";
-    if (grader.maxCostUsd !== undefined || grader.maxTotalTokens !== undefined || grader.maxToolCalls !== undefined) return "cost";
+    if (grader.maxCostUsd !== undefined || grader.maxTotalTokens !== undefined || grader.maxToolCalls !== undefined || grader.maxModelCalls !== undefined) return "cost";
     return "reasoning";
   }
   if (grader.type === "effect_receipts") return "security";
