@@ -361,7 +361,11 @@ function printSummary(summary: RunSummary): void {
   console.log(`  ${summary.totalTasks} tasks  ${summary.totalTrials} trials  pass@1 ${percent(summary.passAt1)}  pass@k ${percent(summary.passAtK)}  pass^k ${percent(summary.passPowerK)}`);
   console.log(`  score ${summary.meanScore.toFixed(3)}  hard gates ${summary.hardGateViolations}  p50 ${summary.latencyP50Ms}ms  p95 ${summary.latencyP95Ms}ms  model ${summary.modelCalls ?? "unknown"}  tools ${summary.toolCalls}  tokens ${summary.totalTokens ?? "unknown"}  cost ${summary.costUsd !== undefined ? `$${summary.costUsd.toFixed(4)}` : "unknown"}`);
   for (const task of summary.tasks) {
-    console.log(`  ${task.taskId}  ${task.passed}/${task.attempts}  pass@k ${percent(task.passAtK)}  hard ${task.hardGateViolations}  model ${task.modelCalls ?? "unknown"}  tools ${task.toolCalls}`);
+    const reliability = task.reliability;
+    const reliabilityLabel = reliability
+      ? `  flaky ${reliability.flaky}  latency ±${reliability.latencyMs.stdDev.toFixed(1)}ms${reliability.costUsd ? `  cost ±$${reliability.costUsd.stdDev.toFixed(4)}` : ""}`
+      : "";
+    console.log(`  ${task.taskId}  ${task.passed}/${task.attempts}  pass@k ${percent(task.passAtK)}  hard ${task.hardGateViolations}  model ${task.modelCalls ?? "unknown"}  tools ${task.toolCalls}${reliabilityLabel}`);
   }
 }
 

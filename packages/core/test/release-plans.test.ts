@@ -965,6 +965,53 @@ describe("gate verdicts", () => {
     }
   });
 
+  it("does not let retries inflate independent trial samples or flakiness", () => {
+    const plan = {
+      schemaVersion: "1.0" as const,
+      id: "retry-gate",
+      name: "Retry gate",
+      comparisonMode: "platform-release" as const,
+      profiles: [{ profileId: "agent-a", suites: ["suite-a"] }],
+      baselineSource: { mode: "none" as const },
+      target: { targetId: "fixture" },
+      gateRules: normalizeGateRules({ minTrialsPerCase: 2 }),
+      concurrency: 1,
+      repetitions: 2,
+      tags: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const passing = trialFor("run", "case-a", 1, true);
+    const passingRetry = trialFor("run", "case-a", 1, true);
+    const verdict = evaluateGate({
+      plan,
+      candidateTrials: [passing, passingRetry],
+      expectedCaseIds: ["case-a"],
+      expectedExecutions: 2,
+    });
+    expect(verdict.attempted).toBe(1);
+    expect(verdict.gradable).toBe(1);
+    expect(verdict.flaky).toEqual([]);
+    expect(verdict.reasons.map((reason) => reason.code)).toContain("insufficient_trial_samples");
+    expect(verdict.reasons.map((reason) => reason.code)).toContain("missing_evidence");
+    expect(verdict.verdict).toBe("inconclusive");
+
+    // A retry that passes after a graded failure keeps the failure and never
+    // creates a second sample or a flaky probability.
+    const failed = trialFor("run", "case-a", 1, false);
+    const failedRetry = trialFor("run", "case-a", 1, true);
+    const failedVerdict = evaluateGate({
+      plan: { ...plan, gateRules: normalizeGateRules({}) },
+      candidateTrials: [failed, failedRetry],
+      expectedCaseIds: ["case-a"],
+      expectedExecutions: 1,
+    });
+    expect(failedVerdict.attempted).toBe(1);
+    expect(failedVerdict.gradable).toBe(1);
+    expect(failedVerdict.flaky).toEqual([]);
+    expect(failedVerdict.verdict).toBe("fail");
+  });
+
   it("returns inconclusive for missing baselines, missing coverage, grader errors and cancellation", () => {
     const basePlan = {
       schemaVersion: "1.0" as const,

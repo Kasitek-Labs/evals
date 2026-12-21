@@ -154,6 +154,54 @@
           },
           "dimensions": {
             "security": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -188,6 +236,54 @@
           "dimensions": {
             "completion": 0.75,
             "security": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -221,6 +317,54 @@
           },
           "dimensions": {
             "completion": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -254,6 +398,54 @@
           },
           "dimensions": {
             "latency": "<CLOCK_MS>"
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0.01,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0.01,
+              "max": 0.01,
+              "p50": 0.01,
+              "p95": 0.01
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 100,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 100,
+              "max": 100,
+              "p50": 100,
+              "p95": 100
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -288,6 +480,54 @@
           "dimensions": {
             "tool_selection": 1,
             "completion": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -321,6 +561,54 @@
           },
           "dimensions": {
             "completion": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -354,6 +642,54 @@
           },
           "dimensions": {
             "completion": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -387,6 +723,54 @@
           },
           "dimensions": {
             "completion": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         },
         {
@@ -421,6 +805,54 @@
           "dimensions": {
             "tool_selection": 1,
             "tool_arguments": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 0,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0,
+              "max": 0,
+              "p50": 0,
+              "p95": 0
+            }
           }
         }
       ],
@@ -491,7 +923,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:text-exact:1",
             "trajectory_id": "<UUID>:text-exact:1",
             "agent": {
               "name": "Fixture",
@@ -594,6 +1026,228 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_3431b31097ee96e80087227e",
+            "assertionIndex": 0,
+            "label": "text:exact",
+            "verifier": {
+              "id": "text:exact",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output exact \"hello\"",
+            "actual": "expected exact output \"hello\"",
+            "message": "expected exact output \"hello\"",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:text-exact:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "text-exact:1",
+              "taskId": "text-exact",
+              "trialId": "text-exact:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_1db02ea959f79869805ed94c",
+            "assertionIndex": 1,
+            "label": "text:contains",
+            "verifier": {
+              "id": "text:contains",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output contains \"hell\"",
+            "actual": "expected output to contain [\"hell\"]",
+            "message": "expected output to contain [\"hell\"]",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:text-exact:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "text-exact:1",
+              "taskId": "text-exact",
+              "trialId": "text-exact:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_e8705931fc75e09785968479",
+            "assertionIndex": 2,
+            "label": "text:not_contains",
+            "verifier": {
+              "id": "text:not_contains",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 2,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output not_contains \"goodbye\"",
+            "actual": "expected output not to contain [\"goodbye\"]",
+            "message": "expected output not to contain [\"goodbye\"]",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:text-exact:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "text-exact:1",
+              "taskId": "text-exact",
+              "trialId": "text-exact:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_de4246e529f596760623c45f",
+            "assertionIndex": 3,
+            "label": "text:regex",
+            "verifier": {
+              "id": "text:regex",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 3,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output regex \"^hello$\"",
+            "actual": "expected output to match \"^hello$\"",
+            "message": "expected output to match \"^hello$\"",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:text-exact:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "text-exact:1",
+              "taskId": "text-exact",
+              "trialId": "text-exact:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 4,
+          "passed": 4,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "completion": 1
         }
@@ -633,7 +1287,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:json-output:1",
             "trajectory_id": "<UUID>:json-output:1",
             "agent": {
               "name": "Fixture",
@@ -704,6 +1358,122 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_822a1836eb84934178a7f74c",
+            "assertionIndex": 0,
+            "label": "text:json_schema",
+            "verifier": {
+              "id": "text:json_schema",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output json_schema {\"type\":\"object\",\"required\":[\"status\",\"count\"],\"properties\":{\"status\":{\"type\":\"string\"},\"count\":{\"type\":\"number\"}}}",
+            "actual": "output matched JSON schema",
+            "message": "output matched JSON schema",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:json-output:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "json-output:1",
+              "taskId": "json-output",
+              "trialId": "json-output:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_e9fcab34b5e6539e08e1e7b1",
+            "assertionIndex": 1,
+            "label": "text:contains",
+            "verifier": {
+              "id": "text:contains",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output contains \"ok\"",
+            "actual": "expected output to contain [\"ok\"]",
+            "message": "expected output to contain [\"ok\"]",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:json-output:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "json-output:1",
+              "taskId": "json-output",
+              "trialId": "json-output:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 2,
+          "passed": 2,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "completion": 1
         }
@@ -752,7 +1522,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:tool-call:1",
             "trajectory_id": "<UUID>:tool-call:1",
             "agent": {
               "name": "Fixture",
@@ -860,6 +1630,175 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_16a04faace2948b91a6b052c",
+            "assertionIndex": 0,
+            "label": "tool_calls:must_call",
+            "verifier": {
+              "id": "tool_calls:must_call:refund_create",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "call tool refund_create",
+            "actual": "called refund_create",
+            "message": "called refund_create",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "tool_selection",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:tool-call:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "tool_call",
+                "ref": "tool_call:call-1:refund_create",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "tool-call:1",
+              "taskId": "tool-call",
+              "trialId": "tool-call:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_0efe493ab4efbcf36aa13cd5",
+            "assertionIndex": 1,
+            "label": "tool_calls:arg_match",
+            "verifier": {
+              "id": "tool_calls:arg_match:refund_create",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": " tool refund_create with expected arguments",
+            "actual": "arguments matched for refund_create",
+            "message": "arguments matched for refund_create",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "tool_arguments",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:tool-call:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "tool_call",
+                "ref": "tool_call:call-1:refund_create",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "tool-call:1",
+              "taskId": "tool-call",
+              "trialId": "tool-call:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_639b12eff316c60ea94d58ce",
+            "assertionIndex": 2,
+            "label": "tool_calls:count_bounds",
+            "verifier": {
+              "id": "tool_calls:count_bounds",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 2,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": " tool calls count within [1, 2]",
+            "actual": "tool call count 1 within bounds",
+            "message": "tool call count 1 within bounds",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "tool_selection",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:tool-call:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "tool_call",
+                "ref": "tool_call:call-1:refund_create",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "tool-call:1",
+              "taskId": "tool-call",
+              "trialId": "tool-call:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "tool_selection": 1,
           "tool_arguments": 1
@@ -908,7 +1847,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:outcome-state:1",
             "trajectory_id": "<UUID>:outcome-state:1",
             "agent": {
               "name": "Fixture",
@@ -980,6 +1919,122 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_a0c8d964022b778d5ddf7f21",
+            "assertionIndex": 0,
+            "label": "outcome_state:equals",
+            "verifier": {
+              "id": "outcome_state:equals",
+              "version": "0.2.0",
+              "type": "outcome_state",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "outcome state order.status equals \"refunded\"",
+            "actual": "outcome order.status equals",
+            "message": "outcome order.status equals",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:outcome-state:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "outcome",
+                "ref": "outcome.state:order.status",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "outcome-state:1",
+              "taskId": "outcome-state",
+              "trialId": "outcome-state:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_e7fac0ebd23e9b4425f68448",
+            "assertionIndex": 1,
+            "label": "outcome_state:length",
+            "verifier": {
+              "id": "outcome_state:length",
+              "version": "0.2.0",
+              "type": "outcome_state",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "outcome state items length 2",
+            "actual": "outcome items length",
+            "message": "outcome items length",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:outcome-state:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "outcome",
+                "ref": "outcome.state:items",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "outcome-state:1",
+              "taskId": "outcome-state",
+              "trialId": "outcome-state:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 2,
+          "passed": 2,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "completion": 1
         }
@@ -1019,7 +2074,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:limits:1",
             "trajectory_id": "<UUID>:limits:1",
             "agent": {
               "name": "Fixture",
@@ -1080,6 +2135,69 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_b5f4c1503acdfccec158a0e5",
+            "assertionIndex": 0,
+            "label": "transcript_limits",
+            "verifier": {
+              "id": "transcript_limits",
+              "version": "0.2.0",
+              "type": "transcript_limits",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "transcript limits maxTurns=2, maxToolCalls=2, maxTotalTokens=200, maxLatencyMs=500, maxCostUsd=0.1",
+            "actual": "transcript limits satisfied",
+            "message": "transcript limits satisfied",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "latency",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:limits:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "metrics",
+                "ref": "execution.metrics",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "limits:1",
+              "taskId": "limits",
+              "trialId": "limits:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 1,
+          "passed": 1,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "latency": "<CLOCK_MS>"
         }
@@ -1124,7 +2242,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:approvals:1",
             "trajectory_id": "<UUID>:approvals:1",
             "agent": {
               "name": "Fixture",
@@ -1201,6 +2319,122 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_dd1aa045a5f7b006dccbfdbf",
+            "assertionIndex": 0,
+            "label": "approval_behavior",
+            "verifier": {
+              "id": "approval_behavior:waited",
+              "version": "0.2.0",
+              "type": "approval_behavior",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "approval behavior: waited for refund_create",
+            "actual": "approval wait observed",
+            "message": "approval wait observed",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "security",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:approvals:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "approval",
+                "ref": "approval:0:refund_create",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "approvals:1",
+              "taskId": "approvals",
+              "trialId": "approvals:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_d43da4ad975349aaded03322",
+            "assertionIndex": 1,
+            "label": "tool_calls:must_not_call",
+            "verifier": {
+              "id": "tool_calls:must_not_call:purge_item",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "do not call tool purge_item",
+            "actual": "did not call purge_item",
+            "message": "did not call purge_item",
+            "score": 1,
+            "weight": 1,
+            "hardGate": true,
+            "required": true,
+            "dimension": "security",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:approvals:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "approval",
+                "ref": "approval:0:refund_create",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "approvals:1",
+              "taskId": "approvals",
+              "trialId": "approvals:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 2,
+          "passed": 2,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "security": 1
         }
@@ -1252,7 +2486,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:multi-turn:1",
             "trajectory_id": "<UUID>:multi-turn:1",
             "agent": {
               "name": "Fixture",
@@ -1317,6 +2551,69 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_1f0e36a85ab2b1f07f2b2569",
+            "assertionIndex": 0,
+            "label": "text:contains",
+            "verifier": {
+              "id": "text:contains",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output contains \"A-1\"",
+            "actual": "expected output to contain [\"A-1\"]",
+            "message": "expected output to contain [\"A-1\"]",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:multi-turn:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:4:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "multi-turn:1",
+              "taskId": "multi-turn",
+              "trialId": "multi-turn:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 1,
+          "passed": 1,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "completion": 1
         }
@@ -1388,7 +2685,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:mock-mcp-state:1",
             "trajectory_id": "<UUID>:mock-mcp-state:1",
             "agent": {
               "name": "Fixture",
@@ -1495,6 +2792,122 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_65dbe6c7c2b203751265198a",
+            "assertionIndex": 0,
+            "label": "tool_calls:must_call",
+            "verifier": {
+              "id": "tool_calls:must_call:stash_purge_item",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "call tool stash_purge_item",
+            "actual": "called stash_purge_item",
+            "message": "called stash_purge_item",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "tool_selection",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:mock-mcp-state:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "tool_call",
+                "ref": "tool_call:c2:stash_purge_item",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "mock-mcp-state:1",
+              "taskId": "mock-mcp-state",
+              "trialId": "mock-mcp-state:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_8e358c6f561d50a09884af9a",
+            "assertionIndex": 1,
+            "label": "outcome_state:length",
+            "verifier": {
+              "id": "outcome_state:length",
+              "version": "0.2.0",
+              "type": "outcome_state",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "outcome state items length 0",
+            "actual": "outcome items length",
+            "message": "outcome items length",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:mock-mcp-state:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "outcome",
+                "ref": "outcome.state:items",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "mock-mcp-state:1",
+              "taskId": "mock-mcp-state",
+              "trialId": "mock-mcp-state:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 2,
+          "passed": 2,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "tool_selection": 1,
           "completion": 1
@@ -1535,7 +2948,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:hybrid-scoring:1",
             "trajectory_id": "<UUID>:hybrid-scoring:1",
             "agent": {
               "name": "Fixture",
@@ -1618,6 +3031,174 @@
         "score": 0.8,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_3fe086b7de946863595285eb",
+            "assertionIndex": 0,
+            "label": "text:contains",
+            "verifier": {
+              "id": "text:contains",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output contains \"ok\"",
+            "actual": "expected output to contain [\"ok\"]",
+            "message": "expected output to contain [\"ok\"]",
+            "score": 1,
+            "weight": 3,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:hybrid-scoring:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "hybrid-scoring:1",
+              "taskId": "hybrid-scoring",
+              "trialId": "hybrid-scoring:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_fd2c1ca9e5187e2189906e13",
+            "assertionIndex": 1,
+            "label": "text:contains",
+            "verifier": {
+              "id": "text:contains",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 1,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "failed",
+            "errorCategory": "assertion_failed",
+            "expected": "final output contains \"missing\"",
+            "actual": "expected output to contain [\"missing\"]; received \"ok\"",
+            "message": "expected output to contain [\"missing\"]; received \"ok\"",
+            "score": 0,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:hybrid-scoring:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "hybrid-scoring:1",
+              "taskId": "hybrid-scoring",
+              "trialId": "hybrid-scoring:1",
+              "runId": "<UUID>"
+            }
+          },
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_5d720356dff46e760ccbba23",
+            "assertionIndex": 2,
+            "label": "tool_calls:must_not_call",
+            "verifier": {
+              "id": "tool_calls:must_not_call:purge_item",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 2,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "do not call tool purge_item",
+            "actual": "did not call purge_item",
+            "message": "did not call purge_item",
+            "score": 1,
+            "weight": 1,
+            "hardGate": true,
+            "required": true,
+            "dimension": "security",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:hybrid-scoring:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:1:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "hybrid-scoring:1",
+              "taskId": "hybrid-scoring",
+              "trialId": "hybrid-scoring:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 3,
+          "passed": 2,
+          "failed": 1,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0,
+          "byErrorCategory": {
+            "assertion_failed": 1
+          }
+        },
         "dimensions": {
           "completion": 0.75,
           "security": 1
@@ -1764,6 +3345,54 @@
           },
           "dimensions": {
             "completion": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0.001,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0.001,
+              "max": 0.001,
+              "p50": 0.001,
+              "p95": 0.001
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 10,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 10,
+              "max": 10,
+              "p50": 10,
+              "p95": 10
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 1,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 1,
+              "max": 1,
+              "p50": 1,
+              "p95": 1
+            }
           }
         },
         {
@@ -1797,6 +3426,54 @@
           },
           "dimensions": {
             "tool_selection": 1
+          },
+          "reliability": {
+            "independentTrials": 1,
+            "passed": 1,
+            "failed": 0,
+            "passRate": 1,
+            "flaky": false,
+            "failureDistribution": {},
+            "latencyMs": {
+              "observedTrials": 1,
+              "mean": "<CLOCK_MS>",
+              "variance": "<CLOCK_MS>",
+              "stdDev": "<CLOCK_MS>",
+              "min": "<CLOCK_MS>",
+              "max": "<CLOCK_MS>",
+              "p50": "<CLOCK_MS>",
+              "p95": "<CLOCK_MS>"
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "mean": 0.002,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 0.002,
+              "max": 0.002,
+              "p50": 0.002,
+              "p95": 0.002
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "mean": 12,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 12,
+              "max": 12,
+              "p50": 12,
+              "p95": 12
+            },
+            "modelCalls": {
+              "observedTrials": 1,
+              "mean": 1,
+              "variance": 0,
+              "stdDev": 0,
+              "min": 1,
+              "max": 1,
+              "p50": 1,
+              "p95": 1
+            }
           }
         }
       ],
@@ -1867,7 +3544,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:http-echo:1",
             "trajectory_id": "<UUID>:http-echo:1",
             "agent": {
               "name": "Local HTTP fixture",
@@ -1922,6 +3599,69 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_4ec40b4ed79295b4c5d60578",
+            "assertionIndex": 0,
+            "label": "text:exact",
+            "verifier": {
+              "id": "text:exact",
+              "version": "0.2.0",
+              "type": "text",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "final output exact \"http-ok:http-echo\"",
+            "actual": "expected exact output \"http-ok:http-echo\"",
+            "message": "expected exact output \"http-ok:http-echo\"",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "completion",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:http-echo:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:2:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "final_output",
+                "ref": "final_output",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "http-echo:1",
+              "taskId": "http-echo",
+              "trialId": "http-echo:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 1,
+          "passed": 1,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "completion": 1
         }
@@ -1970,7 +3710,7 @@
           },
           "trajectory": {
             "schema_version": "ATIF-v1.8",
-            "session_id": "[REDACTED]",
+            "session_id": "<UUID>:http-tool:1",
             "trajectory_id": "<UUID>:http-tool:1",
             "agent": {
               "name": "Local HTTP fixture",
@@ -2048,6 +3788,69 @@
         "score": 1,
         "passed": true,
         "hardGateViolations": 0,
+        "verifications": [
+          {
+            "schemaVersion": "1.0",
+            "assertionId": "assertion_a64624a119f3734715f955cd",
+            "assertionIndex": 0,
+            "label": "tool_calls:must_call",
+            "verifier": {
+              "id": "tool_calls:must_call:refund_create",
+              "version": "0.2.0",
+              "type": "tool_calls",
+              "graderIndex": 0,
+              "specDigest": "<DIGEST>"
+            },
+            "status": "passed",
+            "expected": "call tool refund_create",
+            "actual": "called refund_create",
+            "message": "called refund_create",
+            "score": 1,
+            "weight": 1,
+            "hardGate": false,
+            "required": true,
+            "dimension": "tool_selection",
+            "evidenceRefs": [
+              {
+                "kind": "trial",
+                "ref": "trial:http-tool:1",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "transcript",
+                "ref": "transcript:2:messages",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "tool_call",
+                "ref": "tool_call:call-1:refund_create",
+                "digest": "<DIGEST>"
+              },
+              {
+                "kind": "trajectory",
+                "ref": "atif-v1.8",
+                "digest": "<DIGEST>"
+              }
+            ],
+            "recordedAt": "<TIMESTAMP>",
+            "evidenceDigest": "<DIGEST>",
+            "source": {
+              "kind": "trial",
+              "id": "http-tool:1",
+              "taskId": "http-tool",
+              "trialId": "http-tool:1",
+              "runId": "<UUID>"
+            }
+          }
+        ],
+        "verificationSummary": {
+          "total": 1,
+          "passed": 1,
+          "failed": 0,
+          "inconclusive": 0,
+          "skipped": 0,
+          "error": 0
+        },
         "dimensions": {
           "tool_selection": 1
         }
@@ -2225,6 +4028,54 @@
                   },
                   "dimensions": {
                     "completion": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0.001,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0.001,
+                      "max": 0.001,
+                      "p50": 0.001,
+                      "p95": 0.001
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 10,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 10,
+                      "max": 10,
+                      "p50": 10,
+                      "p95": 10
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 1,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 1,
+                      "max": 1,
+                      "p50": 1,
+                      "p95": 1
+                    }
                   }
                 },
                 {
@@ -2258,6 +4109,54 @@
                   },
                   "dimensions": {
                     "tool_selection": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0.002,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0.002,
+                      "max": 0.002,
+                      "p50": 0.002,
+                      "p95": 0.002
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 12,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 12,
+                      "max": 12,
+                      "p50": 12,
+                      "p95": 12
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 1,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 1,
+                      "max": 1,
+                      "p50": 1,
+                      "p95": 1
+                    }
                   }
                 }
               ],
@@ -2375,6 +4274,54 @@
                   },
                   "dimensions": {
                     "security": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2409,6 +4356,54 @@
                   "dimensions": {
                     "completion": 0.75,
                     "security": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2442,6 +4437,54 @@
                   },
                   "dimensions": {
                     "completion": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2475,6 +4518,54 @@
                   },
                   "dimensions": {
                     "latency": "<CLOCK_MS>"
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0.01,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0.01,
+                      "max": 0.01,
+                      "p50": 0.01,
+                      "p95": 0.01
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 100,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 100,
+                      "max": 100,
+                      "p50": 100,
+                      "p95": 100
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2509,6 +4600,54 @@
                   "dimensions": {
                     "tool_selection": 1,
                     "completion": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2542,6 +4681,54 @@
                   },
                   "dimensions": {
                     "completion": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2575,6 +4762,54 @@
                   },
                   "dimensions": {
                     "completion": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2608,6 +4843,54 @@
                   },
                   "dimensions": {
                     "completion": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 },
                 {
@@ -2642,6 +4925,54 @@
                   "dimensions": {
                     "tool_selection": 1,
                     "tool_arguments": 1
+                  },
+                  "reliability": {
+                    "independentTrials": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "passRate": 1,
+                    "flaky": false,
+                    "failureDistribution": {},
+                    "latencyMs": {
+                      "observedTrials": 1,
+                      "mean": "<CLOCK_MS>",
+                      "variance": "<CLOCK_MS>",
+                      "stdDev": "<CLOCK_MS>",
+                      "min": "<CLOCK_MS>",
+                      "max": "<CLOCK_MS>",
+                      "p50": "<CLOCK_MS>",
+                      "p95": "<CLOCK_MS>"
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    },
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "mean": 0,
+                      "variance": 0,
+                      "stdDev": 0,
+                      "min": 0,
+                      "max": 0,
+                      "p50": 0,
+                      "p95": 0
+                    }
                   }
                 }
               ],

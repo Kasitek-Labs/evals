@@ -12,6 +12,7 @@ import type {
 } from "@kasitek/evals-contracts";
 import { compareControlManifests, suiteCaseDiff } from "./manifest.js";
 import { normalizeGateRules } from "./regression-plans.js";
+import { dedupeTrialRetries } from "./stats.js";
 
 function isInfra(trial: TrialResult): boolean {
   return trial.failureCategory === "infra_error";
@@ -81,8 +82,10 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
     ...(input.plan?.gateRules ?? {}),
     ...(input.rules ?? {}),
   });
-  const candidateTrials = input.candidateTrials ?? [];
-  const baselineTrials = input.baselineTrials ?? [];
+  // Retries of a logical trial never inflate attempts, coverage, flaky
+  // probabilities or minimum independent sample checks.
+  const candidateTrials = dedupeTrialRetries(input.candidateTrials ?? []);
+  const baselineTrials = dedupeTrialRetries(input.baselineTrials ?? []);
   const control = input.candidateRun?.manifest.control ?? input.baselineRun?.manifest.control;
   const profileId = input.profileId ?? control?.profileId ?? input.candidateRun?.profileId;
   const suiteId = input.suiteId ?? control?.suiteId ?? input.candidateRun?.suiteId;
