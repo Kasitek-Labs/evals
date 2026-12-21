@@ -402,6 +402,7 @@ export class AgentServerTargetAdapter implements TargetAdapter {
     let status: TrialExecution["status"] = "completed";
     let error: string | undefined;
     let resolvedModel = this.config.model || agentSnapshot.model;
+    const externalRunIds: string[] = [];
     if (agentSnapshot.instructions) {
       atifSteps.push({
         step_id: 0,
@@ -412,6 +413,10 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       });
     }
 
+    const clientOptions = jsonObject(this.config.options);
+    const sessionTitle = asString(clientOptions.sessionTitle);
+    const memoryTemporary = clientOptions.memoryTemporary === true;
+    const idempotencyKeyPrefix = asString(clientOptions.idempotencyKeyPrefix);
     const session = await this.request(
       "/v1/sessions",
       {
@@ -419,6 +424,8 @@ export class AgentServerTargetAdapter implements TargetAdapter {
         body: JSON.stringify({
           ...(this.config.deploymentId ? { deploymentId: this.config.deploymentId } : { agentId: this.config.agentId }),
           ...(this.config.model ? { model: this.config.model } : {}),
+          ...(sessionTitle ? { title: sessionTitle } : {}),
+          ...(memoryTemporary ? { memoryTemporary: true } : {}),
         }),
       },
       context.signal,
@@ -438,12 +445,17 @@ export class AgentServerTargetAdapter implements TargetAdapter {
         `/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
         {
           method: "POST",
-          body: JSON.stringify({ content: turn.content, ...(this.config.model ? { model: this.config.model } : {}) }),
+          body: JSON.stringify({
+            content: turn.content,
+            ...(this.config.model ? { model: this.config.model } : {}),
+            ...(idempotencyKeyPrefix ? { idempotencyKey: `${idempotencyKeyPrefix}:turn:${turnIndex}` } : {}),
+          }),
         },
         context.signal,
       );
       const runId = asString(getPath(message.payload, "runId") ?? getPath(message.payload, "run.id"));
       if (!runId) throw new Error("KasiTek server did not return a run id");
+      externalRunIds.push(runId);
       if (turn.action === "cancel") {
         await sleep(100);
         await this.request(`/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: JSON.stringify({ reason: "eval cancel turn" }) }, context.signal);
@@ -979,6 +991,12 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       environmentOutcome: { state: {}, sideEffects: [] },
       trajectory,
       atifV2,
+      externalExecution: {
+        provider: "nexus-agent-server",
+        sessionId,
+        sessionIds: [sessionId],
+        runIds: externalRunIds,
+      },
       ...(error ? { error } : {}),
     };
   }

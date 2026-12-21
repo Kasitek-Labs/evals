@@ -315,7 +315,9 @@ apiKey: "\${API_KEY}"
         },
       },
     ];
-    const { baseUrl } = await listen((request, response) => {
+    const sessionRequests: Array<Record<string, unknown>> = [];
+    const messageRequests: Array<Record<string, unknown>> = [];
+    const { baseUrl } = await listen((request, response, body) => {
       const url = request.url ?? "/";
       if (url === "/health") return json(response, 200, { status: "ok" });
       if (url === "/v1/agents/agent-1") {
@@ -325,8 +327,14 @@ apiKey: "\${API_KEY}"
           deployments: [],
         });
       }
-      if (url === "/v1/sessions" && request.method === "POST") return json(response, 200, { sessionId: "s1" });
-      if (url === "/v1/sessions/s1/messages" && request.method === "POST") return json(response, 200, { runId: "r1" });
+      if (url === "/v1/sessions" && request.method === "POST") {
+        sessionRequests.push(JSON.parse(body || "{}") as Record<string, unknown>);
+        return json(response, 200, { sessionId: "s1" });
+      }
+      if (url === "/v1/sessions/s1/messages" && request.method === "POST") {
+        messageRequests.push(JSON.parse(body || "{}") as Record<string, unknown>);
+        return json(response, 200, { runId: "r1" });
+      }
       if (url === "/v1/runs/r1") {
         return json(response, 200, {
           run: { id: "r1", status: "completed", output: { output: "hello from server" } },
@@ -353,9 +361,33 @@ apiKey: "\${API_KEY}"
       }
       return json(response, 404, { error: { message: `unexpected ${url}` } });
     });
-    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const config = base("agent-server", {
+      baseUrl,
+      apiKey: "test",
+      agentId: "agent-1",
+      options: {
+        sessionTitle: "spectra:trial:trial-123",
+        memoryTemporary: true,
+        idempotencyKeyPrefix: "spectra:trial:trial-123",
+      },
+    });
     const execution = await new AgentServerTargetAdapter(config).runTrial(task(), await context(config));
     expect(execution.status).toBe("completed");
+    expect(sessionRequests[0]).toMatchObject({
+      agentId: "agent-1",
+      title: "spectra:trial:trial-123",
+      memoryTemporary: true,
+    });
+    expect(messageRequests[0]).toMatchObject({
+      content: "say hello",
+      idempotencyKey: "spectra:trial:trial-123:turn:0",
+    });
+    expect(execution.externalExecution).toEqual({
+      provider: "nexus-agent-server",
+      sessionId: "s1",
+      sessionIds: ["s1"],
+      runIds: ["r1"],
+    });
     expect(execution.metrics.modelCalls).toBe(3);
     expect(execution.metrics.inputTokens).toBe(120);
     expect(execution.metrics.outputTokens).toBe(30);

@@ -448,6 +448,13 @@ export interface TrialExecution {
   trajectory?: import("./atif.js").AtifTrajectory;
   /** ATIF v2 evidence documents captured from a native runtime or explicit conversion. */
   atifV2?: import("./atif-v2.js").AtifV2Evidence;
+  /** Retained external execution identifiers (session/run IDs) for correlation. */
+  externalExecution?: {
+    provider?: string;
+    sessionId?: string;
+    sessionIds?: string[];
+    runIds?: string[];
+  };
   error?: string;
   /** Environment cleanup failures remaining after one host retry (EVL-10). */
   cleanupFailures?: string[];
