@@ -238,9 +238,19 @@ rewriting evidence.
 - Existing `approval_behavior` and `effect_receipts` graders cover
   approval-before-write, verified outcome receipts, duplicate/extra committed
   effects, actor/workspace boundaries and handoff narrowing; `tool_calls`
-  covers required/forbidden/argument/count assertions. Repeated-trial
-  reliability is available through plan repetitions/confirmation plus
-  `minTrialsPerCase`.
+  covers required/forbidden/argument/count assertions. Each grader assertion
+  is also projected into a separate `VerifierAssertionResult` carrying verifier
+  version/spec digest, expected/actual condition, immutable evidence references
+  and an error category that distinguishes assertion failure from permission,
+  interruption, unavailable evidence and verifier error; see
+  [Verification assertions and reliability](verification-and-reliability.md).
+- Repeated-trial reliability is available through plan repetitions/confirmation
+  plus `minTrialsPerCase`; `TaskSummary.reliability` reports pass frequency,
+  flakiness, failure distribution and latency/cost/token/model-call variance
+  over independent logical trials. Retries of the same `trialId` never inflate
+  sample counts, gate coverage or `minTrialsPerCase`, and offline regrading
+  from immutable trial/recording evidence produces fresh per-assertion
+  verifier results without invoking a target.
 
 ### Reproducible over-call blocking example
 

@@ -224,9 +224,14 @@ Optional budget/reliability gate rules (non-negative; absent means unset):
 model/token/cost evidence for a configured budget returns `inconclusive`
 (`missing_*_evidence`) rather than passing; a sample count below
 `minTrialsPerCase` returns `inconclusive` (`insufficient_trial_samples`).
-Suite graders also support `transcript_limits` fields `maxModelCalls`,
-`maxTotalTokens`, `maxCostUsd`, and `maxToolCalls`; the grader fails when the
-limited metric is unavailable instead of treating unknown as zero.
+Retries of the same logical `trialId` are collapsed before coverage, flaky and
+sample-count checks, so a retry can never satisfy `minTrialsPerCase` or replace
+a graded failure. Suite graders also support `transcript_limits` fields
+`maxModelCalls`, `maxTotalTokens`, `maxCostUsd`, and `maxToolCalls`; the grader
+fails when the limited metric is unavailable instead of treating unknown as
+zero, and the per-assertion verifier result records that condition as
+`inconclusive` / `unavailable_evidence`. Reliability statistics are documented
+in [Verification assertions and reliability](verification-and-reliability.md).
 
 - **Fail** blocks release: behavioral regressions beyond thresholds, critical/mandatory failures,
   security/hard-gate violations, failed grader/contamination, spend limit exceeded, and
