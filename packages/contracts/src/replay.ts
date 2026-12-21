@@ -1,4 +1,5 @@
 import type { GraderResult, TrialExecution } from "./index.js";
+import type { VerifierAssertionResult } from "./verification.js";
 
 /** One recorded tool call bound by normalized name+argument digest (EVL-11). */
 export interface RecordingCallBinding {
@@ -39,6 +40,8 @@ export interface RegradeEvidence {
   sourceDigest: string;
   fixtureRevision: string;
   grades: GraderResult[];
+  /** Independent per-assertion verifier results from the recorded evidence. */
+  verifications: VerifierAssertionResult[];
   score: number;
   passed: boolean;
   hardGateViolations: number;

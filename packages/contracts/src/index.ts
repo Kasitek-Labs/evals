@@ -1,6 +1,8 @@
 import type { PlanWarning } from "./capabilities.js";
 import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
 import type { ProfileConnectionBinding, ProfileConnectionRequirement } from "./connections.js";
+import type { VerifierAssertionResult } from "./verification.js";
+import type { ReliabilitySummary } from "./reliability.js";
 export * from "./environment-host.js";
 
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
@@ -460,6 +462,16 @@ export interface TrialExecution {
   cleanupFailures?: string[];
 }
 
+export interface VerifierSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  inconclusive: number;
+  skipped: number;
+  error: number;
+  byErrorCategory?: Partial<Record<string, number>>;
+}
+
 export interface GraderResult {
   graderIndex: number;
   type: GraderSpec["type"];
@@ -493,6 +505,10 @@ export interface TrialResult {
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureCategory?: FailureCategory;
   error?: string;
+  /** Independent per-assertion verifier results derived from immutable evidence. */
+  verifications?: VerifierAssertionResult[];
+  /** Compact rollup of verifications; optional for older evidence. */
+  verificationSummary?: VerifierSummary;
 }
 
 /** Observed-vs-eligible denominators for metric aggregates (EVL-143). */
@@ -523,6 +539,8 @@ export interface TaskSummary {
   metricCoverage?: MetricCoverage;
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureBuckets?: Partial<Record<FailureCategory, number>>;
+  /** Repeated-trial pass frequency, flakiness and latency/cost variance. */
+  reliability?: ReliabilitySummary;
 }
 
 export interface RunSummary {
@@ -1115,3 +1133,5 @@ export * from "./qualification.js";
 export * from "./environments.js";
 export * from "./connections.js";
 export * from "./release.js";
+export * from "./verification.js";
+export * from "./reliability.js";

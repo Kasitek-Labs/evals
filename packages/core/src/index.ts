@@ -67,3 +67,4 @@ export * from "./hosted-host-protocol.js";
 export * from "./connected-environment-adapter.js";
 export * from "./environment-execution.js";
 export * from "./plan-environment.js";
+export * from "./verification.js";

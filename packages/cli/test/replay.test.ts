@@ -83,6 +83,18 @@ describe("evals replay CLI (EVL-11)", () => {
     expect(await main(["replay", "regrade", recordingPath, "--suite", suitePath, "--out", evidencePath, "--json"])).toBe(0);
     const evidence = jsonLogs().data;
     expect(evidence.passed).toBe(true);
+    expect(evidence.verifications).toHaveLength(2);
+    expect(evidence.verifications[0]).toMatchObject({
+      schemaVersion: "1.0",
+      status: "passed",
+      expected: expect.stringContaining("final output contains"),
+      verifier: expect.objectContaining({ version: "0.2.0", type: "text" }),
+      source: expect.objectContaining({ kind: "recording", id: recording.recordingId }),
+    });
+    expect(evidence.verifications[1]).toMatchObject({
+      status: "passed",
+      source: expect.objectContaining({ kind: "recording", id: recording.recordingId }),
+    });
     expect(await readFile(recordingPath, "utf8")).toBe(recordingBefore);
 
     // A stricter suite regrades to failed evidence; prior evidence is untouched.
@@ -91,6 +103,10 @@ describe("evals replay CLI (EVL-11)", () => {
     // Turns are unchanged, so regrade remains usable under the stricter grader.
     expect(await main(["replay", "regrade", recordingPath, "--suite", stricterPath, "--json"])).toBe(0);
     expect(jsonLogs().data.passed).toBe(false);
+    expect(jsonLogs().data.verifications[0]).toMatchObject({
+      status: "failed",
+      errorCategory: "assertion_failed",
+    });
     expect(JSON.parse(await readFile(evidencePath, "utf8")).passed).toBe(true);
 
     const replayBundle = join(dir, "replay-bundle");

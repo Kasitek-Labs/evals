@@ -35,6 +35,13 @@ import {
   type ExecutionMode,
 } from "@kasitek/evals-contracts";
 import { gradeTrial, type GradeSummary } from "./grader.js";
+import {
+  buildVerifierAssertions,
+  redactClone,
+  summarizeVerifications,
+  verifierFailureForHarnessError,
+  type VerificationSource,
+} from "./verification.js";
 import { gradeTrialWithJudge } from "./judge.js";
 import { redactValue } from "./redaction.js";
 import { summarizeRun } from "./stats.js";
@@ -566,8 +573,40 @@ function makeTrialResult(input: {
   execution: TrialExecution;
   graded: GradeSummary | undefined;
   graderError?: string;
+  redact?: (value: unknown) => unknown;
 }): TrialResult {
   const { runId, task, trial, startedAt, completedAt, execution, graded, graderError } = input;
+  const trialId = `${task.id}:${trial}`;
+  const verificationSource: VerificationSource = {
+    kind: "trial",
+    id: trialId,
+    taskId: task.id,
+    trialId,
+    runId,
+  };
+  const rawVerifications = graded
+    ? buildVerifierAssertions({
+        task,
+        execution,
+        grades: graded.results,
+        now: completedAt,
+        source: verificationSource,
+      })
+    : graderError
+      ? [
+          verifierFailureForHarnessError({
+            task,
+            execution,
+            error: graderError,
+            now: completedAt,
+            source: verificationSource,
+          }),
+        ]
+      : [];
+  const sanitize = input.redact ?? ((value: unknown) => value);
+  const verifications = rawVerifications.map(
+    (entry) => sanitize(redactClone(entry)) as unknown as NonNullable<TrialResult["verifications"]>[number],
+  );
   const trialResult: TrialResult = {
     runId,
     taskId: task.id,
@@ -583,6 +622,8 @@ function makeTrialResult(input: {
     score: graded?.score ?? 0,
     passed: graded?.passed ?? false,
     hardGateViolations: graded?.hardGateViolations ?? 0,
+    ...(verifications.length > 0 ? { verifications } : {}),
+    ...(verifications.length > 0 ? { verificationSummary: summarizeVerifications(verifications) } : {}),
     ...(graderError ? { error: graderError } : execution.error ? { error: execution.error } : {}),
   };
   if (graded) trialResult.dimensions = trialDimensions(graded.results);
@@ -720,6 +761,7 @@ export async function executeTrial(plan: FrozenPlan, key: TrialKey, host: TrialH
     execution: safeExecution,
     graded,
     graderError,
+    redact,
   });
   trial.targetId = host.target.id;
   await host.evidenceSink.recordTrial(trial);
