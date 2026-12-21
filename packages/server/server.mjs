@@ -916,6 +916,8 @@ export function createEvalsServer(options = {}) {
   const root = resolve(options.root ?? DEFAULT_DATA_DIR);
   const resultsDir = join(root, "results");
   const runs = options.runs ?? RUNS;
+  const otlpSecret = process.env.EVALS_OTLP_SECRET || randomBytes(32).toString("hex");
+  const otlpIngestor = new core.OtlpTraceIngestor({ secret: otlpSecret });
   if (options.cliPath) cliScriptOverride = options.cliPath;
   let storePromise;
   const getStore = () => {
@@ -956,12 +958,99 @@ export function createEvalsServer(options = {}) {
     const authToken = process.env.EVALS_API_TOKEN ?? process.env.EVALS_UI_TOKEN;
     const authUrl = new URL(request.url ?? "/", "http://127.0.0.1");
     if (authToken && authUrl.pathname.startsWith("/api/") && !authUrl.pathname.startsWith("/api/health")
+      && authUrl.pathname !== "/api/otlp/v1/traces"
       && request.headers.authorization !== `Bearer ${authToken}`
       && authUrl.searchParams.get("token") !== authToken) {
       return send(response, 401, { error: "unauthorized" });
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     try {
+      if (url.pathname === "/api/otlp/scopes" && request.method === "POST") {
+        const input = await body(request);
+        if (!input || typeof input !== "object" || Array.isArray(input)) {
+          throw Object.assign(new Error("OTLP scope request must be a JSON object"), { statusCode: 400 });
+        }
+        const text = (key) => typeof input[key] === "string" && input[key].trim() ? input[key].trim() : undefined;
+        const trialValue = input.trial === undefined ? undefined : Number(input.trial);
+        const ttlValue = input.ttlMs === undefined ? undefined : Number(input.ttlMs);
+        if (input.trial !== undefined && (!Number.isInteger(trialValue) || trialValue < 1)) {
+          throw Object.assign(new Error("trial must be a positive integer"), { statusCode: 400 });
+        }
+        if (input.ttlMs !== undefined && (!Number.isFinite(ttlValue) || ttlValue <= 0)) {
+          throw Object.assign(new Error("ttlMs must be a positive number"), { statusCode: 400 });
+        }
+        const issued = otlpIngestor.issueScopeToken({
+          workspaceId: text("workspaceId") ?? "local",
+          ...(text("trialKey") ? { trialKey: text("trialKey") } : {}),
+          ...(text("runId") ? { runId: text("runId") } : {}),
+          ...(text("taskId") ? { taskId: text("taskId") } : {}),
+          ...(text("profileId") ? { profileId: text("profileId") } : {}),
+          ...(text("suiteId") ? { suiteId: text("suiteId") } : {}),
+          ...(trialValue !== undefined ? { trial: trialValue } : {}),
+          ...(ttlValue !== undefined ? { ttlMs: ttlValue } : {}),
+        });
+        return send(response, 200, {
+          scope: issued.claims,
+          token: issued.token,
+          issuedAt: issued.issuedAt,
+          expiresAt: issued.expiresAt,
+          endpoint: issued.endpoint,
+          authorizationHeader: issued.authorizationHeader,
+          mappingVersion: core.OTLP_MAPPING_VERSION,
+        });
+      }
+      if (url.pathname === "/api/otlp/v1/traces" && request.method === "POST") {
+        const contentType = String(request.headers["content-type"] ?? "");
+        if (contentType && !/json/i.test(contentType)) {
+          return send(response, 415, {
+            error: "OTLP ingestion accepts JSON encoding only",
+            code: "OTLP_UNSUPPORTED_CONTENT_TYPE",
+          });
+        }
+        const raw = await rawBody(request, 5 * 1024 * 1024);
+        const result = otlpIngestor.ingest({
+          authorization: request.headers.authorization,
+          payload: raw.toString("utf8"),
+        });
+        let artifact;
+        if (result.accepted && result.evidence) {
+          const safeSegment = (value) =>
+            String(value).replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 80) || "scope";
+          const key = `otlp/${safeSegment(result.scope.workspaceId)}/${safeSegment(result.scope.trialKey ?? result.scope.runId ?? result.scope.taskId ?? "unscoped")}/${safeSegment(result.traceIds.join("_")) || randomUUID()}.atif-v2.json`;
+          const stored = await (await getArtifactStore()).put(key, JSON.stringify(result.evidence));
+          artifact = { ...stored, artifact: `evals artifacts get ${key}` };
+        }
+        return send(response, 200, {
+          ...(result.rejectedSpans > 0 || result.duplicateBatch
+            ? {
+                partialSuccess: {
+                  rejectedSpans: result.rejectedSpans,
+                  ...(result.duplicateBatch
+                    ? { errorMessage: "all spans in batch were replayed and deduplicated" }
+                    : {}),
+                },
+              }
+            : {}),
+          accepted: result.accepted,
+          duplicateBatch: result.duplicateBatch,
+          scope: result.scope,
+          mappingVersion: result.mappingVersion,
+          producer: result.producer,
+          spanCount: result.spanCount,
+          acceptedSpans: result.acceptedSpans,
+          duplicateSpans: result.duplicateSpans,
+          overlappingDeduplicated: result.overlappingDeduplicated,
+          rejectedSpans: result.rejectedSpans,
+          traceIds: result.traceIds,
+          warnings: result.warnings,
+          losses: result.losses,
+          coverage: result.coverage,
+          metrics: result.metrics,
+          mappedSpans: result.mappedSpans,
+          ...(result.evidence ? { evidence: result.evidence } : {}),
+          ...(artifact ? { artifact } : {}),
+        });
+      }
       if (url.pathname === "/api/capabilities" && request.method === "GET") {
         return send(response, 200, {
           apiVersion: API_VERSION,
@@ -984,6 +1073,7 @@ export function createEvalsServer(options = {}) {
             "evidence",
             "events",
             "artifacts",
+            "otlp",
           ],
         });
       }
@@ -4313,7 +4403,10 @@ export function createEvalsServer(options = {}) {
       }
       return send(response, 404, { error: "not found" });
     } catch (error) {
-      send(response, error.statusCode ?? 500, { error: error instanceof Error ? error.message : String(error) });
+      const otlpCode = error && typeof error === "object" && typeof error.code === "string" && error.code.startsWith("OTLP_")
+        ? { code: error.code }
+        : {};
+      send(response, error.statusCode ?? 500, { error: error instanceof Error ? error.message : String(error), ...otlpCode });
     }
   });
   server.on("close", () => {

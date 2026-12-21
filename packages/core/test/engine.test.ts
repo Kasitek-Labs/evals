@@ -188,6 +188,20 @@ describe("EVL-02/03 evaluation engine", () => {
     const trial = await executeTrial(plan, { taskId: "one", trial: 1 }, host);
     expect(trial).toMatchObject({ taskId: "one", trial: 1, trialId: "one:1", passed: true, score: 1 });
     expect(trial.grades).toHaveLength(1);
+    expect(trial.verifications).toHaveLength(1);
+    expect(trial.verifications?.[0]).toMatchObject({
+      status: "passed",
+      schemaVersion: "1.0",
+      source: { kind: "trial", trialId: "one:1", runId: "run-1" },
+    });
+    expect(trial.verificationSummary).toEqual({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      inconclusive: 0,
+      skipped: 0,
+      error: 0,
+    });
     expect(recorded).toEqual([trial]);
     expect(resolver.stats).toEqual({ prepares: 1, teardowns: 1, snapshots: 1 });
     expect(progress).toEqual(["trial.started", "trial.done"]);

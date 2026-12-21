@@ -91,6 +91,44 @@ describe("deterministic graders", () => {
     expect(result.results.map((item) => item.status)).toEqual(["passed", "passed", "passed", "passed", "failed"]);
   });
 
+  it("enforces maxModelCalls and fails limits when required metrics are unknown", () => {
+    const within = gradeTrial({
+      task: task([{ type: "transcript_limits", maxModelCalls: 2 }]),
+      execution: execution({ metrics: { latencyMs: 120, turns: 1, modelCalls: 2, toolCalls: 2 } }),
+      capabilities,
+    });
+    expect(within.results[0]?.status).toBe("passed");
+
+    const exceeded = gradeTrial({
+      task: task([{ type: "transcript_limits", maxModelCalls: 2, hardGate: true }]),
+      execution: execution({ metrics: { latencyMs: 120, turns: 1, modelCalls: 3, toolCalls: 2 } }),
+      capabilities,
+    });
+    expect(exceeded.results[0]?.status).toBe("failed");
+    expect(exceeded.results[0]?.message).toContain("maxModelCalls: 3 > 2");
+    expect(exceeded.passed).toBe(false);
+    expect(exceeded.hardGateViolations).toBe(1);
+
+    const unknownModelCalls = gradeTrial({
+      task: task([{ type: "transcript_limits", maxModelCalls: 2 }]),
+      execution: execution({ metrics: { latencyMs: 120, turns: 1, toolCalls: 2 } }),
+      capabilities,
+    });
+    expect(unknownModelCalls.results[0]?.status).toBe("failed");
+    expect(unknownModelCalls.results[0]?.message).toContain("unavailable metric(s): maxModelCalls");
+    expect(unknownModelCalls.results[0]?.evidence).toMatchObject({ missingMetrics: ["maxModelCalls"] });
+
+    const unknownSpend = gradeTrial({
+      task: task([
+        { type: "transcript_limits", maxTotalTokens: 100, maxCostUsd: 0.1 },
+      ]),
+      execution: execution({ metrics: { latencyMs: 120, turns: 1, toolCalls: 2 } }),
+      capabilities,
+    });
+    expect(unknownSpend.results[0]?.status).toBe("failed");
+    expect(unknownSpend.results[0]?.message).toContain("maxTotalTokens, maxCostUsd");
+  });
+
   it("skips unsupported optional capabilities instead of failing (EVL-07)", () => {
     const result = gradeTrial({
       task: task([

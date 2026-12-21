@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import type {
   TaskSpec,
   TrialContext,
 } from "@kasitek/evals-contracts";
+import { validateAtifV2Ndjson } from "@kasitek/evals-contracts";
 import {
   CodexRuntimeAdapter,
   HttpAgentRuntimeAdapter,
@@ -252,6 +253,181 @@ describe("CLI runtime adapters (Codex and OpenCode)", () => {
     expect(cancelled.execution.status).toBe("cancelled");
     expect(cancelled.evidence.cancellation).toEqual({ requested: true, delivered: true });
     expect(cancelled.execution.error).toContain("cancelled");
+  });
+
+  it("captures native Codex rollout files, snapshot deltas and ATIF v2 evidence through the adapter", async () => {
+    const fixtures = join(import.meta.dirname, "fixtures/codex");
+    const freshText = await readFile(join(fixtures, "codex-0.179-fresh.jsonl"), "utf8");
+    const resumedText = await readFile(join(fixtures, "codex-0.179-resumed-full.jsonl"), "utf8");
+    const baseDir = await tempDir("evals-rt-codex-native-");
+    const workspaces = new IsolatedRuntimeWorkspaceManager({ baseDir });
+    let observedEnv: Record<string, string> | undefined;
+    let observedArgs: string[] = [];
+    const adapter = new CodexRuntimeAdapter({
+      versionPin: { kind: "codex", version: "0.179.0" },
+      runner: makeCliRunner({
+        version: "codex-cli 0.179.0",
+        stdout: async (args, cwd) => {
+          observedArgs = args;
+          observedEnv = cwd ? { cwd } : undefined;
+          const rolloutDir = join(cwd, ".codex-home", "sessions", "2026", "12", "21");
+          await mkdir(rolloutDir, { recursive: true });
+          await writeFile(join(rolloutDir, "rollout-fresh.jsonl"), freshText, "utf8");
+          await writeFile(join(cwd, ".evals", "last-message.txt"), "done", "utf8");
+          return "";
+        },
+      }),
+      workspaceManager: workspaces,
+    });
+    const resolved = await adapter.resolveVersion({ kind: "codex", version: "0.179.0" });
+    expect(resolved.resolved.version).toBe("0.179.0");
+    const workspace = await adapter.prepareWorkspace(workspaceInput());
+    const invoked = await adapter.invoke({
+      workspace,
+      task: task(),
+      turns: task().turns,
+      scope: scope(),
+      network: "none",
+    });
+    expect(observedArgs.slice(0, 4)).toEqual(["exec", "--json", "--skip-git-repo-check", "--cd"]);
+    expect(invoked.execution.status).toBe("completed");
+    expect(invoked.execution.finalOutput).toBe("done");
+    expect(invoked.execution.metrics).toMatchObject({
+      modelCalls: 2,
+      toolCalls: 1,
+      inputTokens: 230,
+      outputTokens: 30,
+      cacheReadTokens: 160,
+      reasoningTokens: 5,
+      totalTokens: 260,
+    });
+    expect(invoked.execution.atifV2?.source).toBe("native");
+    expect(invoked.execution.atifV2?.producer).toContain("spectra-codex-native@");
+    expect(invoked.execution.atifV2?.captureMode).toBe("post_run");
+    expect(invoked.execution.atifV2?.coverage).toMatchObject({
+      trajectory: "reported",
+      model_calls: "reported",
+      tokens: "reported",
+    });
+    for (const document of invoked.execution.atifV2?.runs[0]?.documents ?? []) {
+      const validation = validateAtifV2Ndjson(document.ndjson);
+      expect(validation.valid, JSON.stringify(validation.issues.slice(0, 5))).toBe(true);
+    }
+    expect(invoked.evidence.transcript?.map((entry) => entry.role)).toEqual(["user", "assistant", "assistant"]);
+    expect(observedEnv?.cwd).toBe(workspace.cwd);
+
+    // Seeded rollout baseline is snapshotted before launch; only appended usage is charged.
+    const resumedWorkspace = await adapter.prepareWorkspace(
+      workspaceInput({
+        files: {
+          ".codex-home/sessions/2026/12/21/rollout-fresh.jsonl": freshText,
+        },
+      }),
+    );
+    const resumedAdapter = new CodexRuntimeAdapter({
+      versionPin: { kind: "codex", version: "0.179.0" },
+      runner: makeCliRunner({
+        version: "codex-cli 0.179.0",
+        stdout: async (_args, cwd) => {
+          await writeFile(
+            join(cwd, ".codex-home", "sessions", "2026", "12", "21", "rollout-fresh.jsonl"),
+            resumedText,
+            "utf8",
+          );
+          return "";
+        },
+      }),
+      workspaceManager: workspaces,
+    });
+    await resumedAdapter.resolveVersion({ kind: "codex", version: "0.179.0" });
+    const resumed = await resumedAdapter.invoke({
+      workspace: resumedWorkspace,
+      task: task(),
+      turns: task().turns,
+      scope: scope(),
+      network: "none",
+    });
+    expect(resumed.execution.status).toBe("completed");
+    expect(resumed.execution.finalOutput).toBe("changelog updated");
+    expect(resumed.execution.metrics).toMatchObject({
+      modelCalls: 1,
+      toolCalls: 0,
+      inputTokens: 130,
+      outputTokens: 10,
+      totalTokens: 140,
+    });
+    expect(resumed.execution.transcript.map((message) => message.content)).toEqual([
+      "Now update the changelog",
+      "changelog updated",
+    ]);
+    expect(resumed.execution.atifV2?.coverage.tokens).toBe("reported");
+    await adapter.cleanup({ workspaceId: workspace.id });
+    await resumedAdapter.cleanup({ workspaceId: resumedWorkspace.id });
+  });
+
+  it("captures native OpenCode structured output with isolated state dirs and compatibility fixtures", async () => {
+    const fixtureText = await readFile(
+      join(import.meta.dirname, "fixtures/opencode/opencode-2.6.3-session.jsonl"),
+      "utf8",
+    );
+    const baseDir = await tempDir("evals-rt-opencode-native-");
+    const workspaces = new IsolatedRuntimeWorkspaceManager({ baseDir });
+    let observedArgs: string[] = [];
+    let observedEnv: Record<string, string> = {};
+    const adapter = new OpenCodeRuntimeAdapter({
+      versionPin: { kind: "opencode", version: "2.6.3" },
+      runner: async (command, args, opts) => {
+        if (args.includes("--version")) {
+          return { code: 0, stdout: `${command} 2.6.3`, stderr: "" };
+        }
+        observedArgs = args;
+        observedEnv = opts.env;
+        return { code: 0, stdout: fixtureText, stderr: "", durationMs: 12 };
+      },
+      workspaceManager: workspaces,
+    });
+    const resolved = await adapter.resolveVersion({ kind: "opencode", version: "2.6.3" });
+    expect(resolved.resolved.version).toBe("2.6.3");
+    const workspace = await adapter.prepareWorkspace(workspaceInput());
+    const invoked = await adapter.invoke({
+      workspace,
+      task: task(),
+      turns: task().turns,
+      scope: scope(),
+      network: "none",
+    });
+    expect(observedArgs.slice(0, 4)).toEqual(["run", "--format", "json", "--thinking"]);
+    expect(observedEnv.HOME).toBe(workspace.cwd);
+    expect(observedEnv.XDG_DATA_HOME).toBe(join(workspace.cwd, ".local", "share"));
+    expect(invoked.execution.status).toBe("completed");
+    expect(invoked.execution.finalOutput).toBe("done");
+    expect(invoked.execution.metrics).toMatchObject({
+      modelCalls: 2,
+      toolCalls: 2,
+      inputTokens: 39,
+      outputTokens: 11,
+      totalTokens: 50,
+      cacheReadTokens: 8,
+      cacheWriteTokens: 1,
+      reasoningTokens: 2,
+      costUsd: 0.03,
+    });
+    expect(invoked.execution.atifV2?.source).toBe("native");
+    expect(invoked.execution.atifV2?.producer).toContain("spectra-opencode-native@");
+    expect(invoked.execution.atifV2?.coverage).toMatchObject({
+      trajectory: "reported",
+      model_calls: "reported",
+      tools: "reported",
+      tokens: "reported",
+      cost: "reported",
+      messages: "reported",
+    });
+    for (const document of invoked.execution.atifV2?.runs[0]?.documents ?? []) {
+      const validation = validateAtifV2Ndjson(document.ndjson);
+      expect(validation.valid, JSON.stringify(validation.issues.slice(0, 5))).toBe(true);
+    }
+    expect(invoked.evidence.transcript?.map((entry) => entry.role)).toEqual(["user", "assistant", "assistant"]);
+    await adapter.cleanup({ workspaceId: workspace.id });
   });
 
   it("enforces cost limits, redacts failure stderr and cleans up workspaces across runs", async () => {

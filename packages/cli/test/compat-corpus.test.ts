@@ -100,6 +100,15 @@ function normalizeValue(value: unknown, root: string, key = ""): unknown {
     for (const [entryKey, entryValue] of Object.entries(value as Record<string, unknown>)) {
       if (entryKey === "gitSha") {
         out[entryKey] = "<GIT_SHA>";
+      } else if ((entryKey === "digest" || entryKey === "evidenceDigest" || entryKey === "specDigest") && typeof entryValue === "string") {
+        out[entryKey] = "<DIGEST>";
+      } else if (entryKey === "latencyMs" && entryValue && typeof entryValue === "object" && !Array.isArray(entryValue)) {
+        out[entryKey] = Object.fromEntries(
+          Object.entries(entryValue as Record<string, unknown>).map(([statKey, statValue]) => [
+            statKey,
+            statKey === "observedTrials" ? statValue : "<CLOCK_MS>",
+          ]),
+        );
       } else if (entryKey === "environment" && entryValue && typeof entryValue === "object" && !Array.isArray(entryValue)) {
         out[entryKey] = "<RUNTIME_ENV>";
       } else if (entryKey === "cliArgs" && Array.isArray(entryValue)) {

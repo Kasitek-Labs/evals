@@ -49,11 +49,30 @@ export interface HostedHttpTargetConfig {
   timeoutMs?: number;
 }
 
+/**
+ * Typed Nexus target binding: immutable agent revision pinned to a deployed
+ * version. Credentials and the live server connection are resolved by the
+ * host execution adapter from `connectionId`; no raw server key or mutable
+ * "latest" alias is stored in the target snapshot.
+ */
+export interface HostedNexusTargetConfig {
+  connectionId: string;
+  agentId: string;
+  versionId: string;
+  deploymentId: string;
+  model?: string;
+  timeoutMs?: number;
+  /** Optional safe snapshot of the connection base URL for display/private runners. */
+  baseUrl?: string;
+  agentName?: string;
+  agentVersion?: number;
+}
+
 export interface HostedTarget {
   id: string;
   name: string;
-  kind: "fixture" | "http-json";
-  config: HostedFixtureTargetConfig | HostedHttpTargetConfig;
+  kind: "fixture" | "http-json" | "nexus";
+  config: HostedFixtureTargetConfig | HostedHttpTargetConfig | HostedNexusTargetConfig;
 }
 
 export interface HostNetworkPolicy {
@@ -120,6 +139,12 @@ export interface CompileHostedPlanInput {
   capabilities?: TargetCapabilities;
 }
 
+/** Additional redaction context for hosted execution evidence. */
+export interface HostRedactionOptions {
+  env?: Record<string, string | undefined>;
+  extraSecrets?: string[];
+}
+
 export interface ExecuteHostedTrialInput {
   plan: FrozenPlan;
   runId: string;
@@ -130,6 +155,8 @@ export interface ExecuteHostedTrialInput {
   signal?: AbortSignal;
   now?: () => string;
   execution?: HostExecutionAdapter;
+  /** Resolved secrets to strip from persisted execution/trajectory/verifier evidence. */
+  redaction?: HostRedactionOptions;
 }
 
 export interface HostedTrialOutcome {

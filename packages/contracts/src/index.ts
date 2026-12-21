@@ -1,6 +1,8 @@
 import type { PlanWarning } from "./capabilities.js";
 import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
 import type { ProfileConnectionBinding, ProfileConnectionRequirement } from "./connections.js";
+import type { VerifierAssertionResult } from "./verification.js";
+import type { ReliabilitySummary } from "./reliability.js";
 export * from "./environment-host.js";
 
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
@@ -86,12 +88,17 @@ export interface ApprovalRecord {
 export interface TrialMetrics {
   latencyMs: number;
   turns: number;
+  /** Actual provider model attempts known from reported events/metrics; absent means unknown. */
   modelCalls?: number;
   toolCalls: number;
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   totalTokens?: number;
   costUsd?: number;
+  costSource?: "reported" | "estimated" | string;
 }
 
 export interface TrajectoryStep {
@@ -208,6 +215,8 @@ export interface OutcomeStateGrader {
 export interface TranscriptLimitsGrader {
   type: "transcript_limits";
   maxTurns?: number;
+  /** Maximum actual provider model attempts; unavailable counts fail verification. */
+  maxModelCalls?: number;
   maxToolCalls?: number;
   maxTotalTokens?: number;
   maxLatencyMs?: number;
@@ -439,9 +448,28 @@ export interface TrialExecution {
   metrics: TrialMetrics;
   environmentOutcome?: EnvironmentOutcome;
   trajectory?: import("./atif.js").AtifTrajectory;
+  /** ATIF v2 evidence documents captured from a native runtime or explicit conversion. */
+  atifV2?: import("./atif-v2.js").AtifV2Evidence;
+  /** Retained external execution identifiers (session/run IDs) for correlation. */
+  externalExecution?: {
+    provider?: string;
+    sessionId?: string;
+    sessionIds?: string[];
+    runIds?: string[];
+  };
   error?: string;
   /** Environment cleanup failures remaining after one host retry (EVL-10). */
   cleanupFailures?: string[];
+}
+
+export interface VerifierSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  inconclusive: number;
+  skipped: number;
+  error: number;
+  byErrorCategory?: Partial<Record<string, number>>;
 }
 
 export interface GraderResult {
@@ -477,6 +505,17 @@ export interface TrialResult {
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureCategory?: FailureCategory;
   error?: string;
+  /** Independent per-assertion verifier results derived from immutable evidence. */
+  verifications?: VerifierAssertionResult[];
+  /** Compact rollup of verifications; optional for older evidence. */
+  verificationSummary?: VerifierSummary;
+}
+
+/** Observed-vs-eligible denominators for metric aggregates (EVL-143). */
+export interface MetricCoverage {
+  modelCalls: { observedTrials: number; totalTrials: number };
+  totalTokens: { observedTrials: number; totalTrials: number };
+  costUsd: { observedTrials: number; totalTrials: number };
 }
 
 export interface TaskSummary {
@@ -490,12 +529,18 @@ export interface TaskSummary {
   hardGateViolations: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
-  modelCalls: number;
+  /** Known subtotal across trials that reported actual model attempts; absent when unknown. */
+  modelCalls?: number;
   toolCalls: number;
-  totalTokens: number;
-  costUsd: number;
+  /** Known subtotal across trials that reported tokens; absent when unknown. */
+  totalTokens?: number;
+  /** Known subtotal across trials that reported cost; absent when unknown. */
+  costUsd?: number;
+  metricCoverage?: MetricCoverage;
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureBuckets?: Partial<Record<FailureCategory, number>>;
+  /** Repeated-trial pass frequency, flakiness and latency/cost variance. */
+  reliability?: ReliabilitySummary;
 }
 
 export interface RunSummary {
@@ -515,11 +560,16 @@ export interface RunSummary {
   hardGateViolations: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
-  modelCalls: number;
+  /** Known subtotal across trials that reported actual model attempts; absent when unknown. */
+  modelCalls?: number;
   toolCalls: number;
-  totalTokens: number;
-  costUsd: number;
-  costPerPassedTask: number;
+  /** Known subtotal across trials that reported tokens; absent when unknown. */
+  totalTokens?: number;
+  /** Known subtotal across trials that reported cost; absent when unknown. */
+  costUsd?: number;
+  /** Present only when cost is known for every trial and passed tasks > 0 (or no trials). */
+  costPerPassedTask?: number;
+  metricCoverage?: MetricCoverage;
   infraErrorCount?: number;
   suiteHash?: string;
   datasetDigest?: string;
@@ -1056,6 +1106,13 @@ export interface AtifTraceDiff {
   firstDivergence?: { step: number; reason: string };
   argumentChanges: AtifArgumentChange[];
   observationChanges: Array<{ toolCallId: string; before?: string; after?: string }>;
+  /** Source format/kind of each side when produced through the common v1.8/v2 view. */
+  baselineSourceFormat?: string;
+  candidateSourceFormat?: string;
+  baselineSourceKind?: string;
+  candidateSourceKind?: string;
+  /** Cross-format, conversion-loss or incompatibility warnings for the comparison. */
+  warnings?: string[];
 }
 
 export function isJsonObject(value: unknown): value is JsonObject {
@@ -1063,6 +1120,9 @@ export function isJsonObject(value: unknown): value is JsonObject {
 }
 
 export * from "./atif.js";
+export * from "./atif-v2.js";
+export * from "./atif-v2-builder.js";
+export { ATIF_V2_SCHEMA_SOURCES } from "./atif-v2-schemas.js";
 export * from "./schema.js";
 export * from "./engine.js";
 export * from "./capabilities.js";
@@ -1073,3 +1133,5 @@ export * from "./qualification.js";
 export * from "./environments.js";
 export * from "./connections.js";
 export * from "./release.js";
+export * from "./verification.js";
+export * from "./reliability.js";

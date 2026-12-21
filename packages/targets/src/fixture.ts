@@ -60,8 +60,13 @@ export class FixtureTargetAdapter implements TargetAdapter {
     const metrics = {
       latencyMs: 0,
       turns: task.turns.length,
-      modelCalls: task.turns.length,
+      // Deterministic fixture replay performs zero real provider model calls,
+      // consumes zero tokens and incurs zero inference spend unless the
+      // reference solution declares explicit simulated metrics.
+      modelCalls: 0,
       toolCalls: toolCalls.length,
+      totalTokens: 0,
+      costUsd: 0,
       ...reference.metrics,
     };
     return {

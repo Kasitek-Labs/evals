@@ -69,6 +69,40 @@ export function normalizeGateRules(input: Partial<GateRules> | undefined = {}): 
   if (merged.confirmationTrials !== undefined && (!Number.isInteger(merged.confirmationTrials) || merged.confirmationTrials < 1)) {
     throw new Error("gateRules.confirmationTrials must be a positive integer");
   }
+  for (const key of [
+    "maxLatencyP50Ms",
+    "maxLatencyP50IncreasePct",
+    "maxCostUsd",
+    "maxCostUsdIncreasePct",
+    "maxModelCalls",
+    "maxModelCallsIncreasePct",
+    "maxToolCalls",
+    "maxTotalTokens",
+    "maxTotalTokensIncreasePct",
+  ] as const) {
+    const value = merged[key];
+    if (value !== undefined && (!Number.isFinite(value) || value < 0)) {
+      throw new Error(`gateRules.${key} must be a non-negative number`);
+    }
+  }
+  if (
+    merged.minTrialsPerCase !== undefined &&
+    (!Number.isInteger(merged.minTrialsPerCase) || merged.minTrialsPerCase < 1)
+  ) {
+    throw new Error("gateRules.minTrialsPerCase must be a positive integer");
+  }
+  if (merged.requiredTraceFields !== undefined) {
+    const allowed = new Set(["trajectory", "events", "model_calls", "tools", "tokens", "cost"]);
+    if (!Array.isArray(merged.requiredTraceFields)) {
+      throw new Error("gateRules.requiredTraceFields must be an array");
+    }
+    for (const field of merged.requiredTraceFields) {
+      if (!allowed.has(String(field))) {
+        throw new Error(`gateRules.requiredTraceFields contains unsupported field ${String(field)}`);
+      }
+    }
+    merged.requiredTraceFields = [...new Set(merged.requiredTraceFields.map(String))] as GateRules["requiredTraceFields"];
+  }
   return merged;
 }
 

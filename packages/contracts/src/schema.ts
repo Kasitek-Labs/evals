@@ -95,6 +95,7 @@ const limitsGrader = {
   properties: {
     type: { const: "transcript_limits" },
     maxTurns: { type: "number", minimum: 0 },
+    maxModelCalls: { type: "number", minimum: 0 },
     maxToolCalls: { type: "number", minimum: 0 },
     maxTotalTokens: { type: "number", minimum: 0 },
     maxLatencyMs: { type: "number", minimum: 0 },

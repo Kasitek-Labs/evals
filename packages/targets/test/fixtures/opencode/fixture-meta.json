@@ -1,0 +1,8 @@
+{
+  "target": "opencode",
+  "binaryVersion": "opencode 2.6.3",
+  "parserVersion": "opencode-native@1.0.0",
+  "capturedFormat": "run --format json NDJSON stdout",
+  "sanitized": true,
+  "source": "observed OpenCode JSON event shapes; all content/tool data replaced with synthetic values"
+}

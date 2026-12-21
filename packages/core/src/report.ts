@@ -1,5 +1,6 @@
 import type {
   ControlledComparison,
+  MetricCoverage,
   QualificationSummary,
   ResultCoverage,
   RunSummary,
@@ -55,7 +56,12 @@ export interface PortableReport {
     controlled?: ControlledComparison;
     warnings: string[];
   };
-  spend: { costUsd: number; costPerPassedTask: number; totalTokens: number };
+  spend: {
+    costUsd?: number;
+    costPerPassedTask?: number;
+    totalTokens?: number;
+    metricCoverage?: MetricCoverage;
+  };
   qualificationSummary?: QualificationSummary;
   evidence: { commitDigest?: string; files: string[] };
   invalidReasons?: string[];
@@ -148,9 +154,10 @@ export function buildPortableReport(input: {
     mandatoryFailures,
     ...(input.comparison ? { comparison: input.comparison } : {}),
     spend: {
-      costUsd: summary.costUsd,
-      costPerPassedTask: summary.costPerPassedTask,
-      totalTokens: summary.totalTokens,
+      ...(summary.costUsd !== undefined ? { costUsd: summary.costUsd } : {}),
+      ...(summary.costPerPassedTask !== undefined ? { costPerPassedTask: summary.costPerPassedTask } : {}),
+      ...(summary.totalTokens !== undefined ? { totalTokens: summary.totalTokens } : {}),
+      ...(summary.metricCoverage ? { metricCoverage: summary.metricCoverage } : {}),
     },
     ...(input.qualification ? { qualificationSummary: projectQualification(input.qualification) } : {}),
     evidence: {
@@ -186,7 +193,11 @@ export function renderPortableReport(report: PortableReport): string {
     lines.push(`comparison: ${controlled ? (controlled.controlled ? `controlled${controlled.label ? ` (${controlled.label})` : ""}` : `uncontrolled — ${controlled.blockers.join("; ")}`) : "present"}`);
     for (const warning of report.comparison.warnings) lines.push(`  warning: ${warning}`);
   }
-  lines.push(`spend: $${report.spend.costUsd.toFixed(4)} ($${report.spend.costPerPassedTask.toFixed(4)}/passed, ${report.spend.totalTokens} tokens)`);
+  const spendCost = report.spend.costUsd !== undefined ? `$${report.spend.costUsd.toFixed(4)}` : "unknown";
+  const spendPerPassed =
+    report.spend.costPerPassedTask !== undefined ? `$${report.spend.costPerPassedTask.toFixed(4)}` : "unknown";
+  const spendTokens = report.spend.totalTokens !== undefined ? String(report.spend.totalTokens) : "unknown";
+  lines.push(`spend: ${spendCost} (${spendPerPassed}/passed, ${spendTokens} tokens)`);
   if (report.qualificationSummary) {
     const q = report.qualificationSummary;
     lines.push(`qualification: testedAt=${q.testedAt} fixtures=${q.fixtureVersions.join(",")} permissions=${q.exercisedPermissions.join(",") || "none"}`);

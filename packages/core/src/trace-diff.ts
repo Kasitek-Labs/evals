@@ -6,7 +6,9 @@ import type {
   AtifTrajectory,
   JsonObject,
   JsonValue,
+  TrialResult,
 } from "@kasitek/evals-contracts";
+import { trajectoryViewForTrial } from "./trajectory-view.js";
 
 export interface TraceMetrics {
   latencyMs?: number;
@@ -78,15 +80,23 @@ function callsFor(trajectory: AtifTrajectory): CallInfo[] {
   const observations = observationMap(trajectory);
   const calls: CallInfo[] = [];
   for (const step of trajectory.steps) {
-    for (const call of step.tool_calls ?? []) {
-      calls.push({
-        id: call.tool_call_id,
-        name: call.function_name,
-        arguments: call.arguments,
-        step: step.step_id,
-        ...(observations.has(call.tool_call_id) ? { observation: observations.get(call.tool_call_id) } : {}),
-      });
-    }
+    // Calls recorded in one step are treated as independent/parallel work:
+    // completion order within the step must not create a false regression.
+    const stepCalls: CallInfo[] = (step.tool_calls ?? []).map((call) => ({
+      id: call.tool_call_id,
+      name: call.function_name,
+      arguments: call.arguments,
+      step: step.step_id,
+      ...(observations.has(call.tool_call_id) ? { observation: observations.get(call.tool_call_id) } : {}),
+    }));
+    stepCalls.sort((left, right) => {
+      const byName = left.name.localeCompare(right.name);
+      if (byName !== 0) return byName;
+      const byArgs = stable(left.arguments as unknown as JsonValue).localeCompare(stable(right.arguments as unknown as JsonValue));
+      if (byArgs !== 0) return byArgs;
+      return left.id.localeCompare(right.id);
+    });
+    calls.push(...stepCalls);
   }
   return calls;
 }
@@ -228,12 +238,16 @@ function stepSignature(step: AtifStep): string {
     source: step.source,
     message: step.message ?? "",
     reasoning: step.reasoning_content ?? "",
-    calls: (step.tool_calls ?? []).map((call) => [call.function_name, stable(call.arguments as unknown as JsonValue)]),
-    observations: (step.observation?.results ?? []).map((result) => [
-      result.source_call_id ?? "",
-      result.extra?.status ?? "ok",
-      contentText(result.content),
-    ]),
+    calls: (step.tool_calls ?? [])
+      .map((call) => [call.function_name, stable(call.arguments as unknown as JsonValue)])
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    observations: (step.observation?.results ?? [])
+      .map((result) => [
+        result.source_call_id ?? "",
+        result.extra?.status ?? "ok",
+        contentText(result.content),
+      ])
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
   });
 }
 
@@ -326,5 +340,73 @@ export function diffAtifTrajectories(
     ...(firstDivergence ? { firstDivergence } : {}),
     argumentChanges,
     observationChanges: observationChanges.map(({ regressed: _regressed, ...change }) => change),
+  };
+}
+
+
+/**
+ * Diff two trial results through the common ATIF v1.8/v2 view. Uses validated
+ * v2 evidence when present, otherwise the immutable legacy trajectory or a
+ * derived view. Cross-format and conversion-loss warnings are surfaced on the
+ * returned diff; source artifacts are never modified.
+ */
+export function diffTrialExecutions(
+  baselineTrial: TrialResult,
+  candidateTrial: TrialResult,
+): {
+  diff: AtifTraceDiff;
+  baselineView: ReturnType<typeof trajectoryViewForTrial>;
+  candidateView: ReturnType<typeof trajectoryViewForTrial>;
+} {
+  const baselineView = trajectoryViewForTrial({
+    execution: baselineTrial.execution,
+    targetId: baselineTrial.targetId,
+    runId: baselineTrial.runId,
+    taskId: baselineTrial.taskId,
+    trial: baselineTrial.trial,
+  });
+  const candidateView = trajectoryViewForTrial({
+    execution: candidateTrial.execution,
+    targetId: candidateTrial.targetId,
+    runId: candidateTrial.runId,
+    taskId: candidateTrial.taskId,
+    trial: candidateTrial.trial,
+  });
+  const baseDiff = diffAtifTrajectories(baselineView.trajectory, candidateView.trajectory, {
+    taskId: baselineTrial.taskId,
+    trial: baselineTrial.trial,
+    baselineRunId: baselineTrial.runId,
+    candidateRunId: candidateTrial.runId,
+    baselineMetrics: baselineTrial.execution.metrics,
+    candidateMetrics: candidateTrial.execution.metrics,
+    baselinePassed: baselineTrial.passed,
+    candidatePassed: candidateTrial.passed,
+  });
+  const warnings: string[] = [];
+  if (baselineTrial.taskId !== candidateTrial.taskId || baselineTrial.trial !== candidateTrial.trial) {
+    warnings.push(
+      `incompatible trials compared: baseline ${baselineTrial.taskId}#${baselineTrial.trial} vs candidate ${candidateTrial.taskId}#${candidateTrial.trial}`,
+    );
+  }
+  if (baselineView.sourceFormat !== candidateView.sourceFormat) {
+    warnings.push(
+      `cross-format comparison: baseline ${baselineView.sourceFormat} (${baselineView.sourceKind}) vs candidate ${candidateView.sourceFormat} (${candidateView.sourceKind}); compared on common evidence subset`,
+    );
+  }
+  for (const loss of baselineView.losses) warnings.push(`baseline conversion: ${loss}`);
+  for (const loss of candidateView.losses) warnings.push(`candidate conversion: ${loss}`);
+  for (const warning of baselineView.warnings) warnings.push(`baseline: ${warning}`);
+  for (const warning of candidateView.warnings) warnings.push(`candidate: ${warning}`);
+  return {
+    diff: {
+      ...baseDiff,
+      baselineSourceFormat: baselineView.sourceFormat,
+      candidateSourceFormat: candidateView.sourceFormat,
+      baselineSourceKind: baselineView.sourceKind,
+      candidateSourceKind: candidateView.sourceKind,
+      warnings: [...new Set(warnings)],
+    },
+    baselineView,
+    candidateView,
   };
 }

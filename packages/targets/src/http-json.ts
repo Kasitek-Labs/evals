@@ -16,6 +16,7 @@ import {
 } from "@kasitek/evals-contracts";
 import { asString, getPath, interpolateTemplate, jsonObject } from "./template.js";
 import { buildAtifTrajectory } from "./trajectory.js";
+import { normalizeExternalAtifV2 } from "./external-atif.js";
 
 const capabilities: TargetCapabilities = {
   transcript: true,
@@ -188,15 +189,86 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
     );
     const metrics = jsonObject(getPath(payload, this.config.response?.metricsPath) ?? getPath(payload, "metrics") ?? getPath(payload, "usage"));
     const rawTrajectory = getPath(payload, "trajectory");
+    const externalAtif = normalizeExternalAtifV2(getPath(payload, "atifV2"));
+    const evidenceMetrics = externalAtif?.metrics;
+    const metricWarnings: string[] = [];
+    const compareMetric = (name: string, reported: number | undefined, fromEvidence: number | undefined) => {
+      if (reported !== undefined && fromEvidence !== undefined && reported !== fromEvidence) {
+        metricWarnings.push(
+          `http-json response metrics.${name}=${reported} disagrees with validated ATIF v2 evidence (${fromEvidence}); using validated evidence`,
+        );
+      }
+    };
+    compareMetric("modelCalls", typeof metrics.modelCalls === "number" ? metrics.modelCalls : undefined, evidenceMetrics?.modelCalls);
+    compareMetric("toolCalls", undefined, evidenceMetrics?.toolCalls);
+    compareMetric("inputTokens", typeof metrics.inputTokens === "number" ? metrics.inputTokens : undefined, evidenceMetrics?.inputTokens);
+    compareMetric("outputTokens", typeof metrics.outputTokens === "number" ? metrics.outputTokens : undefined, evidenceMetrics?.outputTokens);
+    compareMetric("costUsd", typeof metrics.costUsd === "number" ? metrics.costUsd : undefined, evidenceMetrics?.costUsd);
+    if (evidenceMetrics?.toolCalls !== undefined && evidenceMetrics.toolCalls !== toolCalls.length) {
+      metricWarnings.push(
+        `http-json response toolCalls list has ${toolCalls.length} item(s) while validated ATIF v2 evidence reports ${evidenceMetrics.toolCalls} tool action(s)`,
+      );
+    }
+    const atifV2 = externalAtif
+      ? {
+          ...externalAtif.evidence,
+          warnings: [...new Set([...externalAtif.warnings, ...metricWarnings])],
+          ...(metricWarnings.length > 0
+            ? {
+                losses: [
+                  ...new Set([
+                    ...(externalAtif.losses ?? []),
+                    ...metricWarnings.map((warning) => `metric disagreement: ${warning}`),
+                  ]),
+                ],
+              }
+            : {}),
+        }
+      : undefined;
+    const resolvedCostSource =
+      evidenceMetrics?.costSource ?? (asString(metrics.costSource) || undefined);
+    const modelCalls =
+      evidenceMetrics?.modelCalls ??
+      (typeof metrics.modelCalls === "number" ? metrics.modelCalls : undefined);
+    const inputTokens =
+      evidenceMetrics?.inputTokens ??
+      (typeof metrics.inputTokens === "number" ? metrics.inputTokens : undefined);
+    const outputTokens =
+      evidenceMetrics?.outputTokens ??
+      (typeof metrics.outputTokens === "number" ? metrics.outputTokens : undefined);
+    const totalTokens =
+      evidenceMetrics?.inputTokens !== undefined || evidenceMetrics?.outputTokens !== undefined
+        ? (evidenceMetrics.inputTokens ?? 0) + (evidenceMetrics.outputTokens ?? 0)
+        : typeof metrics.totalTokens === "number"
+          ? metrics.totalTokens
+          : inputTokens !== undefined || outputTokens !== undefined
+            ? (inputTokens ?? 0) + (outputTokens ?? 0)
+            : undefined;
     const executionMetrics = {
       latencyMs: Date.now() - started,
       turns: task.turns.length,
-      modelCalls: typeof metrics.modelCalls === "number" ? metrics.modelCalls : task.turns.length,
-      toolCalls: toolCalls.length,
-      ...(typeof metrics.totalTokens === "number" ? { totalTokens: metrics.totalTokens } : {}),
-      ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
-      ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
-      ...(typeof metrics.costUsd === "number" ? { costUsd: metrics.costUsd } : {}),
+      // Opaque HTTP endpoints do not expose internal model calls; only trust
+      // validated structured evidence or an explicitly reported metric and
+      // otherwise leave it unavailable. The HTTP request itself is never
+      // counted as a model call.
+      ...(modelCalls !== undefined ? { modelCalls } : {}),
+      toolCalls: evidenceMetrics?.toolCalls ?? toolCalls.length,
+      ...(totalTokens !== undefined ? { totalTokens } : {}),
+      ...(inputTokens !== undefined ? { inputTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+      ...((evidenceMetrics?.cacheReadTokens ?? (typeof metrics.cacheReadTokens === "number" ? metrics.cacheReadTokens : undefined)) !== undefined
+        ? { cacheReadTokens: evidenceMetrics?.cacheReadTokens ?? (metrics.cacheReadTokens as number) }
+        : {}),
+      ...((evidenceMetrics?.cacheWriteTokens ?? (typeof metrics.cacheWriteTokens === "number" ? metrics.cacheWriteTokens : undefined)) !== undefined
+        ? { cacheWriteTokens: evidenceMetrics?.cacheWriteTokens ?? (metrics.cacheWriteTokens as number) }
+        : {}),
+      ...((evidenceMetrics?.reasoningTokens ?? (typeof metrics.reasoningTokens === "number" ? metrics.reasoningTokens : undefined)) !== undefined
+        ? { reasoningTokens: evidenceMetrics?.reasoningTokens ?? (metrics.reasoningTokens as number) }
+        : {}),
+      ...((evidenceMetrics?.costUsd ?? (typeof metrics.costUsd === "number" ? metrics.costUsd : undefined)) !== undefined
+        ? { costUsd: evidenceMetrics?.costUsd ?? (metrics.costUsd as number) }
+        : {}),
+      ...(resolvedCostSource !== undefined ? { costSource: resolvedCostSource } : {}),
     };
     return {
       status: response.ok ? "completed" : "failed",
@@ -206,6 +278,7 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
       approvals,
       metrics: executionMetrics,
       ...(environmentOutcome ? { environmentOutcome } : {}),
+      ...(atifV2 ? { atifV2 } : {}),
       trajectory: isAtifTrajectory(rawTrajectory)
         ? rawTrajectory
         : buildAtifTrajectory({

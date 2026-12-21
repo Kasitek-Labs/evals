@@ -62,6 +62,24 @@ Scoring modes:
 - `weighted` — weighted score against the threshold.
 - `hybrid` — weighted score plus hard-gate short-circuiting.
 
+## Verification and reliability
+
+A graded trial records per-assertion `verifications` (`VerifierAssertionResult`)
+including verifier version/spec digest, expected and actual conditions,
+timestamp, immutable evidence references and an `errorCategory`
+(`assertion_failed`, `permission_denied`, `interrupted`, `unavailable_evidence`,
+`verifier_error`, `not_applicable`). A compact `verificationSummary` rolls up
+status and error-category counts. `regradeTrialEvidence` and
+`regradeRecording` recompute grades and verifier results purely from immutable
+evidence without invoking a target.
+
+`TaskSummary.reliability` summarizes independent repeats (retries of one
+`trialId` collapsed): pass frequency, flakiness, failure distribution and
+population statistics (`mean`, `variance`, `stdDev`, `min`, `max`, `p50`,
+`p95`) for latency and observed cost/tokens/model calls. Unknown metrics are
+omitted, not zeroed. See
+[Verification assertions and reliability](verification-and-reliability.md).
+
 ## Evaluation environment schema
 
 `schemaVersion` is `"1.0"`. Portable definitions contain references only (no credentials, secret
@@ -126,3 +144,15 @@ Automation must read those fields rather than parse prose:
 
 The machine-readable copy of this mapping is `PORTABLE_REPORT_EXIT_CODES`
 in `@kasitek/evals-core`.
+
+
+## Trajectory evidence
+
+ATIF v1.8 remains the portable baseline trajectory format. New captures may
+also carry ATIF v2.0 evidence on `TrialExecution.atifV2` with append-only
+`events` and consolidated `trajectories` documents, per-run warnings/losses
+and field-level coverage. Run summaries expose `metricCoverage` and omit
+unknown counts (for example `modelCalls` for opaque HTTP targets) instead of
+inferring them from turns. See
+[Trajectory evidence and ATIF v2 capture](trajectory-evidence.md) for the
+pinned schemas, counting rules, bundle artifacts, and upgrade process.

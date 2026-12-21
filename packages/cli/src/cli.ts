@@ -59,7 +59,7 @@ import {
   createArtifactStore,
   createEvalStore,
   deployStoredProfile,
-  diffAtifTrajectories,
+  diffTrialExecutions,
   gradeTrial,
   exportProfileBundle,
   importBundle,
@@ -359,9 +359,13 @@ function percent(value: number): string {
 function printSummary(summary: RunSummary): void {
   console.log(`${summary.runId}  ${summary.status}`);
   console.log(`  ${summary.totalTasks} tasks  ${summary.totalTrials} trials  pass@1 ${percent(summary.passAt1)}  pass@k ${percent(summary.passAtK)}  pass^k ${percent(summary.passPowerK)}`);
-  console.log(`  score ${summary.meanScore.toFixed(3)}  hard gates ${summary.hardGateViolations}  p50 ${summary.latencyP50Ms}ms  p95 ${summary.latencyP95Ms}ms  model ${summary.modelCalls ?? 0}  tools ${summary.toolCalls ?? 0}  tokens ${summary.totalTokens}  cost $${summary.costUsd.toFixed(4)}`);
+  console.log(`  score ${summary.meanScore.toFixed(3)}  hard gates ${summary.hardGateViolations}  p50 ${summary.latencyP50Ms}ms  p95 ${summary.latencyP95Ms}ms  model ${summary.modelCalls ?? "unknown"}  tools ${summary.toolCalls}  tokens ${summary.totalTokens ?? "unknown"}  cost ${summary.costUsd !== undefined ? `$${summary.costUsd.toFixed(4)}` : "unknown"}`);
   for (const task of summary.tasks) {
-    console.log(`  ${task.taskId}  ${task.passed}/${task.attempts}  pass@k ${percent(task.passAtK)}  hard ${task.hardGateViolations}  model ${task.modelCalls ?? 0}  tools ${task.toolCalls ?? 0}`);
+    const reliability = task.reliability;
+    const reliabilityLabel = reliability
+      ? `  flaky ${reliability.flaky}  latency ±${reliability.latencyMs.stdDev.toFixed(1)}ms${reliability.costUsd ? `  cost ±$${reliability.costUsd.stdDev.toFixed(4)}` : ""}`
+      : "";
+    console.log(`  ${task.taskId}  ${task.passed}/${task.attempts}  pass@k ${percent(task.passAtK)}  hard ${task.hardGateViolations}  model ${task.modelCalls ?? "unknown"}  tools ${task.toolCalls}${reliabilityLabel}`);
   }
 }
 
@@ -2683,7 +2687,7 @@ async function inspectCommand(parsed: Parsed): Promise<number> {
   printSummary(summary);
   for (const trial of filtered) {
     const metrics = trial.execution.metrics;
-    console.log(`\n${trial.taskId}#${trial.trial} ${trial.passed ? "PASS" : "FAIL"} status=${trial.status} score=${trial.score.toFixed(2)} time=${metrics.latencyMs}ms model=${metrics.modelCalls ?? metrics.turns} tools=${metrics.toolCalls} tokens=${metrics.totalTokens ?? 0} cost=$${(metrics.costUsd ?? 0).toFixed(4)}`);
+    console.log(`\n${trial.taskId}#${trial.trial} ${trial.passed ? "PASS" : "FAIL"} status=${trial.status} score=${trial.score.toFixed(2)} time=${metrics.latencyMs}ms model=${metrics.modelCalls ?? "unknown"} tools=${metrics.toolCalls} tokens=${metrics.totalTokens ?? "unknown"} cost=${metrics.costUsd !== undefined ? `$${metrics.costUsd.toFixed(4)}` : "unknown"}`);
     if (has(parsed.flags, "raw")) {
       console.log(JSON.stringify(trial, null, 2));
       continue;
@@ -2999,25 +3003,7 @@ async function diffCommand(parsed: Parsed): Promise<number> {
     const candidateTrial = candidate.trials.find((trial) => trial.taskId === taskId && trial.trial === trialNumber);
     if (!baselineTrial) throw new CliError(`baseline trial not found: ${taskId}#${trialNumber}`, 2);
     if (!candidateTrial) throw new CliError(`candidate trial not found: ${taskId}#${trialNumber}`, 2);
-    const normalize = (trial: TrialResult) =>
-      normalizeToAtifTrajectory(trial.execution.trajectory, {
-        agent: { name: trial.targetId },
-        trajectoryId: `${trial.runId}:${trial.taskId}:${trial.trial}`,
-        transcript: trial.execution.transcript,
-        toolCalls: trial.execution.toolCalls,
-        approvals: trial.execution.approvals,
-        metrics: trial.execution.metrics,
-      });
-    const diff = diffAtifTrajectories(normalize(baselineTrial), normalize(candidateTrial), {
-      taskId,
-      trial: trialNumber,
-      baselineRunId: baseline.record.runId,
-      candidateRunId: candidate.record.runId,
-      baselineMetrics: baselineTrial.execution.metrics,
-      candidateMetrics: candidateTrial.execution.metrics,
-      baselinePassed: baselineTrial.passed,
-      candidatePassed: candidateTrial.passed,
-    });
+    const { diff, baselineView, candidateView } = diffTrialExecutions(baselineTrial, candidateTrial);
     const ok = diff.classification !== "behavioral_regression";
     if (jsonMode(parsed.flags)) {
       console.log(JSON.stringify({ ok, data: diff }));
@@ -3025,6 +3011,8 @@ async function diffCommand(parsed: Parsed): Promise<number> {
       console.log(`${diff.taskId}#${diff.trial}  ${diff.classification}`);
       console.log(`  steps ${signed(diff.stepDelta)}  tools ${signed(diff.toolCallDelta)}  errors ${signed(diff.toolErrorDelta)}  tokens ${signed(diff.tokenDelta)}  latency ${signed(diff.latencyDeltaMs)}ms  cost ${diff.costDeltaUsd >= 0 ? "+" : ""}$${diff.costDeltaUsd.toFixed(4)}`);
       if (diff.firstDivergence) console.log(`  first divergence: step ${diff.firstDivergence.step} · ${diff.firstDivergence.reason}`);
+      console.log(`  sources: baseline ${baselineView.sourceFormat} (${baselineView.sourceKind})  candidate ${candidateView.sourceFormat} (${candidateView.sourceKind})`);
+      for (const warning of diff.warnings ?? []) console.log(`  warning: ${warning}`);
       console.log(`  baseline tools: ${diff.baselineToolSequence.join(" -> ") || "none"}`);
       console.log(`  candidate tools: ${diff.candidateToolSequence.join(" -> ") || "none"}`);
       if (diff.toolSequenceAdded.length > 0) console.log(`  added: ${diff.toolSequenceAdded.join(", ")}`);

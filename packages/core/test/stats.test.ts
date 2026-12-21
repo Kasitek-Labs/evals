@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TrialResult } from "@kasitek/evals-contracts";
-import { fishersExactPValue, passAtK, passPowerK, percentile, summarizeRun, wilsonInterval } from "../src/stats.js";
+import { dedupeTrialRetries, distributionStats, fishersExactPValue, passAtK, passPowerK, percentile, summarizeRun, wilsonInterval } from "../src/stats.js";
 
 function trial(id: string, passed: boolean, latency = 100): TrialResult {
   return {
@@ -56,6 +56,48 @@ describe("statistics", () => {
     expect(fishersExactPValue(10, 0, 0, 10)).toBeCloseTo(0.0000108, 7);
     expect(fishersExactPValue(5, 5, 5, 5)).toBe(1);
     expect(fishersExactPValue(3, 1, 1, 3)).toBeCloseTo(0.4857, 3);
+  });
+
+  it("never infers model calls from turns and exposes metric coverage honestly", () => {
+    const unknown = trial("a", true);
+    unknown.execution.metrics = { latencyMs: 100, turns: 3, toolCalls: 0 };
+    const options = {
+      targetId: "opaque-http",
+      suiteId: "suite",
+      runId: "run",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:02.000Z",
+    };
+    const unknownSummary = summarizeRun([unknown], options);
+    expect(unknownSummary.modelCalls).toBeUndefined();
+    expect(unknownSummary.totalTokens).toBeUndefined();
+    expect(unknownSummary.costUsd).toBeUndefined();
+    expect(unknownSummary.costPerPassedTask).toBeUndefined();
+    expect(unknownSummary.metricCoverage).toEqual({
+      modelCalls: { observedTrials: 0, totalTrials: 1 },
+      totalTokens: { observedTrials: 0, totalTrials: 1 },
+      costUsd: { observedTrials: 0, totalTrials: 1 },
+    });
+    expect(unknownSummary.tasks[0]?.modelCalls).toBeUndefined();
+    expect(unknownSummary.tasks[0]?.metricCoverage?.modelCalls).toEqual({ observedTrials: 0, totalTrials: 1 });
+
+    const known = trial("a", true);
+    known.execution.metrics = {
+      latencyMs: 100,
+      turns: 3,
+      modelCalls: 2,
+      toolCalls: 1,
+      totalTokens: 30,
+      costUsd: 0.02,
+    };
+    const partial = summarizeRun([known, unknown], options);
+    expect(partial.modelCalls).toBe(2);
+    expect(partial.totalTokens).toBe(30);
+    expect(partial.costUsd).toBe(0.02);
+    // Cost per passed task requires complete cost coverage, not a partial subtotal.
+    expect(partial.costPerPassedTask).toBeUndefined();
+    expect(partial.metricCoverage?.modelCalls).toEqual({ observedTrials: 1, totalTrials: 2 });
+    expect(partial.metricCoverage?.costUsd).toEqual({ observedTrials: 1, totalTrials: 2 });
   });
 
   it("summarizes runs across tasks", () => {
@@ -334,4 +376,132 @@ it("EVL-14: a required effect grader with missing telemetry errors the trial (in
   expect(assessment.coverage.errored).toBe(1);
   expect(assessment.coverage.gradable).toBe(0);
   expect(assessment.verdict).toBe("incomplete");
+});
+
+
+describe("EVL-143 repeated-trial reliability", () => {
+  const baseOptions = {
+    targetId: "fixture",
+    suiteId: "suite",
+    runId: "run",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:00:10.000Z",
+  };
+
+  function independentTrial(id: string, number: number, passed: boolean, latency: number, cost?: number): TrialResult {
+    const result = trial(id, passed, latency);
+    result.trial = number;
+    result.trialId = `${id}:${number}`;
+    result.execution.metrics = {
+      latencyMs: latency,
+      turns: 1,
+      toolCalls: 0,
+      totalTokens: 10,
+      ...(cost !== undefined ? { costUsd: cost } : {}),
+    };
+    result.failureCategory = passed ? undefined : "wrong_answer";
+    return result;
+  }
+
+  it("computes pass frequency, flakiness, failure distribution and latency/cost variance across independent repeats", () => {
+    const trials = [
+      independentTrial("a", 1, true, 100, 0.01),
+      independentTrial("a", 2, true, 200, 0.02),
+      independentTrial("a", 3, true, 300, 0.03),
+      independentTrial("a", 4, true, 400, 0.04),
+      independentTrial("a", 5, false, 500, 0.05),
+    ];
+    const summary = summarizeRun(trials, { ...baseOptions, k: 5 });
+    const task = summary.tasks[0]!;
+    expect(task.attempts).toBe(5);
+    expect(task.passed).toBe(4);
+    expect(task.reliability).toMatchObject({
+      independentTrials: 5,
+      passed: 4,
+      failed: 1,
+      passRate: 0.8,
+      flaky: true,
+      failureDistribution: { wrong_answer: 1 },
+    });
+    expect(task.reliability?.latencyMs).toMatchObject({
+      observedTrials: 5,
+      mean: 300,
+      variance: 20000,
+      min: 100,
+      max: 500,
+      p50: 300,
+      p95: 480,
+    });
+    expect(task.reliability?.latencyMs.stdDev).toBeCloseTo(Math.sqrt(20000));
+    expect(task.reliability?.costUsd?.mean).toBeCloseTo(0.03);
+    expect(task.reliability?.costUsd?.variance).toBeCloseTo(0.0002);
+  });
+
+  it("keeps unknown cost/token/call metrics absent instead of zeroing them", () => {
+    const unknown = trial("unknown", true, 50);
+    unknown.trialId = "unknown:1";
+    unknown.execution.metrics = { latencyMs: 50, turns: 1, toolCalls: 0 };
+    const summary = summarizeRun([unknown], baseOptions);
+    expect(summary.tasks[0]?.reliability?.costUsd).toBeUndefined();
+    expect(summary.tasks[0]?.reliability?.totalTokens).toBeUndefined();
+    expect(summary.tasks[0]?.reliability?.modelCalls).toBeUndefined();
+    expect(summary.tasks[0]?.reliability?.latencyMs.mean).toBe(50);
+  });
+
+  it("does not inflate sample counts with retries of one logical trial", () => {
+    const gradedFailure = independentTrial("a", 1, false, 100, 0.01);
+    gradedFailure.grades = [
+      {
+        graderIndex: 0,
+        type: "text",
+        label: "text",
+        status: "failed",
+        score: 0,
+        weight: 1,
+        hardGate: false,
+        required: true,
+        evidence: {},
+        message: "expected ok",
+      },
+    ];
+    const retryPass = independentTrial("a", 1, true, 120);
+    const retryPassWithSameId = { ...retryPass, trialId: "a:1", trial: 1 };
+    const trials = [gradedFailure, retryPassWithSameId];
+    // The first gradable result stands; a retry can never erase a graded failure.
+    expect(dedupeTrialRetries(trials)).toEqual([gradedFailure]);
+    const summary = summarizeRun(trials, { ...baseOptions, k: 1 });
+    expect(summary.totalTrials).toBe(1);
+    expect(summary.passAt1).toBe(0);
+    expect(summary.tasks[0]?.attempts).toBe(1);
+    expect(summary.tasks[0]?.passed).toBe(0);
+    expect(summary.tasks[0]?.reliability?.independentTrials).toBe(1);
+    expect(summary.tasks[0]?.reliability?.flaky).toBe(false);
+    expect(summary.costUsd).toBe(0.01);
+
+    // A transient pre-dispatch error is filled by a later gradable retry but
+    // still counts as one trial.
+    const transient = independentTrial("a", 1, false, 10);
+    transient.grades = [];
+    transient.status = "failed";
+    transient.error = "pre-dispatch outage";
+    const filled = summarizeRun([transient, independentTrial("a", 1, true, 200, 0.02)], { ...baseOptions, k: 1 });
+    expect(filled.totalTrials).toBe(1);
+    expect(filled.tasks[0]?.passed).toBe(1);
+    expect(filled.tasks[0]?.reliability?.independentTrials).toBe(1);
+    expect(filled.costUsd).toBe(0.02);
+  });
+
+  it("reports distribution statistics only for finite observed values", () => {
+    expect(distributionStats([])).toBeUndefined();
+    expect(distributionStats([Number.NaN, Number.POSITIVE_INFINITY])).toBeUndefined();
+    expect(distributionStats([10, 20, 30])).toMatchObject({
+      observedTrials: 3,
+      mean: 20,
+      variance: 200 / 3,
+      min: 10,
+      max: 30,
+      p50: 20,
+      p95: 29,
+    });
+  });
 });
