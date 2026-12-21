@@ -1087,6 +1087,7 @@ export function isJsonObject(value: unknown): value is JsonObject {
 
 export * from "./atif.js";
 export * from "./atif-v2.js";
+export * from "./atif-v2-builder.js";
 export { ATIF_V2_SCHEMA_SOURCES } from "./atif-v2-schemas.js";
 export * from "./schema.js";
 export * from "./engine.js";

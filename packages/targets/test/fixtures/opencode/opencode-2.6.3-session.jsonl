@@ -1,0 +1,10 @@
+{"type":"user","sessionID":"ses_fixture_1","timestamp":1766334000000,"parts":[{"type":"text","text":"Fix the failing test"}]}
+{"type":"step_start","sessionID":"ses_fixture_1","timestamp":1766334001000,"part":{"type":"step-start"}}
+{"type":"tool_use","sessionID":"ses_fixture_1","part":{"type":"tool","tool":"bash","callID":"call-1","state":{"status":"completed","input":{"command":"pnpm test"},"output":{"exit":0,"stdout":"5 passed"},"time":{"start":1766334002000,"end":1766334003000}}}}
+{"type":"text","sessionID":"ses_fixture_1","part":{"type":"text","text":"Tests pass; updating source."}}
+{"type":"step_finish","sessionID":"ses_fixture_1","part":{"type":"step-finish","reason":"tool-calls","model":"anthropic/claude-sonnet","provider":"anthropic","cost":0.02,"tokens":{"input":10,"output":5,"reasoning":2,"cache":{"read":3,"write":1}},"time":{"start":1766334001000,"end":1766334003000,"firstToken":1766334001250}}}
+{"type":"step_start","sessionID":"ses_fixture_1","timestamp":1766334004000,"part":{"type":"step-start"}}
+{"type":"reasoning","sessionID":"ses_fixture_1","part":{"type":"reasoning","text":"Check the command exit status."}}
+{"type":"tool_use","sessionID":"ses_fixture_1","part":{"type":"tool","tool":"write_file","callID":"call-2","state":{"status":"error","input":{"path":"src/app.ts"},"error":"permission denied"}}}
+{"type":"text","sessionID":"ses_fixture_1","part":{"type":"text","text":"done"}}
+{"type":"step_finish","sessionID":"ses_fixture_1","part":{"type":"step-finish","reason":"completed","model":"anthropic/claude-sonnet","provider":"anthropic","cost":0.01,"tokens":{"input":20,"output":4,"cache":{"read":5,"write":0}},"time":{"start":1766334004000,"end":1766334005000}}}

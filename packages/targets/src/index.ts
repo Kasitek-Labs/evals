@@ -42,3 +42,5 @@ export function createTargetRegistry(): TargetRegistry {
     .register("cli-process", (config) => new CliProcessTargetAdapter(config))
     .register("model-direct", (config) => new ModelDirectTargetAdapter(config));
 }
+export * from "./opencode-native.js";
+export * from "./codex-native.js";

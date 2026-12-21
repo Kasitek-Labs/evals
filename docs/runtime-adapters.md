@@ -1,0 +1,112 @@
+# Runtime adapters: Codex and OpenCode native capture
+
+`CodexRuntimeAdapter` and `OpenCodeRuntimeAdapter` implement the versioned
+`AgentRuntimeAdapter` contract (`packages/targets/src/runtime-adapters.ts`)
+and now parse each runtime's own structured session artifacts instead of
+relying only on the shared simplified stdout event protocol.
+
+## Pinned compatibility fixtures
+
+| Runtime | Tested binary | Native format | Parser | Sanitized fixture |
+| --- | --- | --- | --- | --- |
+| Codex | `codex-cli 0.179.0` | Per-thread rollout JSONL under isolated `CODEX_HOME/sessions/YYYY/MM/DD/` | `codex-native@1.0.0` (`packages/targets/src/codex-native.ts`) | `packages/targets/test/fixtures/codex/` |
+| OpenCode | `opencode 2.6.3` | `opencode run --format json` NDJSON stdout (separate stderr) | `opencode-native@1.0.0` (`packages/targets/src/opencode-native.ts`) | `packages/targets/test/fixtures/opencode/` |
+
+Fixtures are synthetic/sanitized captures of the observed event shapes for
+those binary versions; see each `fixture-meta.json`. When a newer binary
+introduces unknown event/response types, the parser does not guess: it emits a
+visible coverage warning, marks affected coverage `partial`, and keeps the
+unclassified event out of normalized counts. A version pin mismatch still fails
+closed in `resolveVersion`.
+
+The shared simplified stdout parser remains available for documented custom
+event protocols (and as a backwards-compatible fallback when an adapter
+receives only that legacy event stream), but native rollout/NDJSON artifacts
+take precedence whenever present.
+
+## Codex capture
+
+- **Isolation:** each invocation sets `CODEX_HOME` under the isolated trial
+  workspace (`<cwd>/.codex-home`), writes the last message to
+  `<cwd>/.evals/last-message.txt`, and launches:
+  `codex exec --json --skip-git-repo-check --cd <cwd> -o <last-message> <prompt>`.
+- **Rollout collection:** after the run, only `.jsonl` files below the scoped
+  `sessions/` directory are collected (bounded by file count/bytes). Root and
+  authorized child rollouts are linked via `session_meta` thread/parent IDs;
+  `subagent_history_start_ordinal` avoids replaying copied parent prefixes.
+- **Counts:** actual model calls come from observed assistant output/tool-call
+  groups and closed usage records/boundaries — never from transport/log line
+  counts or token-count events alone. Tool calls retain call IDs, arguments,
+  outputs, status and metadata; child sessions are attached with lineage
+  extension metadata and their usage is included once.
+- **Usage:** OpenAI Responses inclusive semantics are preserved
+  (`input_tokens` includes cached input tokens; `output_tokens` includes
+  reasoning tokens), including cache read/write and reasoning counts.
+  Per-call `token_usage_record` usage is retained on steps; cumulative
+  `token_count` totals are reconciled against per-call sums with a warning on
+  disagreement.
+- **Resumed sessions:** before launch the adapter snapshots rollout line counts
+  and hashes. After the run only appended events are normalized/charged, and
+  cumulative usage/cost deltas are computed against the snapshot. Counter
+  resets, missing baseline cost/usage, changed prefixes and interrupted final
+  lines are reported explicitly; when attribution cannot be separated reliably,
+  token/cost totals are omitted (marked unavailable) instead of guessed.
+- **Compaction/aborts:** context compaction is recorded without recounting
+  copied history; `turn_aborted` marks the capture partial/incomplete.
+- **Prompt preservation:** if an older rollout omits the user event, the
+  submitted prompt is preserved with source metadata
+  (`harness_submitted_prompt`) instead of being claimed as a runtime event.
+
+## OpenCode capture
+
+- **Isolation:** each invocation runs in its isolated workspace with `HOME`
+  and `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` redirected below the workspace, and
+  invokes `opencode run --format json --thinking [--auto] <prompt>` with stdout
+  and stderr separated by the runner.
+- **Structured parsing:** `step_start`/`step_finish` delimit model calls; text,
+  reasoning and tool parts are grouped per step; user events supply the prompt
+  when present, otherwise the submitted harness prompt is preserved and marked
+  `harness_submitted_prompt`. Unfinished steps remain incomplete with a
+  warning, and malformed/trailing lines or unknown event types produce partial
+  coverage warnings.
+- **Tool state:** `tool` parts capture tool name, call ID, arguments, output or
+  error, status and timing; errored/pending calls stay distinct.
+- **Usage normalization:** OpenCode's disjoint buckets are normalized to ATIF
+  inclusive token accounting:
+  `input_tokens = tokens.input + cache.read + cache.write`,
+  `output_tokens = tokens.output + reasoning`,
+  with cache read/write and reasoning preserved separately. Runtime-reported
+  cost is kept with `costSource: "reported"`; absent metrics stay unknown.
+- **Error events:** OpenCode `error` events become redacted execution errors;
+  partial traces built before the error remain captured.
+
+## Artifacts and validation
+
+Both adapters build deterministic `events` and consolidated `trajectories`
+ATIF v2.0 NDJSON documents from the same normalized session (shared builder in
+`@kasitek/evals-contracts`) and attach them as `TrialExecution.atifV2` with
+`source: "native"`, `captureMode: "post_run"`, parser/producer version, coverage
+and warnings. Documents are validated against the pinned ATIF v2 schema before
+return, and bundle persistence writes the `.atif.jsonl`/`.atif-e.jsonl` files
+plus the versioned capture manifest and checksums described in
+[trajectory-evidence.md](trajectory-evidence.md). Raw secrets are redacted
+through the adapter's redaction callbacks before normalized evidence is built.
+
+## Live matrix status
+
+Offline contract/fixture verification is implemented and covered by tests
+(`packages/targets/test/codex-native.test.ts`,
+`opencode-native.test.ts`, `runtime-adapters.test.ts`). The live acceptance
+rows for Kasitek-Labs/evals#143 (real pinned binaries editing a disposable
+repository with real model inference, trusted test results, resumed Codex and
+interrupted OpenCode evidence with authorized budgets) still require an
+authorized test account/credential configuration and explicit budget; no paid
+provider call is made by the automated test suite.
+
+```bash
+pnpm build
+pnpm exec vitest run \
+  packages/targets/test/codex-native.test.ts \
+  packages/targets/test/opencode-native.test.ts \
+  packages/targets/test/runtime-adapters.test.ts
+```
