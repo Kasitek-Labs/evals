@@ -264,6 +264,11 @@ export interface GateRules {
   maxTotalTokensIncreasePct?: number;
   /** Minimum independent trials per case required before a release verdict may pass. */
   minTrialsPerCase?: number;
+  /**
+   * Trace capability fields that must be measured/reported for every candidate
+   * trial before a release verdict may pass (e.g. ["trajectory","model_calls"]).
+   */
+  requiredTraceFields?: Array<"trajectory" | "events" | "model_calls" | "tools" | "tokens" | "cost">;
   requireControlled: boolean;
   requireConfirmationForFlaky: boolean;
   confirmationTrials?: number;

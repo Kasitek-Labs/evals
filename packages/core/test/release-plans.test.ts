@@ -892,6 +892,79 @@ describe("gate verdicts", () => {
     }
   });
 
+  it("never passes a release gate when required trace coverage is insufficient", async () => {
+    const store = await freshStore();
+    try {
+      const p = await seedProfile(store, "agent-a");
+      const s = suite("suite-a", ["case-a"]);
+      const baselineTrials = [trialFor("base", "case-a", 1, true)];
+      const baseline = await persistRun({
+        store,
+        runId: "base",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-a") }),
+        trials: baselineTrials,
+      });
+      const coveredTrial = trialFor("candidate", "case-a", 1, true);
+      coveredTrial.execution.atifV2 = {
+        schemaVersion: "ATIF-v2.0",
+        source: "native",
+        producer: "test",
+        capturedAt: "2026-01-01T00:00:01.000Z",
+        runs: [],
+        coverage: { trajectory: "reported", model_calls: "reported" },
+        warnings: [],
+      };
+      const candidate = await persistRun({
+        store,
+        runId: "candidate",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-b") }),
+        trials: [coveredTrial],
+      });
+      const plan = {
+        ...(await createPlanFromPreset(store, "quick-smoke", { id: "gate-trace", workspaceId: "ws-test" })).plan,
+        gateRules: normalizeGateRules({ requiredTraceFields: ["trajectory", "model_calls"] }),
+      };
+      const covered = evaluateGate({
+        plan,
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: candidate,
+        candidateTrials: [coveredTrial],
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(covered.verdict).toBe("pass");
+
+      const partialTrial = trialFor("candidate", "case-a", 1, true);
+      partialTrial.execution.atifV2 = {
+        ...coveredTrial.execution.atifV2,
+        coverage: { trajectory: "partial", model_calls: "unavailable" },
+      };
+      const partialRun = await persistRun({
+        store,
+        runId: "partial",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-c") }),
+        trials: [partialTrial],
+      });
+      const incomplete = evaluateGate({
+        plan,
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: partialRun,
+        candidateTrials: [partialTrial],
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(incomplete.verdict).toBe("inconclusive");
+      expect(incomplete.reasons.some((reason) => reason.code === "insufficient_trace_evidence" && /model_calls=unavailable/.test(reason.message))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
   it("returns inconclusive for missing baselines, missing coverage, grader errors and cancellation", () => {
     const basePlan = {
       schemaVersion: "1.0" as const,

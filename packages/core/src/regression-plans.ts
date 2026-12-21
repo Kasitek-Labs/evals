@@ -91,6 +91,18 @@ export function normalizeGateRules(input: Partial<GateRules> | undefined = {}): 
   ) {
     throw new Error("gateRules.minTrialsPerCase must be a positive integer");
   }
+  if (merged.requiredTraceFields !== undefined) {
+    const allowed = new Set(["trajectory", "events", "model_calls", "tools", "tokens", "cost"]);
+    if (!Array.isArray(merged.requiredTraceFields)) {
+      throw new Error("gateRules.requiredTraceFields must be an array");
+    }
+    for (const field of merged.requiredTraceFields) {
+      if (!allowed.has(String(field))) {
+        throw new Error(`gateRules.requiredTraceFields contains unsupported field ${String(field)}`);
+      }
+    }
+    merged.requiredTraceFields = [...new Set(merged.requiredTraceFields.map(String))] as GateRules["requiredTraceFields"];
+  }
   return merged;
 }
 

@@ -657,6 +657,44 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
     }
   }
 
+  if (rules.requiredTraceFields?.length) {
+    const fields = rules.requiredTraceFields;
+    for (const taskId of [...expectedCaseMap.keys()].sort()) {
+      for (const trial of candidateByTask.get(taskId) ?? []) {
+        const coverage = trial.execution.atifV2?.coverage;
+        const metrics = trial.execution.metrics;
+        const states = fields.map((field) => {
+          const v2State = coverage?.[field];
+          if (v2State) return { field, state: v2State };
+          if (field === "trajectory") {
+            return { field, state: trial.execution.trajectory ? "reported" : "unavailable" };
+          }
+          if (field === "events") return { field, state: "unavailable" };
+          if (field === "model_calls") {
+            return { field, state: metrics.modelCalls !== undefined ? "reported" : "unavailable" };
+          }
+          if (field === "tools") {
+            return { field, state: metrics.toolCalls !== undefined ? "reported" : "unavailable" };
+          }
+          if (field === "tokens") {
+            return { field, state: metrics.totalTokens !== undefined ? "reported" : "unavailable" };
+          }
+          return { field, state: metrics.costUsd !== undefined ? "reported" : "unavailable" };
+        });
+        const missing = states
+          .filter(({ state }) => state !== "measured" && state !== "reported")
+          .map(({ field, state }) => `${field}=${state}`);
+        if (missing.length > 0) {
+          addReason(
+            "insufficient_trace_evidence",
+            `trial ${trial.taskId}#${trial.trial} lacks required trace coverage: ${missing.join(", ")}`,
+            "inconclusive",
+          );
+        }
+      }
+    }
+  }
+
   if (rules.minTrialsPerCase !== undefined) {
     for (const taskId of [...expectedCaseMap.keys()].sort()) {
       const observed = candidateByTask.get(taskId)?.length ?? 0;

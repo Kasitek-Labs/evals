@@ -2084,7 +2084,8 @@
           "captures",
           "evidence",
           "events",
-          "artifacts"
+          "artifacts",
+          "otlp"
         ]
       }
     },

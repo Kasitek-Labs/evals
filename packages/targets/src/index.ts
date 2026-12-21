@@ -44,3 +44,4 @@ export function createTargetRegistry(): TargetRegistry {
 }
 export * from "./opencode-native.js";
 export * from "./codex-native.js";
+export * from "./external-atif.js";

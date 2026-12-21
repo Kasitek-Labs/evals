@@ -19,6 +19,7 @@ export * from "./import.js";
 export * from "./regression.js";
 export * from "./trace-diff.js";
 export * from "./trajectory-view.js";
+export * from "./otlp.js";
 export * from "./capture.js";
 export * from "./profile-bundle.js";
 export * from "./secrets.js";
