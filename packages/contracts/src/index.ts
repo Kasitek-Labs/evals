@@ -86,12 +86,17 @@ export interface ApprovalRecord {
 export interface TrialMetrics {
   latencyMs: number;
   turns: number;
+  /** Actual provider model attempts known from reported events/metrics; absent means unknown. */
   modelCalls?: number;
   toolCalls: number;
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   totalTokens?: number;
   costUsd?: number;
+  costSource?: "reported" | "estimated" | string;
 }
 
 export interface TrajectoryStep {
@@ -439,6 +444,8 @@ export interface TrialExecution {
   metrics: TrialMetrics;
   environmentOutcome?: EnvironmentOutcome;
   trajectory?: import("./atif.js").AtifTrajectory;
+  /** ATIF v2 evidence documents captured from a native runtime or explicit conversion. */
+  atifV2?: import("./atif-v2.js").AtifV2Evidence;
   error?: string;
   /** Environment cleanup failures remaining after one host retry (EVL-10). */
   cleanupFailures?: string[];
@@ -479,6 +486,13 @@ export interface TrialResult {
   error?: string;
 }
 
+/** Observed-vs-eligible denominators for metric aggregates (EVL-143). */
+export interface MetricCoverage {
+  modelCalls: { observedTrials: number; totalTrials: number };
+  totalTokens: { observedTrials: number; totalTrials: number };
+  costUsd: { observedTrials: number; totalTrials: number };
+}
+
 export interface TaskSummary {
   taskId: string;
   title: string;
@@ -490,10 +504,14 @@ export interface TaskSummary {
   hardGateViolations: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
-  modelCalls: number;
+  /** Known subtotal across trials that reported actual model attempts; absent when unknown. */
+  modelCalls?: number;
   toolCalls: number;
-  totalTokens: number;
-  costUsd: number;
+  /** Known subtotal across trials that reported tokens; absent when unknown. */
+  totalTokens?: number;
+  /** Known subtotal across trials that reported cost; absent when unknown. */
+  costUsd?: number;
+  metricCoverage?: MetricCoverage;
   dimensions?: Partial<Record<EvalDimension, number>>;
   failureBuckets?: Partial<Record<FailureCategory, number>>;
 }
@@ -515,11 +533,16 @@ export interface RunSummary {
   hardGateViolations: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
-  modelCalls: number;
+  /** Known subtotal across trials that reported actual model attempts; absent when unknown. */
+  modelCalls?: number;
   toolCalls: number;
-  totalTokens: number;
-  costUsd: number;
-  costPerPassedTask: number;
+  /** Known subtotal across trials that reported tokens; absent when unknown. */
+  totalTokens?: number;
+  /** Known subtotal across trials that reported cost; absent when unknown. */
+  costUsd?: number;
+  /** Present only when cost is known for every trial and passed tasks > 0 (or no trials). */
+  costPerPassedTask?: number;
+  metricCoverage?: MetricCoverage;
   infraErrorCount?: number;
   suiteHash?: string;
   datasetDigest?: string;
@@ -1063,6 +1086,8 @@ export function isJsonObject(value: unknown): value is JsonObject {
 }
 
 export * from "./atif.js";
+export * from "./atif-v2.js";
+export { ATIF_V2_SCHEMA_SOURCES } from "./atif-v2-schemas.js";
 export * from "./schema.js";
 export * from "./engine.js";
 export * from "./capabilities.js";
