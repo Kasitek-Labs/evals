@@ -126,3 +126,15 @@ Automation must read those fields rather than parse prose:
 
 The machine-readable copy of this mapping is `PORTABLE_REPORT_EXIT_CODES`
 in `@kasitek/evals-core`.
+
+
+## Trajectory evidence
+
+ATIF v1.8 remains the portable baseline trajectory format. New captures may
+also carry ATIF v2.0 evidence on `TrialExecution.atifV2` with append-only
+`events` and consolidated `trajectories` documents, per-run warnings/losses
+and field-level coverage. Run summaries expose `metricCoverage` and omit
+unknown counts (for example `modelCalls` for opaque HTTP targets) instead of
+inferring them from turns. See
+[Trajectory evidence and ATIF v2 capture](trajectory-evidence.md) for the
+pinned schemas, counting rules, bundle artifacts, and upgrade process.

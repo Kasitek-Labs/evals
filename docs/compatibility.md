@@ -50,6 +50,15 @@ which runs all three against one suite and compares outcomes trial-by-trial.
 
 ## Migration notes
 
+- ATIF v2.0 capture is additive: new trials keep their ATIF v1.8 trajectory
+  and may add `atifV2` evidence plus a versioned capture manifest under
+  `trajectories/*.atif-v2.json`. Historical v1.8 bundles are read unchanged.
+  Summary metric fields that were previously fabricated defaults
+  (`modelCalls` from turns, `totalTokens`/`costUsd` as zero when unreported)
+  are now optional and paired with `metricCoverage`; consumers should render
+  unknown values explicitly rather than assuming `0`. Cost budget gates return
+  `inconclusive` when required cost evidence is missing.
+
 - Plan schema is `1.0`; a future breaking plan change ships as `2.0` with
   dual-read support for `1.0` bundles during one minor cycle.
 - Worker protocol fields (attemptId, leaseEpoch, cursors) are additive;

@@ -7,14 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- The standalone server is now headless: `@kasitek/evals-ui` / `packages/ui` was extracted into `@kasitek/evals-server` (`packages/server`) with typed exports, `evals serve` replaces `evals ui`, and all HTML/static/SPA routes were removed (non-API paths return JSON 404).
-- API capability discovery (`GET /api/capabilities`), `x-evals-api-version` response header, optional CORS allowlist (`EVALS_CORS_ORIGINS`) for browser-direct hosted frontend connections, and `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN` still accepted).
-
-### Removed
-- Bundled browser console (`packages/ui/public`), `evals ui` launch command, and `@kasitek/evals-ui` package artifact.
-
 ### Added
+- ATIF v2.0 trajectory evidence: pinned `harbor-framework/atif` v2.0 schemas/fixtures (`8fae085`, Apache-2.0) shipped in `@kasitek/evals-contracts`, TypeScript types/parsing/projection, and JSON Schema 2020-12 + semantic validation with line-numbered issues.
+- Native Nexus capture in `AgentServerTargetAdapter`: validates and stores `/v1/runs/:id/trajectory?format=atif-v2` and `atif-v2-events` documents, records warnings/losses/field coverage, and writes per-trial ATIF v2 documents plus a versioned capture manifest (checksums, byte counts, correlation IDs, redaction context, finalization state) into bundles.
+- `TrialExecution.atifV2` evidence and optional metric fields (`cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, `costSource`); run/task summaries expose `metricCoverage` observed-vs-eligible trial denominators and omit unknown metrics instead of fabricating defaults.
+- Documentation for the pinned ATIF v2 conformance policy, counting matrix, capability matrix, bundle layout and upgrade process in `docs/trajectory-evidence.md`.
+
 - Agent profile lifecycle: draft/publish immutable revisions, diff/restore, duplicate, archive/unarchive, suite attachment, organization tags, affected-plan lookup, deploy preflight and conflict-aware import policy.
 - Controlled comparison manifests (`RunControlManifest`): workspace/subject/axis/plan/profile/suite/case/grader/fixture/model/sampling/policy/build fingerprinting for platform-release and agent-change axes.
 - Scoped baseline resolver, initial approval, reviewed promotion, rollback and audit history keyed by controlled-input fingerprint with optimistic concurrency guards.
@@ -25,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stored agent profiles with portable bundles: profiles and deployment history in `EvalStore` (SQLite/Postgres), knowledge-base documents in the artifact store by content hash, folder/zip bundle import/export with checksum and secret-value guards, and idempotent migration of workspace `profiles/` files.
 - Manual agent-profile builder in the UI (basics, tools and credential slots, knowledge uploads, limits/session policy, feature requirements) with live validation.
 - Credential-aware profile deploys: preflight checklist (server features, tool refs, credential slots, documents), deploy-time secret prompts that are never persisted, deployment records with drift detection, and deployment audit in the UI and `evals profile deployments`.
+
+### Changed
+- Removed inferred model-call counts: deterministic fixtures report `0` actual calls, opaque HTTP targets leave unreported `modelCalls` unknown, and `agent-server`/CLI/runtime adapters only count reported model events or native ATIF v2 metrics. Unknown tokens/cost are no longer coerced to zero; cost budget gates return `inconclusive` when required cost evidence is missing.
+- The standalone server is now headless: `@kasitek/evals-ui` / `packages/ui` was extracted into `@kasitek/evals-server` (`packages/server`) with typed exports, `evals serve` replaces `evals ui`, and all HTML/static/SPA routes were removed (non-API paths return JSON 404).
+- API capability discovery (`GET /api/capabilities`), `x-evals-api-version` response header, optional CORS allowlist (`EVALS_CORS_ORIGINS`) for browser-direct hosted frontend connections, and `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN` still accepted).
+
+### Removed
+- Bundled browser console (`packages/ui/public`), `evals ui` launch command, and `@kasitek/evals-ui` package artifact.
 
 ## [0.2.0] - 2026-12-10
 
