@@ -539,13 +539,29 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
   const candidateSummary = input.candidateSummary ?? input.candidateRun?.summary;
   const baselineSummary = input.baselineRun?.summary;
   if (candidateSummary) {
-    if (rules.maxCostUsd !== undefined && candidateSummary.costUsd > rules.maxCostUsd) {
-      addReason("cost_budget_exceeded", `candidate cost $${candidateSummary.costUsd.toFixed(4)} exceeds $${rules.maxCostUsd.toFixed(4)}`, "blocker");
+    if (rules.maxCostUsd !== undefined) {
+      if (candidateSummary.costUsd === undefined) {
+        addReason(
+          "missing_cost_evidence",
+          "candidate cost is unknown; a cost budget cannot be verified",
+          "inconclusive",
+        );
+      } else if (candidateSummary.costUsd > rules.maxCostUsd) {
+        addReason("cost_budget_exceeded", `candidate cost $${candidateSummary.costUsd.toFixed(4)} exceeds $${rules.maxCostUsd.toFixed(4)}`, "blocker");
+      }
     }
-    if (rules.maxCostUsdIncreasePct !== undefined && baselineSummary && baselineSummary.costUsd > 0) {
-      const increase = ((candidateSummary.costUsd - baselineSummary.costUsd) / baselineSummary.costUsd) * 100;
-      if (increase > rules.maxCostUsdIncreasePct) {
-        addReason("cost_increase_exceeded", `candidate cost increased ${increase.toFixed(1)}% over baseline`, "blocker");
+    if (rules.maxCostUsdIncreasePct !== undefined && baselineSummary) {
+      if (candidateSummary.costUsd === undefined || baselineSummary.costUsd === undefined) {
+        addReason(
+          "missing_cost_evidence",
+          "candidate or baseline cost is unknown; cost increase cannot be verified",
+          "inconclusive",
+        );
+      } else if (baselineSummary.costUsd > 0) {
+        const increase = ((candidateSummary.costUsd - baselineSummary.costUsd) / baselineSummary.costUsd) * 100;
+        if (increase > rules.maxCostUsdIncreasePct) {
+          addReason("cost_increase_exceeded", `candidate cost increased ${increase.toFixed(1)}% over baseline`, "blocker");
+        }
       }
     }
     if (rules.maxLatencyP50Ms !== undefined && candidateSummary.latencyP50Ms > rules.maxLatencyP50Ms) {

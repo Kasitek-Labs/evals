@@ -313,7 +313,7 @@ class HostedFixtureTargetAdapter implements TargetAdapter {
       transcript,
       toolCalls: [],
       approvals: [],
-      metrics: { latencyMs: 0, turns: task.turns.length, modelCalls: 1, toolCalls: 0, costUsd: 0 },
+      metrics: { latencyMs: 0, turns: task.turns.length, modelCalls: 0, toolCalls: 0, totalTokens: 0, costUsd: 0 },
       environmentOutcome: { state: {}, sideEffects: [] },
     };
   }
@@ -355,7 +355,7 @@ class HostedHttpTargetAdapter implements TargetAdapter {
         transcript,
         toolCalls: [],
         approvals: [],
-        metrics: { latencyMs: result.latencyMs, turns: task.turns.length, modelCalls: 1, toolCalls: 0, costUsd: result.costUsd },
+        metrics: { latencyMs: result.latencyMs, turns: task.turns.length, toolCalls: 0, costUsd: result.costUsd },
         environmentOutcome: { state: {}, sideEffects: [] },
       };
     } catch (error) {

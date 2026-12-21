@@ -58,6 +58,48 @@ describe("statistics", () => {
     expect(fishersExactPValue(3, 1, 1, 3)).toBeCloseTo(0.4857, 3);
   });
 
+  it("never infers model calls from turns and exposes metric coverage honestly", () => {
+    const unknown = trial("a", true);
+    unknown.execution.metrics = { latencyMs: 100, turns: 3, toolCalls: 0 };
+    const options = {
+      targetId: "opaque-http",
+      suiteId: "suite",
+      runId: "run",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:02.000Z",
+    };
+    const unknownSummary = summarizeRun([unknown], options);
+    expect(unknownSummary.modelCalls).toBeUndefined();
+    expect(unknownSummary.totalTokens).toBeUndefined();
+    expect(unknownSummary.costUsd).toBeUndefined();
+    expect(unknownSummary.costPerPassedTask).toBeUndefined();
+    expect(unknownSummary.metricCoverage).toEqual({
+      modelCalls: { observedTrials: 0, totalTrials: 1 },
+      totalTokens: { observedTrials: 0, totalTrials: 1 },
+      costUsd: { observedTrials: 0, totalTrials: 1 },
+    });
+    expect(unknownSummary.tasks[0]?.modelCalls).toBeUndefined();
+    expect(unknownSummary.tasks[0]?.metricCoverage?.modelCalls).toEqual({ observedTrials: 0, totalTrials: 1 });
+
+    const known = trial("a", true);
+    known.execution.metrics = {
+      latencyMs: 100,
+      turns: 3,
+      modelCalls: 2,
+      toolCalls: 1,
+      totalTokens: 30,
+      costUsd: 0.02,
+    };
+    const partial = summarizeRun([known, unknown], options);
+    expect(partial.modelCalls).toBe(2);
+    expect(partial.totalTokens).toBe(30);
+    expect(partial.costUsd).toBe(0.02);
+    // Cost per passed task requires complete cost coverage, not a partial subtotal.
+    expect(partial.costPerPassedTask).toBeUndefined();
+    expect(partial.metricCoverage?.modelCalls).toEqual({ observedTrials: 1, totalTrials: 2 });
+    expect(partial.metricCoverage?.costUsd).toEqual({ observedTrials: 1, totalTrials: 2 });
+  });
+
   it("summarizes runs across tasks", () => {
     const summary = summarizeRun(
       [trial("a", true, 100), trial("a", false, 300), trial("b", true, 200)],

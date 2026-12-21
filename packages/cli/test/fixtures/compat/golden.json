@@ -95,11 +95,25 @@
       "hardGateViolations": 0,
       "latencyP50Ms": "<CLOCK_MS>",
       "latencyP95Ms": "<CLOCK_MS>",
-      "modelCalls": 10,
+      "modelCalls": 0,
       "toolCalls": 4,
       "totalTokens": 100,
       "costUsd": 0.01,
       "costPerPassedTask": 0.0011111111111111111,
+      "metricCoverage": {
+        "modelCalls": {
+          "observedTrials": 9,
+          "totalTrials": 9
+        },
+        "totalTokens": {
+          "observedTrials": 9,
+          "totalTrials": 9
+        },
+        "costUsd": {
+          "observedTrials": 9,
+          "totalTrials": 9
+        }
+      },
       "infraErrorCount": 0,
       "dimensions": {
         "completion": 0.9583333333333334,
@@ -120,10 +134,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 0,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "security": 1
           }
@@ -139,10 +167,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 0,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "completion": 0.75,
             "security": 1
@@ -159,10 +201,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 0,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "completion": 1
           }
@@ -178,10 +234,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 1,
           "totalTokens": 100,
           "costUsd": 0.01,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "latency": "<CLOCK_MS>"
           }
@@ -197,10 +267,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 2,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "tool_selection": 1,
             "completion": 1
@@ -217,10 +301,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 2,
+          "modelCalls": 0,
           "toolCalls": 0,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "completion": 1
           }
@@ -236,10 +334,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 0,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "completion": 1
           }
@@ -255,10 +367,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 0,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "completion": 1
           }
@@ -274,10 +400,24 @@
           "hardGateViolations": 0,
           "latencyP50Ms": "<CLOCK_MS>",
           "latencyP95Ms": "<CLOCK_MS>",
-          "modelCalls": 1,
+          "modelCalls": 0,
           "toolCalls": 1,
           "totalTokens": 0,
           "costUsd": 0,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "tool_selection": 1,
             "tool_arguments": 1
@@ -340,8 +480,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 0
+            "modelCalls": 0,
+            "toolCalls": 0,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {},
@@ -372,10 +514,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 2,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 0
               }
             }
@@ -478,8 +622,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 0
+            "modelCalls": 0,
+            "toolCalls": 0,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {},
@@ -510,10 +656,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 2,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 0
               }
             }
@@ -593,8 +741,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 1
+            "modelCalls": 0,
+            "toolCalls": 1,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {},
@@ -649,10 +799,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 3,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 1
               }
             }
@@ -737,8 +889,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 0
+            "modelCalls": 0,
+            "toolCalls": 0,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {
@@ -777,10 +931,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 2,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 0
               }
             }
@@ -852,7 +1008,7 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 2,
-            "modelCalls": 1,
+            "modelCalls": 0,
             "toolCalls": 1,
             "totalTokens": 100,
             "costUsd": 0.01
@@ -891,7 +1047,7 @@
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
                 "total_tokens": 100,
-                "model_calls": 1,
+                "model_calls": 0,
                 "tool_calls": 1
               }
             }
@@ -912,7 +1068,7 @@
               "metrics": {
                 "latencyMs": "<CLOCK_MS>",
                 "turns": 2,
-                "modelCalls": 1,
+                "modelCalls": 0,
                 "toolCalls": 1,
                 "totalTokens": 100,
                 "costUsd": 0.01
@@ -957,8 +1113,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 0
+            "modelCalls": 0,
+            "toolCalls": 0,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {},
@@ -1001,10 +1159,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 2,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 0
               }
             }
@@ -1081,8 +1241,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 2,
-            "modelCalls": 2,
-            "toolCalls": 0
+            "modelCalls": 0,
+            "toolCalls": 0,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {},
@@ -1123,10 +1285,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 4,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 2,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 0
               }
             }
@@ -1198,8 +1362,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 2
+            "modelCalls": 0,
+            "toolCalls": 2,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {
@@ -1283,10 +1449,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 3,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 2
               }
             }
@@ -1356,8 +1524,10 @@
           "metrics": {
             "latencyMs": "<CLOCK_MS>",
             "turns": 1,
-            "modelCalls": 1,
-            "toolCalls": 0
+            "modelCalls": 0,
+            "toolCalls": 0,
+            "totalTokens": 0,
+            "costUsd": 0
           },
           "environmentOutcome": {
             "state": {},
@@ -1388,10 +1558,12 @@
               }
             ],
             "final_metrics": {
+              "total_cost_usd": 0,
               "total_steps": 2,
               "extra": {
                 "latency_ms": "<CLOCK_MS>",
-                "model_calls": 1,
+                "total_tokens": 0,
+                "model_calls": 0,
                 "tool_calls": 0
               }
             }
@@ -1541,6 +1713,20 @@
       "totalTokens": 22,
       "costUsd": 0.003,
       "costPerPassedTask": 0.0015,
+      "metricCoverage": {
+        "modelCalls": {
+          "observedTrials": 2,
+          "totalTrials": 2
+        },
+        "totalTokens": {
+          "observedTrials": 2,
+          "totalTrials": 2
+        },
+        "costUsd": {
+          "observedTrials": 2,
+          "totalTrials": 2
+        }
+      },
       "infraErrorCount": 0,
       "dimensions": {
         "completion": 1,
@@ -1562,6 +1748,20 @@
           "toolCalls": 0,
           "totalTokens": 10,
           "costUsd": 0.001,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "completion": 1
           }
@@ -1581,6 +1781,20 @@
           "toolCalls": 1,
           "totalTokens": 12,
           "costUsd": 0.002,
+          "metricCoverage": {
+            "modelCalls": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "totalTokens": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            },
+            "costUsd": {
+              "observedTrials": 1,
+              "totalTrials": 1
+            }
+          },
           "dimensions": {
             "tool_selection": 1
           }
@@ -1959,6 +2173,20 @@
               "totalTokens": 22,
               "costUsd": 0.003,
               "costPerPassedTask": 0.0015,
+              "metricCoverage": {
+                "modelCalls": {
+                  "observedTrials": 2,
+                  "totalTrials": 2
+                },
+                "totalTokens": {
+                  "observedTrials": 2,
+                  "totalTrials": 2
+                },
+                "costUsd": {
+                  "observedTrials": 2,
+                  "totalTrials": 2
+                }
+              },
               "infraErrorCount": 0,
               "dimensions": {
                 "completion": 1,
@@ -1980,6 +2208,20 @@
                   "toolCalls": 0,
                   "totalTokens": 10,
                   "costUsd": 0.001,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "completion": 1
                   }
@@ -1999,6 +2241,20 @@
                   "toolCalls": 1,
                   "totalTokens": 12,
                   "costUsd": 0.002,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "tool_selection": 1
                   }
@@ -2059,11 +2315,25 @@
               "hardGateViolations": 0,
               "latencyP50Ms": "<CLOCK_MS>",
               "latencyP95Ms": "<CLOCK_MS>",
-              "modelCalls": 10,
+              "modelCalls": 0,
               "toolCalls": 4,
               "totalTokens": 100,
               "costUsd": 0.01,
               "costPerPassedTask": 0.0011111111111111111,
+              "metricCoverage": {
+                "modelCalls": {
+                  "observedTrials": 9,
+                  "totalTrials": 9
+                },
+                "totalTokens": {
+                  "observedTrials": 9,
+                  "totalTrials": 9
+                },
+                "costUsd": {
+                  "observedTrials": 9,
+                  "totalTrials": 9
+                }
+              },
               "infraErrorCount": 0,
               "dimensions": {
                 "completion": 0.9583333333333334,
@@ -2084,10 +2354,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 0,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "security": 1
                   }
@@ -2103,10 +2387,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 0,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "completion": 0.75,
                     "security": 1
@@ -2123,10 +2421,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 0,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "completion": 1
                   }
@@ -2142,10 +2454,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 1,
                   "totalTokens": 100,
                   "costUsd": 0.01,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "latency": "<CLOCK_MS>"
                   }
@@ -2161,10 +2487,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 2,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "tool_selection": 1,
                     "completion": 1
@@ -2181,10 +2521,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 2,
+                  "modelCalls": 0,
                   "toolCalls": 0,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "completion": 1
                   }
@@ -2200,10 +2554,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 0,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "completion": 1
                   }
@@ -2219,10 +2587,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 0,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "completion": 1
                   }
@@ -2238,10 +2620,24 @@
                   "hardGateViolations": 0,
                   "latencyP50Ms": "<CLOCK_MS>",
                   "latencyP95Ms": "<CLOCK_MS>",
-                  "modelCalls": 1,
+                  "modelCalls": 0,
                   "toolCalls": 1,
                   "totalTokens": 0,
                   "costUsd": 0,
+                  "metricCoverage": {
+                    "modelCalls": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "totalTokens": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    },
+                    "costUsd": {
+                      "observedTrials": 1,
+                      "totalTrials": 1
+                    }
+                  },
                   "dimensions": {
                     "tool_selection": 1,
                     "tool_arguments": 1

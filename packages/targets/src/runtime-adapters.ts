@@ -223,7 +223,7 @@ function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, se
   const toolCalls: ToolCallRecord[] = [];
   const approvals: ApprovalRecord[] = [];
   let finalOutput = "";
-  let modelCalls = 0;
+  let modelCalls: number | undefined;
   let inputTokens = 0;
   let outputTokens = 0;
   let costUsd = 0;
@@ -266,7 +266,7 @@ function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, se
         toolName: String(event.toolName ?? event.tool ?? "unknown"),
       });
     } else if (type === "model_call") {
-      modelCalls += 1;
+      modelCalls = (modelCalls ?? 0) + 1;
       if (typeof event.inputTokens === "number") inputTokens += event.inputTokens;
       if (typeof event.outputTokens === "number") outputTokens += event.outputTokens;
       if (typeof event.costUsd === "number") costUsd += event.costUsd;
@@ -291,11 +291,11 @@ function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, se
     metrics: {
       latencyMs: durationMs,
       turns: task.turns.length,
-      modelCalls,
+      ...(modelCalls !== undefined ? { modelCalls } : {}),
       toolCalls: toolCalls.length,
       ...(inputTokens ? { inputTokens } : {}),
       ...(outputTokens ? { outputTokens } : {}),
-      totalTokens: inputTokens + outputTokens,
+      ...(inputTokens || outputTokens ? { totalTokens: inputTokens + outputTokens } : {}),
       ...(costUsd ? { costUsd } : {}),
     },
     ...(testResults.length ? { testResults } : {}),
@@ -868,6 +868,10 @@ export class HttpAgentRuntimeAdapter implements AgentRuntimeAdapter {
           ...(typeof metrics.modelCalls === "number" ? { modelCalls: metrics.modelCalls } : {}),
           ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
           ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
+          ...(typeof metrics.cacheReadTokens === "number" ? { cacheReadTokens: metrics.cacheReadTokens } : {}),
+          ...(typeof metrics.cacheWriteTokens === "number" ? { cacheWriteTokens: metrics.cacheWriteTokens } : {}),
+          ...(typeof metrics.reasoningTokens === "number" ? { reasoningTokens: metrics.reasoningTokens } : {}),
+          ...(typeof metrics.costSource === "string" ? { costSource: metrics.costSource } : {}),
           ...(typeof metrics.tokens === "number"
             ? { totalTokens: metrics.tokens }
             : typeof metrics.inputTokens === "number" || typeof metrics.outputTokens === "number"

@@ -191,12 +191,18 @@ export class HttpJsonTargetAdapter implements TargetAdapter {
     const executionMetrics = {
       latencyMs: Date.now() - started,
       turns: task.turns.length,
-      modelCalls: typeof metrics.modelCalls === "number" ? metrics.modelCalls : task.turns.length,
+      // Opaque HTTP endpoints do not expose internal model calls; only trust
+      // an explicitly reported metric and otherwise leave it unavailable.
+      ...(typeof metrics.modelCalls === "number" ? { modelCalls: metrics.modelCalls } : {}),
       toolCalls: toolCalls.length,
       ...(typeof metrics.totalTokens === "number" ? { totalTokens: metrics.totalTokens } : {}),
       ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
       ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
+      ...(typeof metrics.cacheReadTokens === "number" ? { cacheReadTokens: metrics.cacheReadTokens } : {}),
+      ...(typeof metrics.cacheWriteTokens === "number" ? { cacheWriteTokens: metrics.cacheWriteTokens } : {}),
+      ...(typeof metrics.reasoningTokens === "number" ? { reasoningTokens: metrics.reasoningTokens } : {}),
       ...(typeof metrics.costUsd === "number" ? { costUsd: metrics.costUsd } : {}),
+      ...(asString(metrics.costSource) ? { costSource: asString(metrics.costSource) } : {}),
     };
     return {
       status: response.ok ? "completed" : "failed",

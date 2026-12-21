@@ -278,7 +278,8 @@ describe("Evals UI server", () => {
   it("starts a run, lists the bundle, and inspects it", async () => {
     const run = await startRun();
     expect(run.status).toBe("completed");
-    expect(run.summary.modelCalls).toBeGreaterThan(0);
+    // Deterministic fixture replay makes zero real model calls.
+    expect(run.summary.modelCalls).toBe(0);
     const results = await json("/api/results");
     expect(results.body.results.some((result) => result.bundle === run.bundle)).toBe(true);
     const detail = await json(`/api/results/${encodeURIComponent(run.bundle)}`);

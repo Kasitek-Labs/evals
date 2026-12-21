@@ -127,6 +127,7 @@ apiKey: "\${API_KEY}"
     const execution = await adapter.runTrial(task(), await context(config));
     expect(execution.finalOutput).toBe("hello from fixture");
     expect(execution.toolCalls).toHaveLength(1);
+    expect(execution.metrics.modelCalls).toBe(0);
   });
 
   it("runs an HTTP JSON target", async () => {
@@ -143,6 +144,7 @@ apiKey: "\${API_KEY}"
     const execution = await adapter.runTrial(task(), await context(config));
     expect(execution.finalOutput).toBe("hello from http");
     expect(execution.metrics.totalTokens).toBe(21);
+    expect(execution.metrics.modelCalls).toBeUndefined();
   });
 
   it("runs a KasiTek server target through public endpoints", async () => {
@@ -196,6 +198,11 @@ apiKey: "\${API_KEY}"
     expect(execution.finalOutput).toBe("hello from server");
     expect(execution.toolCalls).toHaveLength(1);
     expect(execution.metrics.totalTokens).toBe(30);
+    // Legacy servers without model events do not get a fabricated model count.
+    expect(execution.metrics.modelCalls).toBeUndefined();
+    expect(execution.atifV2?.source).toBe("unavailable");
+    expect(execution.atifV2?.runs[0]?.warnings.some((warning) => /HTTP 404/.test(warning))).toBe(true);
+    expect(execution.atifV2?.losses?.length).toBeGreaterThan(0);
     expect(execution.trajectory?.schema_version).toBe("ATIF-v1.8");
     expect(execution.trajectory?.session_id).toBe("s1");
     expect(execution.trajectory?.agent.name).toBe("Test Agent");
@@ -210,6 +217,230 @@ apiKey: "\${API_KEY}"
     expect(definitions).toContain('"name":"web_search"');
     expect(execution.trajectory?.steps.some((step) => step.source === "agent" && step.tool_calls?.[0]?.function_name === "echo")).toBe(true);
     expect(execution.trajectory?.steps.some((step) => step.observation?.results.some((res) => res.source_call_id === "c1"))).toBe(true);
+  });
+
+  it("consumes native ATIF v2 trajectories from Nexus and uses reported metrics", async () => {
+    const events = [
+      { type: "turn.completed", data: { usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, costUsd: 0.001 } } },
+      { type: "tool.requested", data: { callId: "c1", toolName: "echo", arguments: { value: "hello" } } },
+      { type: "tool.completed", data: { callId: "c1", toolName: "echo", result: { ok: true }, isError: false } },
+    ];
+    const nativeTrajectory = [
+      {
+        type: "meta",
+        meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+      },
+      {
+        type: "session",
+        session_id: "s1",
+        session: {
+          final_metrics: {
+            total_steps: 2,
+            total_llm_calls: 3,
+            total_input_tokens: 120,
+            total_output_tokens: 30,
+            total_cache_read_tokens: 8,
+            total_reasoning_tokens: 4,
+            total_cost_usd: 0.05,
+            cost_source: "reported",
+            total_duration_ms: 500,
+          },
+        },
+      },
+      {
+        type: "trajectory",
+        trajectory_id: "r1",
+        session_id: "s1",
+        trajectory: {
+          status: "completed",
+          agent: { name: "Nexus Agent", version: "4", model: { name: "served-model" } },
+          step_count: 2,
+          final_metrics: {
+            total_steps: 2,
+            total_llm_calls: 3,
+            total_input_tokens: 120,
+            total_output_tokens: 30,
+            total_cache_read_tokens: 8,
+            total_reasoning_tokens: 4,
+            total_cost_usd: 0.05,
+            cost_source: "reported",
+            total_duration_ms: 500,
+          },
+        },
+      },
+      {
+        type: "step",
+        trajectory_id: "r1",
+        session_id: "s1",
+        step: {
+          step_id: 1,
+          source: "user",
+          content: [{ type: "text", text: "say hello" }],
+        },
+      },
+      {
+        type: "step",
+        trajectory_id: "r1",
+        session_id: "s1",
+        step: {
+          step_id: 2,
+          source: "agent",
+          content: [{ type: "text", text: "hello from server" }],
+          actions: [
+            {
+              action_id: "1:c1",
+              name: "echo",
+              arguments: { value: "hello" },
+              output: [{ type: "data", data: { ok: true } }],
+              errored: false,
+            },
+          ],
+          stop_reason: "completed",
+        },
+      },
+    ];
+    const nativeEvents = [
+      { type: "meta", meta: { schema_version: "ATIF-v2.0", document_type: "events" } },
+      {
+        type: "event",
+        trajectory_id: "r1",
+        event: { event_id: "ev-1", timestamp: "2026-01-01T00:00:00Z", step: { source: "user" } },
+      },
+      {
+        type: "extension",
+        trajectory_id: "r1",
+        extension: {
+          namespace: "com.kasitek.nexus.run-event",
+          data: { event_id: "ev-1", event_type: "turn.started", payload: { turn: 1 } },
+        },
+      },
+    ];
+    const { baseUrl } = await listen((request, response) => {
+      const url = request.url ?? "/";
+      if (url === "/health") return json(response, 200, { status: "ok" });
+      if (url === "/v1/agents/agent-1") {
+        return json(response, 200, {
+          agent: { id: "agent-1", name: "Test Agent" },
+          versions: [{ id: "v1", version: 1, config: { instructions: "Test.", model: { model: "served-model" } } }],
+          deployments: [],
+        });
+      }
+      if (url === "/v1/sessions" && request.method === "POST") return json(response, 200, { sessionId: "s1" });
+      if (url === "/v1/sessions/s1/messages" && request.method === "POST") return json(response, 200, { runId: "r1" });
+      if (url === "/v1/runs/r1") {
+        return json(response, 200, {
+          run: { id: "r1", status: "completed", output: { output: "hello from server" } },
+          events,
+        });
+      }
+      if (url === "/v1/runs/r1/trajectory?format=atif-v2") {
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end(nativeTrajectory.map((line) => JSON.stringify(line)).join("\n") + "\n");
+        return;
+      }
+      if (url === "/v1/runs/r1/trajectory?format=atif-v2-events") {
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end(nativeEvents.map((line) => JSON.stringify(line)).join("\n") + "\n");
+        return;
+      }
+      if (url === "/v1/sessions/s1?limit=500") {
+        return json(response, 200, {
+          messages: [
+            { role: "user", content: "say hello" },
+            { role: "assistant", content: "hello from server" },
+          ],
+        });
+      }
+      return json(response, 404, { error: { message: `unexpected ${url}` } });
+    });
+    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const execution = await new AgentServerTargetAdapter(config).runTrial(task(), await context(config));
+    expect(execution.status).toBe("completed");
+    expect(execution.metrics.modelCalls).toBe(3);
+    expect(execution.metrics.inputTokens).toBe(120);
+    expect(execution.metrics.outputTokens).toBe(30);
+    expect(execution.metrics.totalTokens).toBe(150);
+    expect(execution.metrics.costUsd).toBe(0.05);
+    expect(execution.atifV2?.source).toBe("native");
+    expect(execution.atifV2?.producer).toBe("nexus-agent-server");
+    expect(execution.atifV2?.coverage).toMatchObject({
+      trajectory: "reported",
+      model_calls: "reported",
+      tools: "reported",
+      tokens: "reported",
+      cost: "reported",
+    });
+    expect(execution.atifV2?.warnings).toEqual([]);
+    const run = execution.atifV2?.runs[0];
+    expect(run?.runId).toBe("r1");
+    expect(run?.sessionId).toBe("s1");
+    expect(run?.documents.map((document) => document.format)).toEqual(["trajectories", "events"]);
+    expect(run?.documents[0]?.recordCount).toBe(5);
+    expect(run?.metrics).toMatchObject({ modelCalls: 3, toolCalls: 1, inputTokens: 120, outputTokens: 30, costUsd: 0.05 });
+    // Legacy v1.8 trajectory remains available for existing readers.
+    expect(execution.trajectory?.schema_version).toBe("ATIF-v1.8");
+  });
+
+  it("rejects schema-invalid native ATIF v2 documents and keeps unknown counts unavailable", async () => {
+    const events = [
+      { type: "turn.completed", data: { usage: { totalTokens: 12, costUsd: 0.002 } } },
+      { type: "step.completed", data: { step: "model" } },
+    ];
+    const invalidTrajectory = [
+      JSON.stringify({ type: "meta", meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" } }),
+      JSON.stringify({ type: "event", trajectory_id: "r1", event: { event_id: "e1", timestamp: "2026-01-01T00:00:00Z" } }),
+    ].join("\n");
+    const { baseUrl } = await listen((request, response) => {
+      const url = request.url ?? "/";
+      if (url === "/health") return json(response, 200, { status: "ok" });
+      if (url === "/v1/agents/agent-1") {
+        return json(response, 200, { agent: { id: "agent-1", name: "Legacy Agent" }, versions: [], deployments: [] });
+      }
+      if (url === "/v1/sessions" && request.method === "POST") return json(response, 200, { sessionId: "s1" });
+      if (url === "/v1/sessions/s1/messages" && request.method === "POST") return json(response, 200, { runId: "r1" });
+      if (url === "/v1/runs/r1") {
+        return json(response, 200, {
+          run: { id: "r1", status: "completed", output: { output: "legacy answer" } },
+          events,
+        });
+      }
+      if (url === "/v1/runs/r1/trajectory?format=atif-v2") {
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end(invalidTrajectory);
+        return;
+      }
+      if (url === "/v1/runs/r1/trajectory?format=atif-v2-events") {
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end([
+          JSON.stringify({ type: "meta", meta: { schema_version: "ATIF-v2.0", document_type: "events" } }),
+          JSON.stringify({
+            type: "event",
+            trajectory_id: "r1",
+            event: { event_id: "e1", timestamp: "2026-01-01T00:00:00Z", step: { source: "user", content: [{ type: "text", text: "say hello" }] } },
+          }),
+        ].join("\n") + "\n");
+        return;
+      }
+      if (url === "/v1/sessions/s1?limit=500") {
+        return json(response, 200, {
+          messages: [{ role: "user", content: "say hello" }, { role: "assistant", content: "legacy answer" }],
+        });
+      }
+      return json(response, 404, { error: { message: `unexpected ${url}` } });
+    });
+    const config = base("agent-server", { baseUrl, apiKey: "test", agentId: "agent-1" });
+    const execution = await new AgentServerTargetAdapter(config).runTrial(task(), await context(config));
+    expect(execution.status).toBe("completed");
+    // Only the explicit legacy model step was counted; no turn-length heuristic.
+    expect(execution.metrics.modelCalls).toBe(1);
+    expect(execution.metrics.totalTokens).toBe(12);
+    expect(execution.metrics.costUsd).toBe(0.002);
+    expect(execution.atifV2?.source).toBe("native");
+    expect(execution.atifV2?.coverage.trajectory).toBe("unavailable");
+    expect(execution.atifV2?.coverage.events).toBe("reported");
+    expect(execution.atifV2?.runs[0]?.documents.map((document) => document.format)).toEqual(["events"]);
+    expect(execution.atifV2?.warnings.some((warning) => /trajectories document rejected/.test(warning))).toBe(true);
+    expect(execution.atifV2?.losses?.some((loss) => /trajectories document was unavailable/.test(loss))).toBe(true);
   });
 
   it("waits for and resolves KasiTek approvals", async () => {

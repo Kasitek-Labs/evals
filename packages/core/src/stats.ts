@@ -1,6 +1,7 @@
 import type {
   CoveragePolicy,
   EligibilityAssessment,
+  MetricCoverage,
   ResultCoverage,
   RunSummary,
   TaskSummary,
@@ -70,6 +71,42 @@ export function fishersExactPValue(a: number, b: number, c: number, d: number): 
     if (probability <= observed * 1.0000001) pValue += probability;
   }
   return Math.min(1, Math.max(0, pValue));
+}
+
+
+function sumKnown(
+  trials: readonly TrialResult[],
+  pick: (trial: TrialResult) => number | undefined,
+): number | undefined {
+  let sum = 0;
+  let observed = false;
+  for (const trial of trials) {
+    const value = pick(trial);
+    if (typeof value === "number" && Number.isFinite(value)) {
+      sum += value;
+      observed = true;
+    }
+  }
+  return observed ? sum : undefined;
+}
+
+function metricCoverageFor(trials: readonly TrialResult[]): MetricCoverage {
+  const observed = (pick: (trial: TrialResult) => number | undefined) =>
+    trials.filter((trial) => typeof pick(trial) === "number").length;
+  return {
+    modelCalls: {
+      observedTrials: observed((trial) => trial.execution.metrics.modelCalls),
+      totalTrials: trials.length,
+    },
+    totalTokens: {
+      observedTrials: observed((trial) => trial.execution.metrics.totalTokens),
+      totalTrials: trials.length,
+    },
+    costUsd: {
+      observedTrials: observed((trial) => trial.execution.metrics.costUsd),
+      totalTrials: trials.length,
+    },
+  };
 }
 
 export function percentile(values: number[], p: number): number {
@@ -232,6 +269,9 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
   for (const [taskId, attempts] of [...byTask.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const passed = attempts.filter((trial) => trial.passed).length;
     const latencies = attempts.map((trial) => trial.execution.metrics.latencyMs);
+    const taskModelCalls = sumKnown(attempts, (trial) => trial.execution.metrics.modelCalls);
+    const taskTotalTokens = sumKnown(attempts, (trial) => trial.execution.metrics.totalTokens);
+    const taskCostUsd = sumKnown(attempts, (trial) => trial.execution.metrics.costUsd);
     tasks.push({
       taskId,
       title: attempts[0]?.taskTitle ?? taskId,
@@ -243,18 +283,28 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
       hardGateViolations: attempts.reduce((sum, trial) => sum + trial.hardGateViolations, 0),
       latencyP50Ms: percentile(latencies, 0.5),
       latencyP95Ms: percentile(latencies, 0.95),
-      modelCalls: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.modelCalls ?? trial.execution.metrics.turns), 0),
+      ...(taskModelCalls !== undefined ? { modelCalls: taskModelCalls } : {}),
       toolCalls: attempts.reduce((sum, trial) => sum + trial.execution.metrics.toolCalls, 0),
-      totalTokens: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.totalTokens ?? 0), 0),
-      costUsd: attempts.reduce((sum, trial) => sum + (trial.execution.metrics.costUsd ?? 0), 0),
+      ...(taskTotalTokens !== undefined ? { totalTokens: taskTotalTokens } : {}),
+      ...(taskCostUsd !== undefined ? { costUsd: taskCostUsd } : {}),
+      metricCoverage: metricCoverageFor(attempts),
       ...(attempts.some((trial) => trial.dimensions) ? { dimensions: averageDimensions(attempts.map((trial) => trial.dimensions)) } : {}),
       ...(Object.keys(failureBuckets(attempts)).length > 0 ? { failureBuckets: failureBuckets(attempts) } : {}),
     });
   }
   const latencies = trials.map((trial) => trial.execution.metrics.latencyMs);
   const totalPassed = trials.filter((trial) => trial.passed).length;
-  const totalTokens = trials.reduce((sum, trial) => sum + (trial.execution.metrics.totalTokens ?? 0), 0);
-  const costUsd = trials.reduce((sum, trial) => sum + (trial.execution.metrics.costUsd ?? 0), 0);
+  const totalTokens = sumKnown(trials, (trial) => trial.execution.metrics.totalTokens);
+  const costUsd = sumKnown(trials, (trial) => trial.execution.metrics.costUsd);
+  const modelCalls = sumKnown(trials, (trial) => trial.execution.metrics.modelCalls);
+  const runMetricCoverage = metricCoverageFor(trials);
+  const costKnownForEveryTrial = runMetricCoverage.costUsd.observedTrials === trials.length;
+  const costPerPassedTask =
+    costUsd !== undefined && costKnownForEveryTrial
+      ? totalPassed > 0
+        ? costUsd / totalPassed
+        : 0
+      : undefined;
   const status = trials.some((trial) => trial.status === "cancelled")
     ? "cancelled"
     : trials.some((trial) => trial.status === "failed")
@@ -277,11 +327,12 @@ export function summarizeRun(trials: TrialResult[], options: SummaryOptions): Ru
     hardGateViolations: trials.reduce((sum, trial) => sum + trial.hardGateViolations, 0),
     latencyP50Ms: percentile(latencies, 0.5),
     latencyP95Ms: percentile(latencies, 0.95),
-    modelCalls: trials.reduce((sum, trial) => sum + (trial.execution.metrics.modelCalls ?? trial.execution.metrics.turns), 0),
+    ...(modelCalls !== undefined ? { modelCalls } : {}),
     toolCalls: trials.reduce((sum, trial) => sum + trial.execution.metrics.toolCalls, 0),
-    totalTokens,
-    costUsd,
-    costPerPassedTask: totalPassed > 0 ? costUsd / totalPassed : 0,
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(costPerPassedTask !== undefined ? { costPerPassedTask } : {}),
+    metricCoverage: runMetricCoverage,
     infraErrorCount: trials.filter((trial) => trial.failureCategory === "infra_error").length,
     ...(trials.some((trial) => trial.dimensions) ? { dimensions: averageDimensions(trials.map((trial) => trial.dimensions)) } : {}),
     ...(Object.keys(failureBuckets(trials)).length > 0 ? { failureBuckets: failureBuckets(trials) } : {}),

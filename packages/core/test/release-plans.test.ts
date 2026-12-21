@@ -719,6 +719,40 @@ describe("gate verdicts", () => {
     }
   });
 
+  it("returns inconclusive when a cost budget rule has no cost evidence", async () => {
+    const store = await freshStore();
+    try {
+      const p = await seedProfile(store, "agent-a");
+      const s = suite("suite-a", ["case-a"]);
+      const noCost = trialFor("run", "case-a", 1, true);
+      noCost.execution.metrics = { latencyMs: 10, turns: 1, toolCalls: 0 };
+      const run = await persistRun({
+        store,
+        runId: "run",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-a") }),
+        trials: [noCost],
+      });
+      const plan = {
+        ...(await createPlanFromPreset(store, "quick-smoke", { id: "gate-cost", workspaceId: "ws-test" })).plan,
+        gateRules: normalizeGateRules({ maxCostUsd: 0.05 }),
+      };
+      const verdict = evaluateGate({
+        plan,
+        baselineRun: run,
+        baselineTrials: [noCost],
+        candidateRun: run,
+        candidateTrials: [noCost],
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(verdict.verdict).toBe("inconclusive");
+      expect(verdict.reasons.some((reason) => reason.code === "missing_cost_evidence")).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
   it("returns inconclusive for missing baselines, missing coverage, grader errors and cancellation", () => {
     const basePlan = {
       schemaVersion: "1.0" as const,
