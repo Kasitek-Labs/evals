@@ -311,7 +311,12 @@ function usage(): string {
   evals run <suite> --target <file> [--trials N] [--concurrency N]
         [--tag TAG] [--task ID] [--out DIR] [--json]
   evals health --target <file> [--json]
-  evals serve [--port 4320] [--host 127.0.0.1] [--data-dir DIR]
+  evals serve [--port 4320] [--host 127.0.0.1] [--data-dir DIR] [--public-url URL]
+  evals pairing init --issuer URL --workspace ID --permissions read,run[,write,manage] [--ttl SECONDS] [--server-url URL] [--data-dir DIR] [--json]
+  evals pairing status [--data-dir DIR] [--json]
+  evals pairing revoke <pairingId> [--reason TEXT] [--data-dir DIR] [--json]
+  evals pairing revoke-code <codeId> [--data-dir DIR] [--json]
+  evals pairing rotate-key [--data-dir DIR] [--json]
   evals init [dir] [--json]
   evals prune [--days 30] [--dry-run] [--json]
 
@@ -2853,10 +2858,104 @@ async function healthCommand(parsed: Parsed): Promise<number> {
   return result.ok ? 0 : 1;
 }
 
+async function pairingCommand(parsed: Parsed): Promise<number> {
+  const action = parsed.positionals[0] ?? "status";
+  const root = resolve(flag(parsed.flags, "data-dir") ?? process.env.EVALS_DATA_DIR ?? process.cwd());
+  const server = await import("@kasitek/evals-server");
+  try {
+    if (action === "init") {
+      const issuer = flag(parsed.flags, "issuer");
+      const workspaceId = flag(parsed.flags, "workspace");
+      const permissions = flag(parsed.flags, "permissions");
+      if (!issuer || !workspaceId || !permissions) {
+        throw new CliError("pairing init requires --issuer URL --workspace ID --permissions read,run[,write,manage]", 2);
+      }
+      const ttlRaw = flag(parsed.flags, "ttl");
+      const result = await server.createPairingCode(root, {
+        issuer,
+        workspaceId,
+        permissions,
+        ...(ttlRaw ? { ttlSeconds: Number(ttlRaw) } : {}),
+        ...(flag(parsed.flags, "server-url") ? { serverUrl: flag(parsed.flags, "server-url") } : {}),
+        ...(flag(parsed.flags, "server-name") ? { serverName: flag(parsed.flags, "server-name") } : {}),
+      });
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: result }));
+      } else {
+        console.log(`pairing code: ${result.code}`);
+        console.log(`expires: ${result.expiresAt}`);
+        console.log(`server: ${result.serverName} (${result.serverId}) at ${result.serverUrl ?? flag(parsed.flags, "server-url") ?? "request URL"}`);
+        console.log(`issuer: ${result.issuer}`);
+        console.log(`workspace: ${result.workspaceId}`);
+        console.log(`local permission ceiling: ${result.permissions.join(", ")}`);
+        console.log("Enter this one-time code in Spectra while signed in to that workspace. It is shown once and expires.");
+      }
+      return 0;
+    }
+    if (action === "status" || action === "list") {
+      const result = await server.pairingStatus(root);
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: result }));
+      } else {
+        console.log(`pairing ${result.enabled ? "enabled" : "not configured"}; server ${result.serverId ?? "uninitialized"} (${result.serverName})`);
+        if (result.keyThumbprint) console.log(`server identity key thumbprint: ${result.keyThumbprint}`);
+        console.log(`pending codes: ${result.pendingCodes.length}`);
+        for (const entry of result.pendingCodes) {
+          console.log(`  ${entry.id}  ${entry.usedAt ? "used" : entry.revokedAt ? "revoked" : "pending"}  expires ${entry.expiresAt}  workspace ${entry.workspaceId}  permissions ${entry.permissions.join(",")}`);
+        }
+        console.log(`pairings: ${result.pairings.length}`);
+        for (const entry of result.pairings) {
+          console.log(`  ${entry.pairingId}  ${entry.status}  ${entry.email}  workspace ${entry.workspaceId}  permissions ${entry.permissions.join(",")}  issuer ${entry.issuer}`);
+        }
+      }
+      return 0;
+    }
+    if (action === "revoke") {
+      const pairingId = parsed.positionals[1];
+      if (!pairingId) throw new CliError("pairing revoke requires <pairingId>", 2);
+      const result = await server.revokeLocalPairing(root, {
+        pairingId,
+        ...(flag(parsed.flags, "reason") ? { reason: flag(parsed.flags, "reason") } : {}),
+        actor: flag(parsed.flags, "actor") ?? "local-admin",
+      });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`revoked pairing ${result.pairingId} at ${result.revokedAt}`);
+      return 0;
+    }
+    if (action === "revoke-code") {
+      const codeId = parsed.positionals[1];
+      if (!codeId) throw new CliError("pairing revoke-code requires <codeId>", 2);
+      const result = await server.revokePendingPairingCode(root, { codeId });
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else console.log(`revoked pairing code ${result.id}`);
+      return 0;
+    }
+    if (action === "rotate-key" || action === "rotate-server-key") {
+      const result = await server.rotateServerIdentityKey(root);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: true, data: result }));
+      else {
+        console.log(`rotated server identity key: ${result.previousKeyThumbprint} -> ${result.keyThumbprint}`);
+        console.log("Paired Spectra sessions refresh this public key automatically on their next renewal.");
+      }
+      return 0;
+    }
+    throw new CliError("usage: evals pairing init|status|revoke|revoke-code|rotate-key", 2);
+  } catch (error) {
+    if (error instanceof Error && error.name === "PairingError") {
+      const status = error as Error & { code?: string; statusCode?: number };
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: false, error: { code: status.code ?? "PAIRING_ERROR", message: error.message } }));
+      else console.error(error.message);
+      return 1;
+    }
+    throw error;
+  }
+}
+
 async function serveCommand(parsed: Parsed): Promise<number> {
   const port = Number(flag(parsed.flags, "port") ?? process.env.EVALS_API_PORT ?? "4320");
   const host = flag(parsed.flags, "host") ?? "127.0.0.1";
   const root = resolve(flag(parsed.flags, "data-dir") ?? process.env.EVALS_DATA_DIR ?? process.cwd());
+  if (flag(parsed.flags, "public-url")) process.env.EVALS_PUBLIC_URL = flag(parsed.flags, "public-url");
   const { startEvalsServer } = await import("@kasitek/evals-server");
   const server = await startEvalsServer({
     port,
@@ -2868,6 +2967,7 @@ async function serveCommand(parsed: Parsed): Promise<number> {
   console.log(`evals serve: http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${typeof address === "object" && address ? address.port : port}`);
   console.log(`data: ${root}`);
   console.log("headless API only; connect a hosted frontend or use the REST API");
+  console.log("pair a Spectra workspace with: evals pairing init --issuer <url> --workspace <id> --permissions read,run");
   await new Promise<void>((done) => {
     const stop = () => server.close(() => done());
     process.once("SIGINT", stop);
@@ -4149,6 +4249,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return triageCommand(parsed);
     case "health":
       return healthCommand(parsed);
+    case "pairing":
+      return pairingCommand(parsed);
     case "serve":
       return serveCommand(parsed);
     case "init":

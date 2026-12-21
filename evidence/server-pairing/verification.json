@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "1.0",
+  "rehearsedAt": "2026-12-21T10:44:11.655Z",
+  "services": {
+    "spectraWeb": "http://127.0.0.1:3195",
+    "spectraApi": "http://127.0.0.1:40251",
+    "evalsServer": "http://127.0.0.1:42021",
+    "spectraStore": "isolated-postgres",
+    "evalsDataDir": "temporary isolated directory"
+  },
+  "checks": [
+    {
+      "name": "isolated local services started",
+      "ok": true,
+      "detail": "Spectra API Postgres isolated database"
+    },
+    {
+      "name": "wrong one-time code rejected",
+      "ok": true
+    },
+    {
+      "name": "browser storage has no code/token/raw key",
+      "ok": true
+    },
+    {
+      "name": "browser DPoP key is non-extractable IndexedDB key",
+      "ok": true
+    },
+    {
+      "name": "run executes on real evals server with paired DPoP access",
+      "ok": true
+    },
+    {
+      "name": "reload restores paired workspace without code or key paste",
+      "ok": true
+    },
+    {
+      "name": "expired short-lived access token renews via Spectra with DPoP proof",
+      "ok": true,
+      "detail": "2 -> 3 token issuances"
+    },
+    {
+      "name": "server identity key rotation recovers automatically",
+      "ok": true
+    },
+    {
+      "name": "browser DPoP key rotation changes non-extractable key",
+      "ok": true
+    },
+    {
+      "name": "logout clears active pointer while keeping saved pairing metadata",
+      "ok": true
+    },
+    {
+      "name": "sign back in and reconnect saved pairing without pasting a key",
+      "ok": true
+    },
+    {
+      "name": "pairing recorded on evaluation server as active",
+      "ok": true
+    },
+    {
+      "name": "server-side revocation clears browser pairing state and memory",
+      "ok": true
+    },
+    {
+      "name": "server-side revocation deletes browser DPoP key",
+      "ok": true
+    },
+    {
+      "name": "pairing code for another workspace is rejected",
+      "ok": true
+    },
+    {
+      "name": "read-only local ceiling disables run action in UI",
+      "ok": true
+    },
+    {
+      "name": "connection details show read-only permission ceiling",
+      "ok": true
+    },
+    {
+      "name": "manual revocation revoked local pairing",
+      "ok": true
+    },
+    {
+      "name": "manual revocation removed saved pairing and browser key",
+      "ok": true
+    }
+  ]
+}

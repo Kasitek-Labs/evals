@@ -26,7 +26,8 @@
     "validate:references": "node scripts/validate-reference-profiles.mjs",
     "rehearse:plans": "node scripts/rehearse-release-plans.mjs",
     "rehearse:environments": "node scripts/rehearse-environments.mjs",
-    "rehearse:environments:containers": "node scripts/rehearse-environments-containers.mjs"
+    "rehearse:environments:containers": "node scripts/rehearse-environments-containers.mjs",
+    "rehearse:pairing": "node scripts/rehearse-pairing.mjs"
   },
   "devDependencies": {
     "@kasitek/evals-cli": "workspace:*",

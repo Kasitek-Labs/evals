@@ -126,3 +126,7 @@ Automation must read those fields rather than parse prose:
 
 The machine-readable copy of this mapping is `PORTABLE_REPORT_EXIT_CODES`
 in `@kasitek/evals-core`.
+
+## Server pairing
+
+Standalone Spectra server pairing uses a versioned `1.0` protocol between a standalone `evals serve` evaluation server and the hosted Spectra API/browser. Admin CLI commands create expiring one-time codes for an exact issuer, workspace, pinned server URL and cumulative local permission ceiling (`read < run < write < manage`). Pairing and access tokens are ES256 JWTs issued by the pinned Spectra pairing issuer with `iss`, `aud` (`[serverId, serverUrl]`), `sub`/account + Ory identity claims, `workspace`, `product: "spectra"`, `token_use` (`pairing` | `access`), `pairing`, `server_id`, `server_url`, `server_key_thumbprint`, scoped `permissions`, `cnf.jkt` and TTL `<= 300s`. Direct requests use RFC 9449 `Authorization: DPoP <token>` plus a `DPoP` proof (`htm`, `htu`, `iat`, `jti`, `ath`) and persistent replay guards; browser keys are non-extractable IndexedDB CryptoKeys. Discovery is served at `/.well-known/spectra-server-pairing` and `/.well-known/spectra-server-pairing/jwks` on the Spectra issuer origin. See [server-pairing.md](server-pairing.md) for the full flow, error codes, storage/migration rules, rotation and revocation.

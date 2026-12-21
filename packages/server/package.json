@@ -11,12 +11,15 @@
   },
   "files": [
     "server.mjs",
-    "server.d.ts"
+    "server.d.ts",
+    "pairing.mjs",
+    "pairing.d.ts"
   ],
   "dependencies": {
     "@kasitek/evals-contracts": "workspace:*",
     "@kasitek/evals-core": "workspace:*",
-    "yaml": "^2.8.1"
+    "yaml": "^2.8.1",
+    "jose": "6.1.0"
   },
   "license": "Apache-2.0",
   "repository": {

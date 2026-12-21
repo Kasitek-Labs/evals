@@ -12,6 +12,7 @@ Spectra runs versioned YAML or JSON suites against real agents, grades every tri
 - **Regression gating:** Compare runs against baselines and fail CI with deterministic exit codes on regressions.
 - **Agent profiles & provider setup:** Apply declarative eval agent profiles and configure model providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, OpenCode, or custom endpoints) through the CLI or headless API.
 - **Headless server & managed runtime:** Inspect runs and manage profiles through the `evals serve` HTTP API (with the hosted Spectra frontend or your own client), or spin up a local managed Agent Server stack with a single command.
+- **Secure server pairing:** Link a hosted Spectra workspace to a standalone evaluation server with an admin-approved one-time code, short-lived ES256 DPoP-bound tokens, local permission ceilings, renewal, revocation and key rotation — no static server key in the browser and no tunnel. See [Secure server pairing](docs/server-pairing.md).
 
 ## Example
 
@@ -74,7 +75,22 @@ cd my-evals
 evals serve
 ```
 
-`evals serve` exposes the standalone evaluation API on `http://127.0.0.1:4320` and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere, `--port`/`--host` to bind, and `EVALS_API_TOKEN` (legacy alias `EVALS_UI_TOKEN`) to require a bearer token. The server is headless: it ships no browser UI, redirects or SPA fallback. Non-API paths return JSON 404. Connect the hosted Spectra frontend (or your own client) to the API, or use the CLI and REST endpoints directly. To allow browser-direct connections from a hosted origin, set `EVALS_CORS_ORIGINS` to a comma-separated allowlist.
+`evals serve` exposes the standalone evaluation API on `http://127.0.0.1:4320` and keeps data in the current directory. Use `--data-dir <dir>` or `EVALS_DATA_DIR` to point it elsewhere, `--port`/`--host` to bind, and `EVALS_API_TOKEN` (legacy alias `EVALS_UI_TOKEN`) to require a bearer token for SDK/CLI clients. The server is headless: it ships no browser UI, redirects or SPA fallback. Non-API paths return JSON 404. Connect the hosted Spectra frontend (or your own client) to the API, or use the CLI and REST endpoints directly. To allow browser-direct connections from a hosted origin, set `EVALS_CORS_ORIGINS` to a comma-separated allowlist.
+
+For the hosted Spectra console, replace static server tokens with pairing:
+
+```bash
+EVALS_CORS_ORIGINS=https://spectra.example.com \
+node packages/cli/dist/cli.js serve --data-dir ./spectra-workspace --port 4320
+
+node packages/cli/dist/cli.js pairing init \
+  --issuer https://spectra.example.com \
+  --workspace <spectra-workspace-uuid> \
+  --permissions read,run \
+  --data-dir ./spectra-workspace
+```
+
+The admin command approves the exact issuer, workspace, server identity and local permission ceiling, then prints one expiring one-time code. The browser stores only non-secret pairing metadata and a non-extractable DPoP key; access and pairing tokens stay memory-only and renew silently for the signed-in Spectra account. See [Secure server pairing](docs/server-pairing.md) for the protocol, proxy support, revocation, rotation and verification.
 
 ## Agent profiles
 
@@ -113,8 +129,12 @@ Hosted adapters activate automatically:
 | `EVALS_DATABASE_URL` or `DATABASE_URL` | Uses `PostgresEvalStore` with the same tables and migrations as SQLite. |
 | `EVALS_S3_BUCKET` | Uses `S3ArtifactStore` for run bundles and datasets. |
 | `EVALS_S3_ENDPOINT`, `EVALS_S3_REGION`, `EVALS_S3_ACCESS_KEY_ID`, `EVALS_S3_SECRET_ACCESS_KEY`, `EVALS_S3_FORCE_PATH_STYLE`, `EVALS_S3_PREFIX` | Point at AWS S3, Cloudflare R2, MinIO, or Garage. |
-| `EVALS_API_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Legacy alias: `EVALS_UI_TOKEN`. Terminate TLS at a reverse proxy in production. |
-| `EVALS_DATA_DIR` | Runtime data root for suites, profiles, targets, results, datasets, and `.runtime`. |
+| `EVALS_API_TOKEN` | Requires `Authorization: Bearer <token>` on `/api/*` (health checks stay open). Preserved for standalone SDK/CLI clients; the Spectra console uses pairing instead. Legacy alias: `EVALS_UI_TOKEN`. Terminate TLS at a reverse proxy in production. |
+| `EVALS_CORS_ORIGINS` | Comma-separated hosted Spectra origins allowed for paired browser-direct API calls and pairing exchange; includes `DPoP` header support. |
+| `EVALS_REQUIRE_PAIRING` | `1`/`true` requires pairing or the static SDK API token on `/api/*` even before the first pairing code exists. |
+| `EVALS_PUBLIC_URL` | Pinned public server URL (including any proxy base path) used for token audience and DPoP `htu` verification. |
+| `EVALS_TRUST_PROXY` | `1`/`true` trusts `X-Forwarded-Proto`/`X-Forwarded-Host` for canonical server URL derivation when running behind a reverse proxy. |
+| `EVALS_DATA_DIR` | Runtime data root for suites, profiles, targets, results, datasets, `.runtime/pairing` and other runtime state. |
 
 Run `evals db import results` with the same environment to index existing bundles into Postgres. Artifacts can be listed and downloaded through `GET /api/runs/:id/artifacts` and `GET /api/runs/:id/artifact?path=...`, and datasets through `GET/POST /api/datasets` and `GET /api/datasets/:id/download`.
 
@@ -179,6 +199,7 @@ scheduling/retention/recovery guidance.
 
 - [Architecture](docs/architecture.md)
 - [Contracts and schemas](docs/contracts.md)
+- [Secure server pairing](docs/server-pairing.md)
 - [Regression plans and controlled comparisons](docs/regression-plans.md)
 - [Evaluation environments](docs/evaluation-environments.md)
 - [Run results](results/README.md)

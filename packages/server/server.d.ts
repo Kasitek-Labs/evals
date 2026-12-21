@@ -24,8 +24,94 @@ export interface CapabilityDiscovery {
   serverVersion: string;
   mode: "standalone";
   directBrowserAccess: boolean;
+  pairing?: {
+    protocolVersion: string;
+    enabled: boolean;
+    required: boolean;
+  };
   capabilities: string[];
 }
+
+export class PairingError extends Error {
+  statusCode: number;
+  code: string;
+  constructor(statusCode: number, code: string, message: string);
+}
+
+export interface PairingCreatedCode {
+  code: string;
+  codeId: string;
+  protocolVersion: string;
+  expiresAt: string;
+  issuer: string;
+  workspaceId: string;
+  permissions: string[];
+  serverId: string;
+  serverName: string;
+  serverUrl: string | null;
+  keyThumbprint: string;
+  publicJwk: Record<string, unknown>;
+}
+
+export interface PairingStatus {
+  schemaVersion: string;
+  enabled: boolean;
+  serverId: string | null;
+  serverName: string;
+  publicUrl: string | null;
+  keyThumbprint: string | null;
+  pendingCodes: Array<{
+    id: string;
+    issuer: string;
+    workspaceId: string;
+    permissions: string[];
+    serverUrl: string | null;
+    createdAt: string;
+    expiresAt: string;
+    usedAt: string | null;
+    revokedAt: string | null;
+  }>;
+  pairings: Array<{
+    pairingId: string;
+    serverId: string;
+    issuer: string;
+    workspaceId: string;
+    accountId: string;
+    oryIssuer: string;
+    orySubject: string;
+    email: string;
+    displayName: string;
+    permissions: string[];
+    jkt: string;
+    status: string;
+    createdAt: string;
+    activatedAt: string;
+    revokedAt: string | null;
+    revokedReason: string | null;
+    lastUsedAt: string | null;
+  }>;
+}
+
+export interface PairingRotationResult {
+  serverId: string;
+  previousKeyThumbprint: string;
+  keyThumbprint: string;
+  publicJwk: Record<string, unknown>;
+  rotationProof: string;
+  rotationProofs: Array<Record<string, unknown>>;
+}
+
+export function normalizePairingPermissions(value: string | string[]): string[];
+export function requiredPermissionFor(method: string, pathname: string): string;
+export function createPairingCode(root: string, options: Record<string, unknown>): Promise<PairingCreatedCode>;
+export function createPairingContext(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function claimPairing(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function authenticatePairingRequest(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+export function identifyPairingServer(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function pairingStatus(root: string): Promise<PairingStatus>;
+export function revokeLocalPairing(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function revokePendingPairingCode(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function rotateServerIdentityKey(root: string, options?: Record<string, unknown>): Promise<PairingRotationResult>;
 
 /** Create the headless evaluation API server. Non-API paths return JSON 404. */
 export function createEvalsServer(options?: EvalsServerOptions): Server;
