@@ -170,6 +170,52 @@ describe("EVL-143 verifier assertion contract", () => {
     expect(verifierError).toMatchObject({ status: "error", errorCategory: "verifier_error" });
   });
 
+  it("keeps a passing answer separate from a failed verified outcome and links the failing operation", () => {
+    const outcomeTask: TaskSpec = {
+      id: "refund",
+      title: "Refund",
+      turns: [{ content: "Refund order A-1" }],
+      graders: [
+        { type: "text", op: "contains", value: "refunded" },
+        { type: "outcome_state", op: "equals", path: "refund.status", value: "refunded" },
+      ],
+    };
+    const unverifiedOutcome = baseExecution({
+      finalOutput: "Your order has been refunded.",
+      toolCalls: [{ id: "refund-1", name: "refund_create", arguments: { orderId: "A-1" }, result: { ok: true }, status: "ok" }],
+      environmentOutcome: {
+        state: { refund: { status: "pending", orderId: "A-1" } },
+        sideEffects: [
+          { kind: "http", target: "refund_create", toolName: "refund_create", committed: false, effectId: "refund-effect" },
+        ],
+      },
+    });
+    const graded = gradeTrial({ task: outcomeTask, execution: unverifiedOutcome, capabilities });
+    const verifications = buildVerifierAssertions({
+      task: outcomeTask,
+      execution: unverifiedOutcome,
+      grades: graded.results,
+      now: "2026-01-02T00:00:00.000Z",
+      source: { kind: "trial", id: "refund:1", taskId: "refund", trialId: "refund:1", runId: "run-1" },
+    });
+    expect(graded.results[0]?.status).toBe("passed");
+    expect(graded.results[1]?.status).toBe("failed");
+    expect(verifications[0]).toMatchObject({ status: "passed", expected: 'final output contains "refunded"' });
+    expect(verifications[1]).toMatchObject({
+      status: "failed",
+      errorCategory: "assertion_failed",
+      expected: 'outcome state refund.status equals "refunded"',
+    });
+    expect(verifications[1]?.actual).toContain("pending");
+    expect(verifications[1]?.evidenceRefs).toContainEqual(
+      expect.objectContaining({
+        kind: "outcome",
+        ref: "outcome.state:refund.status",
+        digest: expect.any(String),
+      }),
+    );
+  });
+
   it("regrades a persisted trial from immutable evidence without mutating it or invoking a target", () => {
     const execution = baseExecution();
     const graded = gradeTrial({ task, execution, capabilities });

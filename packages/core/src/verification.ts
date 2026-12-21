@@ -236,6 +236,22 @@ function safeText(value: string): string {
   return redactText(value.length > 1200 ? `${value.slice(0, 1200)}…` : value);
 }
 
+function observationText(grade: GraderResult): string {
+  const base = grade.message || (grade.status === "passed" ? "condition satisfied" : "condition not satisfied");
+  const evidence = grade.evidence ?? {};
+  let suffix = "";
+  if (grade.type === "outcome_state" && "value" in evidence) {
+    suffix = `; observed ${JSON.stringify(evidence.value)}`;
+  } else if (grade.type === "tool_calls" && "count" in evidence) {
+    suffix = `; count=${String(evidence.count)}`;
+  } else if (grade.type === "transcript_limits" && evidence.metrics && typeof evidence.metrics === "object") {
+    suffix = `; metrics=${JSON.stringify(evidence.metrics)}`;
+  } else if (grade.type === "effect_receipts" && "attempts" in evidence && "committed" in evidence) {
+    suffix = `; attempts=${String(evidence.attempts)} committed=${String(evidence.committed)}`;
+  }
+  return safeText(`${base}${suffix}`);
+}
+
 export function redactClone<T>(value: T): T {
   // Drop undefined optional properties before redaction so key-based redaction
   // does not stringify absent fields (e.g. optional dimension).
@@ -259,7 +275,7 @@ export function buildVerifierAssertions(input: {
     const { status, errorCategory } = errorCategoryFor(grade, grader, execution);
     const refs = evidenceRefsFor(grader, grade, execution, source, execDigest);
     const expected = safeText(describeGraderExpectation(grader));
-    const actual = safeText(grade.message || (status === "passed" ? "condition satisfied" : "condition not satisfied"));
+    const actual = observationText(grade);
     const evidenceDigest = digest({
       sourceKind: source.kind,
       sourceId: source.id ?? null,
