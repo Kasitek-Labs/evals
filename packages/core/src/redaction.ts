@@ -1,6 +1,9 @@
 import { isJsonObject, type JsonObject, type JsonValue } from "@kasitek/evals-contracts";
 
 const SECRET_KEY = /(api[_-]?key|token|secret|password|authorization|cookie|session|credential)/i;
+// Structural identifiers (sessionId, run_id, traceIds, ...) are correlation
+// keys, not credentials; still scan their string values for secret patterns.
+const IDENTIFIER_KEY = /(?:ids?|_?id)$/i;
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],
   [/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_API_KEY]"],
@@ -42,7 +45,7 @@ export function redactValue(value: unknown, options: RedactionOptions = {}): Jso
     if (input && typeof input === "object") {
       const output: JsonObject = {};
       for (const [entryKey, entryValue] of Object.entries(input as Record<string, unknown>)) {
-        if (SECRET_KEY.test(entryKey) && typeof entryValue === "string") {
+        if (SECRET_KEY.test(entryKey) && !IDENTIFIER_KEY.test(entryKey) && typeof entryValue === "string") {
           output[entryKey] = "[REDACTED]";
         } else {
           output[entryKey] = visit(entryValue, entryKey);

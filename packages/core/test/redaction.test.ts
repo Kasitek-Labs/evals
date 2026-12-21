@@ -19,6 +19,23 @@ describe("secret redaction", () => {
     expect(text).toContain("hello");
   });
 
+  it("preserves correlation identifiers while still scanning their string values", () => {
+    const value = redactValue({
+      sessionId: "11111111-1111-4111-8111-111111111111",
+      run_id: "22222222-2222-4222-8222-222222222222",
+      traceIds: ["trace-abc"],
+      externalExecution: { sessionIds: ["sess-1"], runIds: ["run-1"] },
+      leakedSessionId: "sk-1234567890abcdef",
+    });
+    expect(value).toMatchObject({
+      sessionId: "11111111-1111-4111-8111-111111111111",
+      run_id: "22222222-2222-4222-8222-222222222222",
+      traceIds: ["trace-abc"],
+      externalExecution: { sessionIds: ["sess-1"], runIds: ["run-1"] },
+    });
+    expect(JSON.stringify(value)).not.toContain("sk-1234567890abcdef");
+  });
+
   it("redacts configured environment values anywhere in a value", () => {
     const value = redactValue(
       { message: "provider key is super-secret-value" },
