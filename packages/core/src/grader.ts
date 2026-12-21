@@ -191,15 +191,28 @@ function registerBuiltins(): void {
   register("transcript_limits", (grader, options) => {
     if (grader.type !== "transcript_limits") return skipped("not a limits grader");
     const metrics = options.execution.metrics;
-    const checks: Array<[string, number | undefined, number]> = [
+    const checks: Array<[string, number | undefined, number | undefined]> = [
       ["maxTurns", grader.maxTurns, metrics.turns],
+      ["maxModelCalls", grader.maxModelCalls, metrics.modelCalls],
       ["maxToolCalls", grader.maxToolCalls, metrics.toolCalls],
-      ["maxTotalTokens", grader.maxTotalTokens, metrics.totalTokens ?? 0],
+      ["maxTotalTokens", grader.maxTotalTokens, metrics.totalTokens],
       ["maxLatencyMs", grader.maxLatencyMs, metrics.latencyMs],
-      ["maxCostUsd", grader.maxCostUsd, metrics.costUsd ?? 0],
+      ["maxCostUsd", grader.maxCostUsd, metrics.costUsd],
     ];
-    const violations = checks
-      .filter(([, limit, actual]) => limit !== undefined && actual > limit)
+    const limited = checks.filter(([, limit]) => limit !== undefined);
+    // Unknown is not zero: a required limit without reported evidence fails
+    // verification instead of silently passing.
+    const missing = limited
+      .filter(([, , actual]) => actual === undefined)
+      .map(([name]) => name);
+    if (missing.length > 0) {
+      return failed(
+        `transcript limits cannot be verified; unavailable metric(s): ${missing.join(", ")}`,
+        { metrics: jsonEvidence(metrics), missingMetrics: missing },
+      );
+    }
+    const violations = limited
+      .filter(([, limit, actual]) => actual! > limit!)
       .map(([name, limit, actual]) => `${name}: ${actual} > ${limit}`);
     return violations.length === 0
       ? passed("transcript limits satisfied", { metrics: jsonEvidence(metrics) })

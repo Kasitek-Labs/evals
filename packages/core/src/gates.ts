@@ -12,6 +12,7 @@ import type {
 } from "@kasitek/evals-contracts";
 import { compareControlManifests, suiteCaseDiff } from "./manifest.js";
 import { normalizeGateRules } from "./regression-plans.js";
+import { dedupeTrialRetries } from "./stats.js";
 
 function isInfra(trial: TrialResult): boolean {
   return trial.failureCategory === "infra_error";
@@ -81,8 +82,10 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
     ...(input.plan?.gateRules ?? {}),
     ...(input.rules ?? {}),
   });
-  const candidateTrials = input.candidateTrials ?? [];
-  const baselineTrials = input.baselineTrials ?? [];
+  // Retries of a logical trial never inflate attempts, coverage, flaky
+  // probabilities or minimum independent sample checks.
+  const candidateTrials = dedupeTrialRetries(input.candidateTrials ?? []);
+  const baselineTrials = dedupeTrialRetries(input.baselineTrials ?? []);
   const control = input.candidateRun?.manifest.control ?? input.baselineRun?.manifest.control;
   const profileId = input.profileId ?? control?.profileId ?? input.candidateRun?.profileId;
   const suiteId = input.suiteId ?? control?.suiteId ?? input.candidateRun?.suiteId;
@@ -539,13 +542,104 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
   const candidateSummary = input.candidateSummary ?? input.candidateRun?.summary;
   const baselineSummary = input.baselineRun?.summary;
   if (candidateSummary) {
-    if (rules.maxCostUsd !== undefined && candidateSummary.costUsd > rules.maxCostUsd) {
-      addReason("cost_budget_exceeded", `candidate cost $${candidateSummary.costUsd.toFixed(4)} exceeds $${rules.maxCostUsd.toFixed(4)}`, "blocker");
+    if (rules.maxCostUsd !== undefined) {
+      if (candidateSummary.costUsd === undefined) {
+        addReason(
+          "missing_cost_evidence",
+          "candidate cost is unknown; a cost budget cannot be verified",
+          "inconclusive",
+        );
+      } else if (candidateSummary.costUsd > rules.maxCostUsd) {
+        addReason("cost_budget_exceeded", `candidate cost $${candidateSummary.costUsd.toFixed(4)} exceeds $${rules.maxCostUsd.toFixed(4)}`, "blocker");
+      }
     }
-    if (rules.maxCostUsdIncreasePct !== undefined && baselineSummary && baselineSummary.costUsd > 0) {
-      const increase = ((candidateSummary.costUsd - baselineSummary.costUsd) / baselineSummary.costUsd) * 100;
-      if (increase > rules.maxCostUsdIncreasePct) {
-        addReason("cost_increase_exceeded", `candidate cost increased ${increase.toFixed(1)}% over baseline`, "blocker");
+    if (rules.maxCostUsdIncreasePct !== undefined && baselineSummary) {
+      if (candidateSummary.costUsd === undefined || baselineSummary.costUsd === undefined) {
+        addReason(
+          "missing_cost_evidence",
+          "candidate or baseline cost is unknown; cost increase cannot be verified",
+          "inconclusive",
+        );
+      } else if (baselineSummary.costUsd > 0) {
+        const increase = ((candidateSummary.costUsd - baselineSummary.costUsd) / baselineSummary.costUsd) * 100;
+        if (increase > rules.maxCostUsdIncreasePct) {
+          addReason("cost_increase_exceeded", `candidate cost increased ${increase.toFixed(1)}% over baseline`, "blocker");
+        }
+      }
+    }
+    if (rules.maxModelCalls !== undefined) {
+      if (candidateSummary.modelCalls === undefined) {
+        addReason(
+          "missing_model_call_evidence",
+          "candidate model-call count is unknown; a model-call budget cannot be verified",
+          "inconclusive",
+        );
+      } else if (candidateSummary.modelCalls > rules.maxModelCalls) {
+        addReason(
+          "model_call_budget_exceeded",
+          `candidate model calls ${candidateSummary.modelCalls} exceed ${rules.maxModelCalls}`,
+          "blocker",
+        );
+      }
+    }
+    if (rules.maxModelCallsIncreasePct !== undefined && baselineSummary) {
+      if (candidateSummary.modelCalls === undefined || baselineSummary.modelCalls === undefined) {
+        addReason(
+          "missing_model_call_evidence",
+          "candidate or baseline model-call count is unknown; model-call increase cannot be verified",
+          "inconclusive",
+        );
+      } else if (baselineSummary.modelCalls > 0) {
+        const increase =
+          ((candidateSummary.modelCalls - baselineSummary.modelCalls) / baselineSummary.modelCalls) * 100;
+        if (increase > rules.maxModelCallsIncreasePct) {
+          addReason(
+            "model_call_increase_exceeded",
+            `candidate model calls increased ${increase.toFixed(1)}% over baseline`,
+            "blocker",
+          );
+        }
+      }
+    }
+    if (rules.maxToolCalls !== undefined && candidateSummary.toolCalls > rules.maxToolCalls) {
+      addReason(
+        "tool_call_budget_exceeded",
+        `candidate tool calls ${candidateSummary.toolCalls} exceed ${rules.maxToolCalls}`,
+        "blocker",
+      );
+    }
+    if (rules.maxTotalTokens !== undefined) {
+      if (candidateSummary.totalTokens === undefined) {
+        addReason(
+          "missing_token_evidence",
+          "candidate token count is unknown; a token budget cannot be verified",
+          "inconclusive",
+        );
+      } else if (candidateSummary.totalTokens > rules.maxTotalTokens) {
+        addReason(
+          "token_budget_exceeded",
+          `candidate total tokens ${candidateSummary.totalTokens} exceed ${rules.maxTotalTokens}`,
+          "blocker",
+        );
+      }
+    }
+    if (rules.maxTotalTokensIncreasePct !== undefined && baselineSummary) {
+      if (candidateSummary.totalTokens === undefined || baselineSummary.totalTokens === undefined) {
+        addReason(
+          "missing_token_evidence",
+          "candidate or baseline token count is unknown; token increase cannot be verified",
+          "inconclusive",
+        );
+      } else if (baselineSummary.totalTokens > 0) {
+        const increase =
+          ((candidateSummary.totalTokens - baselineSummary.totalTokens) / baselineSummary.totalTokens) * 100;
+        if (increase > rules.maxTotalTokensIncreasePct) {
+          addReason(
+            "token_increase_exceeded",
+            `candidate tokens increased ${increase.toFixed(1)}% over baseline`,
+            "blocker",
+          );
+        }
       }
     }
     if (rules.maxLatencyP50Ms !== undefined && candidateSummary.latencyP50Ms > rules.maxLatencyP50Ms) {
@@ -563,6 +657,57 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
         `candidate mean score dropped ${(baselineSummary.meanScore - candidateSummary.meanScore).toFixed(3)} (max ${rules.maxScoreDrop})`,
         "blocker",
       );
+    }
+  }
+
+  if (rules.requiredTraceFields?.length) {
+    const fields = rules.requiredTraceFields;
+    for (const taskId of [...expectedCaseMap.keys()].sort()) {
+      for (const trial of candidateByTask.get(taskId) ?? []) {
+        const coverage = trial.execution.atifV2?.coverage;
+        const metrics = trial.execution.metrics;
+        const states = fields.map((field) => {
+          const v2State = coverage?.[field];
+          if (v2State) return { field, state: v2State };
+          if (field === "trajectory") {
+            return { field, state: trial.execution.trajectory ? "reported" : "unavailable" };
+          }
+          if (field === "events") return { field, state: "unavailable" };
+          if (field === "model_calls") {
+            return { field, state: metrics.modelCalls !== undefined ? "reported" : "unavailable" };
+          }
+          if (field === "tools") {
+            return { field, state: metrics.toolCalls !== undefined ? "reported" : "unavailable" };
+          }
+          if (field === "tokens") {
+            return { field, state: metrics.totalTokens !== undefined ? "reported" : "unavailable" };
+          }
+          return { field, state: metrics.costUsd !== undefined ? "reported" : "unavailable" };
+        });
+        const missing = states
+          .filter(({ state }) => state !== "measured" && state !== "reported")
+          .map(({ field, state }) => `${field}=${state}`);
+        if (missing.length > 0) {
+          addReason(
+            "insufficient_trace_evidence",
+            `trial ${trial.taskId}#${trial.trial} lacks required trace coverage: ${missing.join(", ")}`,
+            "inconclusive",
+          );
+        }
+      }
+    }
+  }
+
+  if (rules.minTrialsPerCase !== undefined) {
+    for (const taskId of [...expectedCaseMap.keys()].sort()) {
+      const observed = candidateByTask.get(taskId)?.length ?? 0;
+      if (observed < rules.minTrialsPerCase) {
+        addReason(
+          "insufficient_trial_samples",
+          `case ${taskId} has ${observed} trial(s); at least ${rules.minTrialsPerCase} independent trials are required`,
+          "inconclusive",
+        );
+      }
     }
   }
 

@@ -7,14 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- The standalone server is now headless: `@kasitek/evals-ui` / `packages/ui` was extracted into `@kasitek/evals-server` (`packages/server`) with typed exports, `evals serve` replaces `evals ui`, and all HTML/static/SPA routes were removed (non-API paths return JSON 404).
-- API capability discovery (`GET /api/capabilities`), `x-evals-api-version` response header, optional CORS allowlist (`EVALS_CORS_ORIGINS`) for browser-direct hosted frontend connections, and `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN` still accepted).
-
-### Removed
-- Bundled browser console (`packages/ui/public`), `evals ui` launch command, and `@kasitek/evals-ui` package artifact.
-
 ### Added
+- ATIF v2.0 trajectory evidence: pinned `harbor-framework/atif` v2.0 schemas/fixtures (`8fae085`, Apache-2.0) shipped in `@kasitek/evals-contracts`, TypeScript types/parsing/projection, and JSON Schema 2020-12 + semantic validation with line-numbered issues.
+- Native Nexus capture in `AgentServerTargetAdapter`: validates and stores `/v1/runs/:id/trajectory?format=atif-v2` and `atif-v2-events` documents, records warnings/losses/field coverage, and writes per-trial ATIF v2 documents plus a versioned capture manifest (checksums, byte counts, correlation IDs, redaction context, finalization state) into bundles.
+- `TrialExecution.atifV2` evidence and optional metric fields (`cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, `costSource`); run/task summaries expose `metricCoverage` observed-vs-eligible trial denominators and omit unknown metrics instead of fabricating defaults.
+- Documentation for the pinned ATIF v2 conformance policy, counting matrix, capability matrix, bundle layout and upgrade process in `docs/trajectory-evidence.md`.
+- OTLP HTTP JSON trace ingestion (`POST /api/otlp/scopes` + `POST /api/otlp/v1/traces`): HMAC-signed short-lived workspace/trial scope tokens, cross-trial rejection, payload/span bounds, replay/conflict deduplication, partial-success/disabled-content/incomplete-parent coverage handling, span-to-ATIF-v2 mapping with parent/link lineage and artifact persistence; see `docs/otlp-ingestion.md`.
+- Validated external ATIF v2 import in `http-json` responses (`atifV2`) with metric recomputation/conflict warnings, partial/missing telemetry reporting, golden response fixture and a non-Nexus sample agent (`examples/non-nexus-http-agent.mjs`); plain response-only HTTP evaluation remains functional.
+- Release gate `requiredTraceFields` so required trace fields with partial/unavailable coverage return `insufficient_trace_evidence` instead of passing.
+- Common ATIF v1.8/v2 trajectory view and `diffTrialExecutions` (`evals diff`): projects validated v2 evidence with event references, source format/kind, converter version, losses/warnings and total-work metrics, compares historical v1.8 with v2 on the common subset, treats same-step parallel call reordering as equal, and falls back to immutable legacy evidence when v2 evidence is invalid.
+- `transcript_limits` `maxModelCalls` plus missing-evidence failures for model/token/cost limits; release gate rules for model-call, tool-call and token budgets, increase percentages and `minTrialsPerCase`, with unknown evidence returning inconclusive and an `examples/trajectory-gates.mjs` over-call blocking example.
+- Independent per-assertion verifier results (`TrialResult.verifications`, `verificationSummary`, `VerifierAssertionResult`) with verifier version/spec digest, expected condition, observed condition, timestamp, immutable evidence references, error categories separating failed assertions from permission failures, interruption, unavailable evidence and verifier errors, plus offline `regradeTrialEvidence`/recording regrade evidence carrying fresh verifications; see `docs/verification-and-reliability.md`.
+- Repeated-trial reliability summaries (`TaskSummary.reliability`) with pass frequency, flakiness, failure distribution, latency and observed cost/token/model-call variance; retries of one logical `trialId` are collapsed in summaries and release gates so they never inflate sample counts or `minTrialsPerCase` coverage.
+- Dedicated Codex (`codex-cli 0.179.0` rollout JSONL) and OpenCode (`2.6.3` `run --format json`) native parsers in `@kasitek/evals-targets`: isolated runtime state directories, tool/action correlation, inclusive token/cache/reasoning normalization, resumed-session snapshots with usage deltas and unknown-attribution handling, sanitized compatibility fixtures, coverage warnings for unknown events/incomplete steps, and deterministic ATIF v2 event/trajectory documents; see `docs/runtime-adapters.md`.
+
 - Agent profile lifecycle: draft/publish immutable revisions, diff/restore, duplicate, archive/unarchive, suite attachment, organization tags, affected-plan lookup, deploy preflight and conflict-aware import policy.
 - Controlled comparison manifests (`RunControlManifest`): workspace/subject/axis/plan/profile/suite/case/grader/fixture/model/sampling/policy/build fingerprinting for platform-release and agent-change axes.
 - Scoped baseline resolver, initial approval, reviewed promotion, rollback and audit history keyed by controlled-input fingerprint with optimistic concurrency guards.
@@ -25,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stored agent profiles with portable bundles: profiles and deployment history in `EvalStore` (SQLite/Postgres), knowledge-base documents in the artifact store by content hash, folder/zip bundle import/export with checksum and secret-value guards, and idempotent migration of workspace `profiles/` files.
 - Manual agent-profile builder in the UI (basics, tools and credential slots, knowledge uploads, limits/session policy, feature requirements) with live validation.
 - Credential-aware profile deploys: preflight checklist (server features, tool refs, credential slots, documents), deploy-time secret prompts that are never persisted, deployment records with drift detection, and deployment audit in the UI and `evals profile deployments`.
+
+### Changed
+- Removed inferred model-call counts: deterministic fixtures report `0` actual calls, opaque HTTP targets leave unreported `modelCalls` unknown, and `agent-server`/CLI/runtime adapters only count reported model events or native ATIF v2 metrics. Unknown tokens/cost are no longer coerced to zero; cost budget gates return `inconclusive` when required cost evidence is missing.
+- `CodexRuntimeAdapter` now invokes current `codex exec` flags (`--json --skip-git-repo-check --cd -o`) with isolated `CODEX_HOME`, supports resuming a session id/`--last`, and `OpenCodeRuntimeAdapter` invokes `opencode run --format json --thinking` with isolated XDG/HOME state; legacy shared simplified stdout streams remain accepted as a compatibility fallback for custom protocols.
+- The standalone server is now headless: `@kasitek/evals-ui` / `packages/ui` was extracted into `@kasitek/evals-server` (`packages/server`) with typed exports, `evals serve` replaces `evals ui`, and all HTML/static/SPA routes were removed (non-API paths return JSON 404).
+- API capability discovery (`GET /api/capabilities`), `x-evals-api-version` response header, optional CORS allowlist (`EVALS_CORS_ORIGINS`) for browser-direct hosted frontend connections, and `EVALS_API_TOKEN` (legacy `EVALS_UI_TOKEN` still accepted).
+
+### Removed
+- Bundled browser console (`packages/ui/public`), `evals ui` launch command, and `@kasitek/evals-ui` package artifact.
 
 ## [0.2.0] - 2026-12-10
 

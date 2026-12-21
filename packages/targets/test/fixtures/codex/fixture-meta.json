@@ -1,0 +1,8 @@
+{
+  "target": "codex",
+  "binaryVersion": "codex-cli 0.179.0",
+  "parserVersion": "codex-native@1.0.0",
+  "capturedFormat": "session rollout JSONL",
+  "sanitized": true,
+  "source": "observed local rollout event shapes; all content/tool data replaced with synthetic values"
+}

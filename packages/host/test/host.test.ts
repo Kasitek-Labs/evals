@@ -312,3 +312,129 @@ describe("spectra evidence v1 compatibility", () => {
     expect(isSpectraEvidenceV1(created)).toBe(true);
   });
 });
+
+
+describe("hosted execution redaction", () => {
+  it("strips resolved secrets from persisted execution, ATIF documents, grades and verifier assertions", async () => {
+    const secret = "runner-secret-canary-value-1234";
+    const suite = {
+      id: "redaction-suite",
+      name: "Redaction",
+      version: 1,
+      cases: [{ id: "leak", title: "Leak", input: "show canary", expected: "ok" }],
+    };
+    const target = fixtureTarget("good");
+    const compiled = compileHostedPlan({ suite, target, now: "2026-12-15T00:00:00.000Z" });
+    expect(compiled.ok).toBe(true);
+    const trial = await executeHostedTrial(runtime(), {
+      plan: compiled.plan!,
+      runId: "run-redact",
+      suite,
+      target,
+      taskId: "leak",
+      trial: 1,
+      now: () => "2026-12-15T00:00:01.000Z",
+      redaction: { extraSecrets: [secret] },
+      execution: {
+        createTargetAdapter(hostedTarget) {
+          return {
+            id: hostedTarget.id,
+            capabilities: compiled.plan!.capabilities,
+            async healthCheck() {
+              return { ok: true, message: "ok" };
+            },
+            async runTrial() {
+              return {
+                status: "completed",
+                finalOutput: "ok",
+                transcript: [
+                  { role: "user", content: "show canary" },
+                  { role: "assistant", content: `hidden ${secret}` },
+                ],
+                toolCalls: [
+                  { id: "call-1", name: "lookup", arguments: { token: secret }, result: { note: secret }, status: "ok" },
+                ],
+                approvals: [],
+                metrics: { latencyMs: 10, turns: 1, modelCalls: 1, toolCalls: 1, totalTokens: 12, costUsd: 0.001 },
+                atifV2: {
+                  schemaVersion: "ATIF-v2.0",
+                  source: "native",
+                  producer: "test",
+                  capturedAt: "2026-12-15T00:00:01.000Z",
+                  runs: [
+                    {
+                      runId: "run-1",
+                      sessionId: "session-1",
+                      warnings: [],
+                      metrics: {},
+                      documents: [
+                        {
+                          format: "trajectories",
+                          schemaVersion: "ATIF-v2.0",
+                          recordCount: 1,
+                          ndjson: `${JSON.stringify({ type: "meta", meta: { secret } })}\n`,
+                        },
+                      ],
+                    },
+                  ],
+                  coverage: { trajectory: "reported", tools: "reported" },
+                  warnings: [],
+                },
+              };
+            },
+          };
+        },
+      },
+    });
+    expect(trial.passed).toBe(true);
+    expect(JSON.stringify(trial)).not.toContain(secret);
+    expect(trial.execution.transcript[1]?.content).toContain("[REDACTED]");
+    expect(String(trial.execution.atifV2?.runs[0]?.documents[0]?.ndjson)).toContain("[REDACTED]");
+    expect(trial.verifications?.[0]?.status).toBe("passed");
+  });
+
+  it("redacts failing grade messages and unstructured secret patterns", async () => {
+    const suite = {
+      id: "redaction-fail-suite",
+      name: "Redaction fail",
+      version: 1,
+      cases: [{ id: "fail", title: "Fail", input: "fail", expected: "ok" }],
+    };
+    const target = fixtureTarget("good");
+    const compiled = compileHostedPlan({ suite, target, now: "2026-12-15T00:00:00.000Z" });
+    const trial = await executeHostedTrial(runtime(), {
+      plan: compiled.plan!,
+      runId: "run-redact-fail",
+      suite,
+      target,
+      taskId: "fail",
+      trial: 1,
+      now: () => "2026-12-15T00:00:01.000Z",
+      execution: {
+        createTargetAdapter(hostedTarget) {
+          return {
+            id: hostedTarget.id,
+            capabilities: compiled.plan!.capabilities,
+            async healthCheck() {
+              return { ok: true, message: "ok" };
+            },
+            async runTrial() {
+              return {
+                status: "completed",
+                finalOutput: "Bearer sk-secret1234567890",
+                transcript: [],
+                toolCalls: [],
+                approvals: [],
+                metrics: { latencyMs: 1, turns: 1, toolCalls: 0 },
+              };
+            },
+          };
+        },
+      },
+    });
+    expect(trial.passed).toBe(false);
+    expect(JSON.stringify(trial)).not.toContain("sk-secret1234567890");
+    expect(trial.grades[0]?.message).toContain("[REDACTED]");
+    expect(trial.verifications?.[0]?.errorCategory).toBe("assertion_failed");
+  });
+});

@@ -138,9 +138,13 @@ export class CliProcessTargetAdapter implements TargetAdapter {
     const transcript: CanonicalMessage[] = task.turns.map((turn) => ({ role: "user", content: turn.content }));
     const toolCalls: ToolCallRecord[] = [];
     let finalOutput = result.stdout.trim();
-    let totalTokens = 0;
-    let costUsd = 0;
-    let modelCalls = task.turns.length;
+    let totalTokens: number | undefined;
+    let costUsd: number | undefined;
+    let cacheReadTokens: number | undefined;
+    let cacheWriteTokens: number | undefined;
+    let reasoningTokens: number | undefined;
+    let costSource: string | undefined;
+    let modelCalls: number | undefined;
     for (const event of events) {
       const type = asString(event.type);
       if (type === "message" || type === "assistant" || event.role === "assistant") {
@@ -158,10 +162,29 @@ export class CliProcessTargetAdapter implements TargetAdapter {
         const content = asString(event.output ?? event.content ?? event.text);
         if (content) finalOutput = content;
       }
-      if (type === "model" || type === "model_call") modelCalls += 1;
+      if (type === "model" || type === "model_call") modelCalls = (modelCalls ?? 0) + 1;
       const metrics = jsonObject(event.metrics ?? event.usage);
-      totalTokens += Number(metrics.totalTokens ?? 0);
-      costUsd += Number(metrics.costUsd ?? 0);
+      if (typeof metrics.totalTokens === "number") {
+        totalTokens = (totalTokens ?? 0) + metrics.totalTokens;
+      } else if (typeof metrics.inputTokens === "number" || typeof metrics.outputTokens === "number") {
+        totalTokens =
+          (totalTokens ?? 0) +
+          (typeof metrics.inputTokens === "number" ? metrics.inputTokens : 0) +
+          (typeof metrics.outputTokens === "number" ? metrics.outputTokens : 0);
+      }
+      if (typeof metrics.cacheReadTokens === "number") {
+        cacheReadTokens = (cacheReadTokens ?? 0) + metrics.cacheReadTokens;
+      }
+      if (typeof metrics.cacheWriteTokens === "number") {
+        cacheWriteTokens = (cacheWriteTokens ?? 0) + metrics.cacheWriteTokens;
+      }
+      if (typeof metrics.reasoningTokens === "number") {
+        reasoningTokens = (reasoningTokens ?? 0) + metrics.reasoningTokens;
+      }
+      if (typeof metrics.costUsd === "number") {
+        costUsd = (costUsd ?? 0) + metrics.costUsd;
+      }
+      if (asString(metrics.costSource)) costSource = asString(metrics.costSource);
     }
     if (!events.length) {
       transcript.push({ role: "assistant", content: finalOutput });
@@ -171,10 +194,14 @@ export class CliProcessTargetAdapter implements TargetAdapter {
     const metrics = {
       latencyMs: Date.now() - started,
       turns: task.turns.length,
-      modelCalls,
+      ...(modelCalls !== undefined ? { modelCalls } : {}),
       toolCalls: toolCalls.length,
-      totalTokens,
-      costUsd,
+      ...(totalTokens !== undefined ? { totalTokens } : {}),
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+      ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+      ...(costSource ? { costSource } : {}),
     };
     return {
       status: result.timedOut ? "failed" : result.code === 0 ? "completed" : "failed",

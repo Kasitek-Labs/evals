@@ -1,11 +1,16 @@
 import {
   ATIF_SCHEMA_VERSION,
+  ATIF_V2_SCHEMA_VERSION,
   atifFinalMetricsFrom,
+  nativeAtifV2Metrics,
+  validateAtifV2Ndjson,
   serializeObservationContent,
   type ApprovalRecord,
   type AtifStep,
   type AtifStepMetrics,
   type AtifTrajectory,
+  type AtifV2Evidence,
+  type AtifV2RunEvidence,
   type CanonicalMessage,
   type HealthCheckResult,
   type JsonObject,
@@ -166,6 +171,97 @@ export class AgentServerTargetAdapter implements TargetAdapter {
     this.id = config.id;
   }
 
+  private async requestText(
+    path: string,
+    init: RequestInit = {},
+    signal?: AbortSignal,
+  ): Promise<{ response: Response; text: string }> {
+    const headers: Record<string, string> = {
+      ...(this.config.apiKey ? { authorization: `Bearer ${this.config.apiKey}` } : {}),
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      ...(this.config.headers ?? {}),
+    };
+    const timeout = AbortSignal.timeout(this.config.timeoutMs ?? 120_000);
+    const response = await fetch(new URL(path, this.config.baseUrl).toString(), {
+      ...init,
+      headers,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    return { response, text: await response.text() };
+  }
+
+  private async readRunAtifV2(
+    runId: string,
+    sessionId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<AtifV2RunEvidence> {
+    const documents: AtifV2RunEvidence["documents"] = [];
+    const warnings: string[] = [];
+    let nativeMetrics: AtifV2RunEvidence["metrics"];
+    for (const format of [
+      { query: "atif-v2", expected: "trajectories" as const },
+      { query: "atif-v2-events", expected: "events" as const },
+    ]) {
+      try {
+        const { response, text } = await this.requestText(
+          `/v1/runs/${encodeURIComponent(runId)}/trajectory?format=${format.query}`,
+          { headers: { accept: "application/x-ndjson" } },
+          signal,
+        );
+        if (!response.ok) {
+          warnings.push(
+            `native ATIF v2 ${format.expected} document unavailable (HTTP ${response.status})`,
+          );
+          continue;
+        }
+        const parsed = validateAtifV2Ndjson(text);
+        if (!parsed.valid) {
+          warnings.push(
+            `native ATIF v2 ${format.expected} document rejected: ${parsed.issues
+              .slice(0, 3)
+              .map((issue) => `line ${issue.line}: ${issue.message}`)
+              .join("; ")}`,
+          );
+          continue;
+        }
+        if (parsed.documentType !== format.expected) {
+          warnings.push(
+            `native ATIF v2 ${format.query} returned ${parsed.documentType ?? "unknown"} document`,
+          );
+          continue;
+        }
+        for (const warning of parsed.warnings) {
+          warnings.push(
+            `native ATIF v2 ${format.expected} line ${warning.line}: ${warning.message}`,
+          );
+        }
+        documents.push({
+          format: format.expected,
+          schemaVersion: parsed.schemaVersion ?? ATIF_V2_SCHEMA_VERSION,
+          ndjson: text,
+          recordCount: parsed.records.length,
+        });
+        if (format.expected === "trajectories") {
+          const metrics = nativeAtifV2Metrics(parsed.records);
+          if (metrics) nativeMetrics = metrics;
+        }
+      } catch (error) {
+        warnings.push(
+          `native ATIF v2 ${format.expected} document unavailable: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    return {
+      runId,
+      ...(sessionId ? { sessionId } : {}),
+      documents,
+      warnings,
+      ...(nativeMetrics ? { metrics: nativeMetrics } : {}),
+    };
+  }
+
   private async request(
     path: string,
     init: RequestInit = {},
@@ -282,14 +378,31 @@ export class AgentServerTargetAdapter implements TargetAdapter {
     const toolCalls = new Map<string, ToolCallRecord>();
     const approvals: ApprovalRecord[] = [];
     const atifSteps: AtifStep[] = [];
+    const atifV2Runs: AtifV2RunEvidence[] = [];
     let modelCalls = 0;
+    let modelCallsKnown = false;
     let inputTokens = 0;
     let outputTokens = 0;
+    let inputTokensKnown = false;
+    let outputTokensKnown = false;
     let totalTokens = 0;
+    let totalTokensKnown = false;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
+    let reasoningTokens = 0;
+    let cacheReadTokensKnown = false;
+    let cacheWriteTokensKnown = false;
+    let reasoningTokensKnown = false;
     let costUsd = 0;
+    let costUsdKnown = false;
+    let costSource: string | undefined;
+    let nativeToolCalls = 0;
+    let nativeToolMetricRuns = 0;
+    let toolsKnown = false;
     let status: TrialExecution["status"] = "completed";
     let error: string | undefined;
     let resolvedModel = this.config.model || agentSnapshot.model;
+    const externalRunIds: string[] = [];
     if (agentSnapshot.instructions) {
       atifSteps.push({
         step_id: 0,
@@ -300,6 +413,10 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       });
     }
 
+    const clientOptions = jsonObject(this.config.options);
+    const sessionTitle = asString(clientOptions.sessionTitle);
+    const memoryTemporary = clientOptions.memoryTemporary === true;
+    const idempotencyKeyPrefix = asString(clientOptions.idempotencyKeyPrefix);
     const session = await this.request(
       "/v1/sessions",
       {
@@ -307,6 +424,8 @@ export class AgentServerTargetAdapter implements TargetAdapter {
         body: JSON.stringify({
           ...(this.config.deploymentId ? { deploymentId: this.config.deploymentId } : { agentId: this.config.agentId }),
           ...(this.config.model ? { model: this.config.model } : {}),
+          ...(sessionTitle ? { title: sessionTitle } : {}),
+          ...(memoryTemporary ? { memoryTemporary: true } : {}),
         }),
       },
       context.signal,
@@ -326,12 +445,17 @@ export class AgentServerTargetAdapter implements TargetAdapter {
         `/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
         {
           method: "POST",
-          body: JSON.stringify({ content: turn.content, ...(this.config.model ? { model: this.config.model } : {}) }),
+          body: JSON.stringify({
+            content: turn.content,
+            ...(this.config.model ? { model: this.config.model } : {}),
+            ...(idempotencyKeyPrefix ? { idempotencyKey: `${idempotencyKeyPrefix}:turn:${turnIndex}` } : {}),
+          }),
         },
         context.signal,
       );
       const runId = asString(getPath(message.payload, "runId") ?? getPath(message.payload, "run.id"));
       if (!runId) throw new Error("KasiTek server did not return a run id");
+      externalRunIds.push(runId);
       if (turn.action === "cancel") {
         await sleep(100);
         await this.request(`/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: JSON.stringify({ reason: "eval cancel turn" }) }, context.signal);
@@ -372,6 +496,30 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       const runInputModel = asString(getPath(run, "input.model"));
       if (!resolvedModel && runInputModel) resolvedModel = runInputModel;
       const events = Array.isArray(getPath(detail.payload, "events")) ? getPath(detail.payload, "events") as unknown[] : [];
+      const atifRun = await this.readRunAtifV2(runId, sessionId, context.signal);
+      atifV2Runs.push(atifRun);
+      const runStats = {
+        startedModelCalls: 0,
+        terminalModelCalls: 0,
+        stepModelCalls: 0,
+        sawModelEvent: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        costUsd: 0,
+        inputKnown: false,
+        outputKnown: false,
+        totalKnown: false,
+        cacheReadKnown: false,
+        cacheWriteKnown: false,
+        reasoningKnown: false,
+        costKnown: false,
+        costSource: undefined as string | undefined,
+        sawToolEvent: false,
+      };
 
       const runSteps: AtifStep[] = [];
       const stepByTurn = new Map<number, AtifStep>();
@@ -451,6 +599,7 @@ export class AgentServerTargetAdapter implements TargetAdapter {
           if (content) step.message = content;
           if (reasoning) step.reasoning_content = reasoning;
         } else if (type === "tool.requested") {
+          runStats.sawToolEvent = true;
           const callId = asString(data.callId) || `call_${toolCalls.size + 1}`;
           const toolName = asString(data.toolName);
           const args = jsonObject(data.arguments);
@@ -464,6 +613,7 @@ export class AgentServerTargetAdapter implements TargetAdapter {
           const step = stepFor(eventTurn, timestamp);
           ensureToolCallOnStep(step, callId, toolName, args);
         } else if (type === "tool.completed") {
+          runStats.sawToolEvent = true;
           const callId = asString(data.callId) || `call_${toolCalls.size + 1}`;
           const existing = toolCalls.get(callId);
           const toolName = asString(data.toolName) || existing?.name || "tool";
@@ -486,6 +636,7 @@ export class AgentServerTargetAdapter implements TargetAdapter {
             extra: { status: callStatus },
           });
         } else if (type === "tool.denied") {
+          runStats.sawToolEvent = true;
           const callId = asString(data.callId) || `call_${toolCalls.size + 1}`;
           const existing = toolCalls.get(callId);
           const toolName = asString(data.toolName) || existing?.name || "tool";
@@ -505,22 +656,61 @@ export class AgentServerTargetAdapter implements TargetAdapter {
             content: asString(data.reason) || "Tool call denied",
             extra: { status: "denied" },
           });
+        } else if (type === "model.started") {
+          runStats.sawModelEvent = true;
+          runStats.startedModelCalls += 1;
+          stepFor(eventTurn, timestamp);
+        } else if (type === "model.completed" || type === "model.failed") {
+          runStats.sawModelEvent = true;
+          runStats.terminalModelCalls += 1;
+          stepFor(eventTurn, timestamp);
         } else if (type === "step.completed" && data.step === "model") {
-          modelCalls += 1;
+          // Legacy Nexus servers emitted explicit model step completions
+          // instead of model.completed events. Count only those explicit
+          // events, never user turns or transcript length.
+          runStats.stepModelCalls += 1;
         } else if (type === "turn.completed") {
           const usage = jsonObject(data.usage);
           const promptTok = optionalNumber(usage.inputTokens ?? usage.promptTokens);
           const completionTok = optionalNumber(usage.outputTokens ?? usage.completionTokens);
           const cachedTok = optionalNumber(usage.cachedInputTokens ?? usage.cachedTokens);
+          const cacheWriteTok = optionalNumber(usage.cacheWriteTokens ?? usage.cacheCreationTokens);
+          const reasoningTok = optionalNumber(usage.reasoningTokens ?? usage.reasoningOutputTokens);
           const totalTok = optionalNumber(usage.totalTokens);
           const turnCost = optionalNumber(usage.costUsd);
-          if (promptTok !== undefined) inputTokens += promptTok;
-          if (completionTok !== undefined) outputTokens += completionTok;
-          if (totalTok !== undefined) totalTokens += totalTok;
-          else if (promptTok !== undefined || completionTok !== undefined) {
-            totalTokens += (promptTok ?? 0) + (completionTok ?? 0);
+          const turnCostSource = asString(usage.costSource);
+          if (promptTok !== undefined) {
+            runStats.inputTokens += promptTok;
+            runStats.inputKnown = true;
           }
-          if (turnCost !== undefined) costUsd += turnCost;
+          if (completionTok !== undefined) {
+            runStats.outputTokens += completionTok;
+            runStats.outputKnown = true;
+          }
+          if (cachedTok !== undefined) {
+            runStats.cacheReadTokens += cachedTok;
+            runStats.cacheReadKnown = true;
+          }
+          if (cacheWriteTok !== undefined) {
+            runStats.cacheWriteTokens += cacheWriteTok;
+            runStats.cacheWriteKnown = true;
+          }
+          if (reasoningTok !== undefined) {
+            runStats.reasoningTokens += reasoningTok;
+            runStats.reasoningKnown = true;
+          }
+          if (totalTok !== undefined) {
+            runStats.totalTokens += totalTok;
+            runStats.totalKnown = true;
+          } else if (promptTok !== undefined || completionTok !== undefined) {
+            runStats.totalTokens += (promptTok ?? 0) + (completionTok ?? 0);
+            runStats.totalKnown = true;
+          }
+          if (turnCost !== undefined) {
+            runStats.costUsd += turnCost;
+            runStats.costKnown = true;
+          }
+          if (turnCostSource) runStats.costSource = turnCostSource;
 
           const stepMetrics: AtifStepMetrics = {
             ...(promptTok !== undefined ? { prompt_tokens: promptTok } : {}),
@@ -576,6 +766,59 @@ export class AgentServerTargetAdapter implements TargetAdapter {
           });
         }
       }
+
+      const nativeMetrics = atifRun.metrics;
+      if (nativeMetrics?.modelCalls !== undefined) {
+        modelCalls += nativeMetrics.modelCalls;
+        modelCallsKnown = true;
+      } else if (runStats.sawModelEvent) {
+        modelCalls +=
+          runStats.startedModelCalls > 0 ? runStats.startedModelCalls : runStats.terminalModelCalls;
+        modelCallsKnown = true;
+      } else if (runStats.stepModelCalls > 0) {
+        modelCalls += runStats.stepModelCalls;
+        modelCallsKnown = true;
+      }
+      if (nativeMetrics?.toolCalls !== undefined) {
+        nativeToolCalls += nativeMetrics.toolCalls;
+        nativeToolMetricRuns += 1;
+      }
+      if (runStats.sawToolEvent || nativeMetrics?.toolCalls !== undefined) toolsKnown = true;
+      const nativeHasInput = nativeMetrics?.inputTokens !== undefined;
+      const nativeHasOutput = nativeMetrics?.outputTokens !== undefined;
+      if (nativeHasInput) inputTokensKnown = true;
+      else if (runStats.inputKnown) inputTokensKnown = true;
+      if (nativeHasOutput) outputTokensKnown = true;
+      else if (runStats.outputKnown) outputTokensKnown = true;
+      inputTokens += nativeMetrics?.inputTokens ?? runStats.inputTokens;
+      outputTokens += nativeMetrics?.outputTokens ?? runStats.outputTokens;
+      const nativeHasCacheRead = nativeMetrics?.cacheReadTokens !== undefined;
+      const nativeHasCacheWrite = nativeMetrics?.cacheWriteTokens !== undefined;
+      const nativeHasReasoning = nativeMetrics?.reasoningTokens !== undefined;
+      if (nativeHasCacheRead) cacheReadTokensKnown = true;
+      else if (runStats.cacheReadKnown) cacheReadTokensKnown = true;
+      if (nativeHasCacheWrite) cacheWriteTokensKnown = true;
+      else if (runStats.cacheWriteKnown) cacheWriteTokensKnown = true;
+      if (nativeHasReasoning) reasoningTokensKnown = true;
+      else if (runStats.reasoningKnown) reasoningTokensKnown = true;
+      cacheReadTokens += nativeMetrics?.cacheReadTokens ?? runStats.cacheReadTokens;
+      cacheWriteTokens += nativeMetrics?.cacheWriteTokens ?? runStats.cacheWriteTokens;
+      reasoningTokens += nativeMetrics?.reasoningTokens ?? runStats.reasoningTokens;
+      const nativeHasTotals = nativeHasInput || nativeHasOutput;
+      if (nativeHasTotals) totalTokensKnown = true;
+      else if (runStats.totalKnown) totalTokensKnown = true;
+      totalTokens += nativeHasTotals
+        ? (nativeMetrics?.inputTokens ?? 0) + (nativeMetrics?.outputTokens ?? 0)
+        : runStats.totalTokens;
+      if (nativeMetrics?.costUsd !== undefined) {
+        costUsd += nativeMetrics.costUsd;
+        costUsdKnown = true;
+      } else if (runStats.costKnown) {
+        costUsd += runStats.costUsd;
+        costUsdKnown = true;
+      }
+      if (nativeMetrics?.costSource) costSource = nativeMetrics.costSource;
+      else if (runStats.costSource) costSource = runStats.costSource;
 
       const output = asString(getPath(run, "output.output") ?? getPath(run, "output"));
       const populatedRunSteps = runSteps.filter((step) =>
@@ -648,15 +891,72 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       step.step_id = index + 1;
     });
 
+    const nativeTrajectoryDocumentCount = atifV2Runs.reduce(
+      (sum, run) => sum + run.documents.filter((document) => document.format === "trajectories").length,
+      0,
+    );
+    const nativeEventDocumentCount = atifV2Runs.reduce(
+      (sum, run) => sum + run.documents.filter((document) => document.format === "events").length,
+      0,
+    );
+    const hasNativeDocuments = nativeTrajectoryDocumentCount + nativeEventDocumentCount > 0;
+    const hasNativeTrajectory = nativeTrajectoryDocumentCount > 0;
+    const hasNativeEvents = nativeEventDocumentCount > 0;
+    const effectiveToolCalls =
+      atifV2Runs.length > 0 && nativeToolMetricRuns === atifV2Runs.length
+        ? nativeToolCalls
+        : toolCalls.size;
+    if (effectiveToolCalls > 0) toolsKnown = true;
+    const atifV2Warnings = [
+      ...new Set(atifV2Runs.flatMap((run) => run.warnings)),
+    ];
+    const atifV2Losses: string[] = [];
+    if (!hasNativeTrajectory && !hasNativeEvents) {
+      atifV2Losses.push(
+        "native ATIF v2 trajectory endpoint was unavailable; ATIF v1.8 trajectory was derived from legacy run events",
+      );
+    } else {
+      if (!hasNativeTrajectory) {
+        atifV2Losses.push(
+          "native ATIF v2 trajectories document was unavailable; ATIF v1.8 trajectory was derived from legacy run events",
+        );
+      }
+      if (!hasNativeEvents) {
+        atifV2Losses.push("native ATIF v2 events document was unavailable");
+      }
+    }
+    const atifV2: AtifV2Evidence = {
+      schemaVersion: ATIF_V2_SCHEMA_VERSION,
+      source: hasNativeDocuments ? "native" : "unavailable",
+      captureMode: "post_run",
+      ...(hasNativeDocuments ? { producer: "nexus-agent-server" } : {}),
+      capturedAt: new Date().toISOString(),
+      runs: atifV2Runs,
+      coverage: {
+        trajectory: hasNativeTrajectory ? "reported" : "unavailable",
+        events: hasNativeEvents ? "reported" : "unavailable",
+        model_calls: modelCallsKnown ? "reported" : "unavailable",
+        tools: toolsKnown ? "reported" : "unavailable",
+        tokens: totalTokensKnown ? "reported" : "unavailable",
+        cost: costUsdKnown ? "reported" : "unavailable",
+      },
+      warnings: atifV2Warnings,
+      ...(atifV2Losses.length > 0 ? { losses: atifV2Losses } : {}),
+    };
+
     const metrics = {
       latencyMs: Date.now() - started,
       turns: task.turns.length,
-      modelCalls: Math.max(modelCalls, task.turns.length),
-      toolCalls: toolCalls.size,
-      ...(inputTokens > 0 ? { inputTokens } : {}),
-      ...(outputTokens > 0 ? { outputTokens } : {}),
-      totalTokens,
-      costUsd,
+      ...(modelCallsKnown ? { modelCalls } : {}),
+      toolCalls: effectiveToolCalls,
+      ...(inputTokensKnown ? { inputTokens } : {}),
+      ...(outputTokensKnown ? { outputTokens } : {}),
+      ...(cacheReadTokensKnown ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokensKnown ? { cacheWriteTokens } : {}),
+      ...(reasoningTokensKnown ? { reasoningTokens } : {}),
+      ...(totalTokensKnown ? { totalTokens } : {}),
+      ...(costUsdKnown ? { costUsd } : {}),
+      ...(costSource ? { costSource } : {}),
     };
 
     const trajectory: AtifTrajectory = {
@@ -690,6 +990,13 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       metrics,
       environmentOutcome: { state: {}, sideEffects: [] },
       trajectory,
+      atifV2,
+      externalExecution: {
+        provider: "nexus-agent-server",
+        sessionId,
+        sessionIds: [sessionId],
+        runIds: externalRunIds,
+      },
       ...(error ? { error } : {}),
     };
   }

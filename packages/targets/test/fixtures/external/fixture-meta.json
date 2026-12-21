@@ -1,0 +1,5 @@
+{
+  "kind": "non-nexus HTTP target structured ATIF v2 response",
+  "sanitized": true,
+  "producer": "external-non-nexus-agent@1.0.0"
+}

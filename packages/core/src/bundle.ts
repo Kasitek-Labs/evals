@@ -5,6 +5,9 @@ import {
   BUNDLE_SCHEMA_VERSION,
   isAtifTrajectory,
   type AtifTrajectory,
+  type AtifV2CaptureManifest,
+  type AtifV2DocumentEvidence,
+  type AtifV2Evidence,
   type BundleCommitMarker,
   type QualificationSummary,
   type RunManifest,
@@ -23,9 +26,27 @@ const COMMIT = "commit.json";
 const QUALIFICATION = "qualification-summary.json";
 const TRAJECTORIES_DIR = "trajectories";
 
+function safeTaskId(taskId: string): string {
+  return taskId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "task";
+}
+
 export function trajectoryFileName(taskId: string, trial: number): string {
-  const safeTask = taskId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "task";
-  return `${TRAJECTORIES_DIR}/${safeTask}-trial-${trial}.trajectory.json`;
+  return `${TRAJECTORIES_DIR}/${safeTaskId(taskId)}-trial-${trial}.trajectory.json`;
+}
+
+export function atifV2FileName(
+  taskId: string,
+  trial: number,
+  runId: string | undefined,
+  format: AtifV2DocumentEvidence["format"],
+): string {
+  const safeRun = (runId || "run").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48) || "run";
+  const extension = format === "events" ? "atif-e.jsonl" : "atif.jsonl";
+  return `${TRAJECTORIES_DIR}/${safeTaskId(taskId)}-trial-${trial}-${safeRun}.${extension}`;
+}
+
+export function atifV2CaptureFileName(taskId: string, trial: number): string {
+  return `${TRAJECTORIES_DIR}/${safeTaskId(taskId)}-trial-${trial}.atif-v2.json`;
 }
 
 async function writeJson(path: string, value: unknown): Promise<void> {
@@ -106,6 +127,63 @@ export class RunBundleWriter {
       await mkdir(join(this.dir, TRAJECTORIES_DIR), { recursive: true });
       await writeJson(targetPath, trial.execution.trajectory);
     }
+    const atifV2 = trial.execution.atifV2;
+    if (atifV2) {
+      await mkdir(join(this.dir, TRAJECTORIES_DIR), { recursive: true });
+      const manifestRuns: AtifV2CaptureManifest["runs"] = [];
+      for (const run of atifV2.runs) {
+        const documents: AtifV2CaptureManifest["runs"][number]["documents"] = [];
+        for (const document of run.documents) {
+          const relativePath = atifV2FileName(trial.taskId, trial.trial, run.runId, document.format);
+          const ndjson = document.ndjson.endsWith("\n")
+            ? document.ndjson
+            : `${document.ndjson}\n`;
+          const bytes = Buffer.from(ndjson, "utf8");
+          await writeFile(join(this.dir, relativePath), bytes);
+          documents.push({
+            format: document.format,
+            schemaVersion: document.schemaVersion,
+            recordCount: document.recordCount,
+            file: relativePath,
+            bytes: bytes.length,
+            sha256: sha256(bytes),
+          });
+        }
+        manifestRuns.push({
+          ...(run.runId ? { runId: run.runId } : {}),
+          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+          ...(run.metrics ? { metrics: run.metrics } : {}),
+          warnings: run.warnings,
+          documents,
+        });
+      }
+      const capture: AtifV2CaptureManifest = {
+        manifestVersion: "1.0",
+        schemaVersion: atifV2.schemaVersion,
+        trial: {
+          runId: trial.runId,
+          taskId: trial.taskId,
+          taskTitle: trial.taskTitle,
+          trial: trial.trial,
+          trialId: trial.trialId || `${trial.taskId}:${trial.trial}`,
+          targetId: trial.targetId,
+        },
+        source: atifV2.source,
+        captureMode: atifV2.captureMode ?? (atifV2.source === "native" ? "post_run" : "unavailable"),
+        ...(atifV2.producer ? { producer: atifV2.producer } : {}),
+        capturedAt: atifV2.capturedAt,
+        redaction: {
+          applied: this.manifest.redaction.applied,
+          envKeys: [...this.manifest.redaction.envKeys],
+        },
+        finalizationState: "pending",
+        coverage: atifV2.coverage,
+        warnings: atifV2.warnings,
+        ...(atifV2.losses ? { losses: atifV2.losses } : {}),
+        runs: manifestRuns,
+      };
+      await writeJson(join(this.dir, atifV2CaptureFileName(trial.taskId, trial.trial)), capture);
+    }
   }
 
   async writeSummary(summary: RunSummary): Promise<void> {
@@ -162,11 +240,28 @@ export class RunBundleWriter {
   }
 
   /** Deterministic checksums + qualification projection + commit marker bytes. */
+  private async finalizeAtifV2CaptureManifests(): Promise<void> {
+    const dir = join(this.dir, TRAJECTORIES_DIR);
+    const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!entries) return;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".atif-v2.json")) continue;
+      const path = join(dir, entry.name);
+      const capture = await readJson<AtifV2CaptureManifest>(path);
+      if (capture.finalizationState === "finalized") continue;
+      await writeJson(path, { ...capture, finalizationState: "finalized" });
+    }
+  }
+
   private async completionArtifacts(): Promise<{ files: string[]; checksumsText: string; commit: BundleCommitMarker; qualification: QualificationSummary }> {
     if (!this.summary) throw new BundleError("cannot finalize bundle before writing the summary");
     this.assertExpectedTrials(this.summary);
     const qualification = this.qualificationSummary(this.summary);
     await writeJson(join(this.dir, QUALIFICATION), qualification);
+    await this.finalizeAtifV2CaptureManifests();
     const files = await walk(this.dir);
     const lines: string[] = [];
     for (const file of files) {

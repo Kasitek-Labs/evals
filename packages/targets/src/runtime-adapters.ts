@@ -25,7 +25,21 @@ import type {
   TaskSpec,
   ToolCallRecord,
   TrialExecution,
+  AtifV2Evidence,
 } from "@kasitek/evals-contracts";
+import {
+  CODEX_NATIVE_PARSER_VERSION,
+  codexEvidenceFromParse,
+  collectCodexRolloutFiles,
+  parseCodexRolloutFiles,
+  snapshotCodexSessions,
+  type CodexArtifactSnapshot,
+} from "./codex-native.js";
+import {
+  OPENCODE_NATIVE_PARSER_VERSION,
+  openCodeEvidenceFromParse,
+  parseOpenCodeJsonLines,
+} from "./opencode-native.js";
 
 export class RuntimeAdapterError extends Error {
   constructor(message: string, readonly code: string) {
@@ -216,6 +230,58 @@ interface ParsedCliOutput {
   metrics: TrialExecution["metrics"];
   outcome?: EnvironmentOutcome;
   testResults?: RuntimeEvidence["testResults"];
+  error?: string;
+}
+
+interface CommandInvokeHookContext {
+  workspaceId: string;
+  cwd: string;
+  task: TaskSpec;
+  turns: Array<{ content: string }>;
+  scope: EnvironmentDerivedScope;
+  env: Record<string, string>;
+  secrets: string[];
+  result: RuntimeCommandResult;
+  durationMs: number;
+  preState?: unknown;
+}
+
+function isSharedEventStream(stdout: string): boolean {
+  const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) return false;
+  const allowed = new Set([
+    "message",
+    "assistant",
+    "output",
+    "final",
+    "tool_call",
+    "tool",
+    "approval",
+    "model",
+    "model_call",
+    "test_result",
+    "test",
+    "done",
+    "result",
+  ]);
+  for (const line of lines) {
+    try {
+      const parsed = JSON.parse(line);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      const type = String((parsed as Record<string, unknown>).type ?? (parsed as Record<string, unknown>).event ?? "");
+      if (type && !allowed.has(type)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function nativeParserRedaction(secrets: string[]) {
+  return {
+    redactText: (value: string) => redactText(value, secrets),
+    redactJson: (value: unknown) => redactDeep(value, secrets),
+  };
 }
 
 function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, secrets: string[]): ParsedCliOutput {
@@ -223,7 +289,7 @@ function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, se
   const toolCalls: ToolCallRecord[] = [];
   const approvals: ApprovalRecord[] = [];
   let finalOutput = "";
-  let modelCalls = 0;
+  let modelCalls: number | undefined;
   let inputTokens = 0;
   let outputTokens = 0;
   let costUsd = 0;
@@ -266,7 +332,7 @@ function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, se
         toolName: String(event.toolName ?? event.tool ?? "unknown"),
       });
     } else if (type === "model_call") {
-      modelCalls += 1;
+      modelCalls = (modelCalls ?? 0) + 1;
       if (typeof event.inputTokens === "number") inputTokens += event.inputTokens;
       if (typeof event.outputTokens === "number") outputTokens += event.outputTokens;
       if (typeof event.costUsd === "number") costUsd += event.costUsd;
@@ -291,11 +357,11 @@ function parseEventOutput(stdout: string, task: TaskSpec, durationMs: number, se
     metrics: {
       latencyMs: durationMs,
       turns: task.turns.length,
-      modelCalls,
+      ...(modelCalls !== undefined ? { modelCalls } : {}),
       toolCalls: toolCalls.length,
       ...(inputTokens ? { inputTokens } : {}),
       ...(outputTokens ? { outputTokens } : {}),
-      totalTokens: inputTokens + outputTokens,
+      ...(inputTokens || outputTokens ? { totalTokens: inputTokens + outputTokens } : {}),
       ...(costUsd ? { costUsd } : {}),
     },
     ...(testResults.length ? { testResults } : {}),
@@ -374,6 +440,7 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
   capabilities: RuntimeAdapterCapabilities;
   protected readonly runner: RuntimeCommandRunner;
   protected readonly workspaces: IsolatedRuntimeWorkspaceManager;
+  protected resolvedVersion: string | undefined;
   private readonly active = new Map<string, { controller: AbortController; command: string }>();
 
   constructor(protected readonly options: CliRuntimeAdapterOptions) {
@@ -413,9 +480,31 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
     if (!expected && this.options.versionPin?.version) {
       throw new RuntimeAdapterError(`runtime version pin is required for ${this.kind}`, "RUNTIME_VERSION_REQUIRED");
     }
+    this.resolvedVersion = observed;
     return {
       resolved: { ...pin, ...(pin.version ?? observed ? { version: pin.version ?? expected ?? observed } : {}) },
       digest: sha256(`${this.kind}:${observed}`),
+    };
+  }
+
+  protected beforeInvoke(_input: {
+    workspaceId: string;
+    cwd: string;
+    task: TaskSpec;
+    turns: Array<{ content: string }>;
+    scope: EnvironmentDerivedScope;
+    env: Record<string, string>;
+    secrets: string[];
+  }): Promise<unknown> | unknown {
+    return undefined;
+  }
+
+  protected async interpretResult(input: CommandInvokeHookContext): Promise<{
+    parsed: ParsedCliOutput;
+    atifV2?: AtifV2Evidence;
+  }> {
+    return {
+      parsed: parseEventOutput(input.result.stdout, input.task, input.durationMs, input.secrets),
     };
   }
 
@@ -483,6 +572,42 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
       ...(input.credentials ? { credentials: input.credentials } : {}),
       ...(input.resourceLimits ? { resourceLimits: input.resourceLimits } : {}),
     });
+    let preState: unknown;
+    try {
+      const pre = this.beforeInvoke({
+        workspaceId,
+        cwd: input.workspace.cwd,
+        task: input.task,
+        turns: input.turns,
+        scope: input.scope,
+        env,
+        secrets,
+      });
+      preState = pre && typeof (pre as Promise<unknown>).then === "function" ? await (pre as Promise<unknown>) : pre;
+    } catch {
+      preState = undefined;
+    }
+    if (controller.signal.aborted || input.signal?.aborted) {
+      input.signal?.removeEventListener("abort", onAbort);
+      return {
+        execution: {
+          status: "cancelled",
+          finalOutput: "",
+          transcript: [],
+          toolCalls: [],
+          approvals: [],
+          metrics: { latencyMs: 0, turns: input.turns.length, toolCalls: 0 },
+          error: "runtime invocation cancelled",
+          cleanupFailures: [],
+        },
+        evidence: {
+          redacted: true,
+          cancellation: { requested: true, delivered: true },
+          durationMs: 0,
+          unavailable: ["partial invocation output after cancellation"],
+        },
+      };
+    }
     this.active.set(workspaceId, { controller, command: this.options.command });
     let result: RuntimeCommandResult;
     try {
@@ -521,7 +646,29 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
     const durationMs = result.durationMs ?? 0;
     input.signal?.removeEventListener("abort", onAbort);
     const cancelled = controller.signal.aborted || Boolean(result.signal) || result.code === 124;
-    const parsed = parseEventOutput(result.stdout, input.task, durationMs, secrets);
+    let interpreted: { parsed: ParsedCliOutput; atifV2?: AtifV2Evidence };
+    try {
+      interpreted = cancelled
+        ? { parsed: parseEventOutput(result.stdout, input.task, durationMs, secrets) }
+        : await this.interpretResult({
+            workspaceId,
+            cwd: input.workspace.cwd,
+            task: input.task,
+            turns: input.turns,
+            scope: input.scope,
+            env,
+            secrets,
+            result,
+            durationMs,
+            preState,
+          });
+    } catch (error) {
+      interpreted = {
+        parsed: parseEventOutput(result.stdout, input.task, durationMs, secrets),
+      };
+      interpreted.parsed.error = `native trace parser failed: ${redactText(error instanceof Error ? error.message : String(error), secrets)}`;
+    }
+    const parsed = interpreted.parsed;
     const fsDiff = await this.workspaces.diff(workspaceId).catch(() => []);
     const testFiles = await this.readTestResults(workspaceId);
     const stderr = redactText(result.stderr, secrets);
@@ -546,7 +693,14 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
           at: new Date().toISOString(),
         })),
       },
-      ...(cancelled ? { error: "runtime invocation cancelled or timed out" } : result.code !== 0 ? { error: stderr || `runtime exited with ${result.code}` } : {}),
+      ...(interpreted.atifV2 ? { atifV2: interpreted.atifV2 } : {}),
+      ...(cancelled
+        ? { error: "runtime invocation cancelled or timed out" }
+        : result.code !== 0
+          ? { error: stderr || `runtime exited with ${result.code}` }
+          : parsed.error
+            ? { error: parsed.error }
+            : {}),
       cleanupFailures: [],
     };
     if (input.resourceLimits?.maxCostUsd !== undefined && (parsed.metrics.costUsd ?? 0) > input.resourceLimits.maxCostUsd) {
@@ -630,29 +784,223 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
   }
 }
 
+export interface CodexRuntimeAdapterOptions
+  extends Partial<Omit<CliRuntimeAdapterOptions, "command" | "args">> {
+  command?: string;
+  /** Resume a specific Codex thread id (or the latest session when true). */
+  resumeSessionId?: string;
+  resumeLast?: boolean;
+  modelName?: string;
+}
+
 export class CodexRuntimeAdapter extends CommandRuntimeAdapter {
   readonly kind = "codex" as const;
+  private readonly codexOptions: CodexRuntimeAdapterOptions;
 
-  constructor(options: Partial<Omit<CliRuntimeAdapterOptions, "command" | "args">> & { command?: string } = {}) {
+  constructor(options: CodexRuntimeAdapterOptions = {}) {
     super({
       id: options.id ?? "codex-runtime",
       ...options,
       command: options.command ?? "codex",
-      args: (input) => ["exec", "--json", "--cd", input.cwd, ...input.task.turns.flatMap((turn) => ["--input", turn.content])],
+      args: (input) => {
+        const prompt = input.task.turns.map((turn) => turn.content).join("\n\n");
+        const base = [
+          "exec",
+          "--json",
+          "--skip-git-repo-check",
+          "--cd",
+          input.cwd,
+          "-o",
+          join(input.cwd, ".evals", "last-message.txt"),
+        ];
+        if (options.resumeLast) {
+          return [...base, "resume", "--last", prompt];
+        }
+        if (options.resumeSessionId) {
+          return [...base, "resume", options.resumeSessionId, prompt];
+        }
+        return [...base, prompt];
+      },
     });
+    this.codexOptions = options;
   }
+
+  protected override buildEnv(input: {
+    cwd: string;
+    workspaceId: string;
+    network: "none" | "approved-only";
+    credentials?: Record<string, string>;
+    resourceLimits?: RuntimeWorkspaceInput["resourceLimits"];
+  }): Record<string, string> {
+    const base = super.buildEnv(input);
+    return {
+      ...base,
+      CODEX_HOME: join(input.cwd, ".codex-home"),
+    };
+  }
+
+  private sessionsDir(cwd: string): string {
+    return join(cwd, ".codex-home", "sessions");
+  }
+
+  protected override async beforeInvoke(input: {
+    workspaceId: string;
+    cwd: string;
+    task: TaskSpec;
+    turns: Array<{ content: string }>;
+    scope: EnvironmentDerivedScope;
+    env: Record<string, string>;
+    secrets: string[];
+  }): Promise<CodexArtifactSnapshot> {
+    await mkdir(join(input.cwd, ".evals"), { recursive: true, mode: 0o700 });
+    await mkdir(this.sessionsDir(input.cwd), { recursive: true, mode: 0o700 });
+    return await snapshotCodexSessions(this.sessionsDir(input.cwd));
+  }
+
+  protected override async interpretResult(input: CommandInvokeHookContext): Promise<{
+    parsed: ParsedCliOutput;
+    atifV2?: AtifV2Evidence;
+  }> {
+    const durationMs = input.durationMs;
+    if (isSharedEventStream(input.result.stdout)) {
+      const parsed = parseEventOutput(input.result.stdout, input.task, durationMs, input.secrets);
+      return { parsed };
+    }
+    const sessionsDir = this.sessionsDir(input.cwd);
+    const { files, warnings: collectionWarnings } = await collectCodexRolloutFiles(sessionsDir);
+    const baseline =
+      input.preState && typeof input.preState === "object" && "files" in (input.preState as Record<string, unknown>)
+        ? (input.preState as CodexArtifactSnapshot)
+        : undefined;
+    const capturedAt = new Date().toISOString();
+    const parsed = parseCodexRolloutFiles(files, {
+      task: { ...input.task, turns: input.turns },
+      version: this.resolvedVersion ?? this.options.versionPin?.version ?? "unknown",
+      ...(this.codexOptions.modelName ? { modelName: this.codexOptions.modelName } : {}),
+      capturedAt,
+      durationMs,
+      ...(baseline ? { baseline } : {}),
+      redaction: nativeParserRedaction(input.secrets),
+      sessionIdFallback: input.workspaceId,
+    });
+    let finalOutput = parsed.finalOutput;
+    if (!finalOutput) {
+      const lastMessagePath = join(input.cwd, ".evals", "last-message.txt");
+      const lastMessage = await readFile(lastMessagePath, "utf8").catch(() => undefined);
+      if (lastMessage && lastMessage.trim()) {
+        finalOutput = redactText(lastMessage.trim(), input.secrets);
+        if (!parsed.transcript.some((message) => message.role === "assistant" && message.content === finalOutput)) {
+          parsed.transcript.push({ role: "assistant", content: finalOutput });
+        }
+      }
+    }
+    const warnings = [...collectionWarnings, ...parsed.warnings];
+    const atifV2 = codexEvidenceFromParse(parsed, {
+      producer: `spectra-codex-native@${CODEX_NATIVE_PARSER_VERSION}`,
+      capturedAt,
+      warnings: collectionWarnings,
+    });
+    return {
+      parsed: {
+        finalOutput,
+        transcript: parsed.transcript,
+        toolCalls: parsed.toolCalls,
+        approvals: parsed.approvals,
+        metrics: parsed.metrics,
+        ...(parsed.errors.length > 0 && input.result.code === 0
+          ? { error: parsed.errors.slice(0, 3).join("; ") }
+          : {}),
+      },
+      atifV2,
+    };
+  }
+}
+
+export interface OpenCodeRuntimeAdapterOptions
+  extends Partial<Omit<CliRuntimeAdapterOptions, "command" | "args">> {
+  command?: string;
+  modelName?: string;
+  /** Pass --auto so isolated evaluation runs do not block on permission prompts. Default true. */
+  autoApprove?: boolean;
 }
 
 export class OpenCodeRuntimeAdapter extends CommandRuntimeAdapter {
   readonly kind = "opencode" as const;
+  private readonly openCodeOptions: OpenCodeRuntimeAdapterOptions;
 
-  constructor(options: Partial<Omit<CliRuntimeAdapterOptions, "command" | "args">> & { command?: string } = {}) {
+  constructor(options: OpenCodeRuntimeAdapterOptions = {}) {
     super({
       id: options.id ?? "opencode-runtime",
       ...options,
       command: options.command ?? "opencode",
-      args: (input) => ["run", "--json", "--cwd", input.cwd, input.task.turns.map((turn) => turn.content).join("\n")],
+      args: (input) => {
+        const prompt = input.task.turns.map((turn) => turn.content).join("\n");
+        return [
+          "run",
+          "--format",
+          "json",
+          "--thinking",
+          ...(options.autoApprove === false ? [] : ["--auto"]),
+          prompt,
+        ];
+      },
     });
+    this.openCodeOptions = options;
+  }
+
+  protected override buildEnv(input: {
+    cwd: string;
+    workspaceId: string;
+    network: "none" | "approved-only";
+    credentials?: Record<string, string>;
+    resourceLimits?: RuntimeWorkspaceInput["resourceLimits"];
+  }): Record<string, string> {
+    const base = super.buildEnv(input);
+    return {
+      ...base,
+      XDG_DATA_HOME: join(input.cwd, ".local", "share"),
+      XDG_CONFIG_HOME: join(input.cwd, ".config"),
+      XDG_CACHE_HOME: join(input.cwd, ".cache"),
+      XDG_STATE_HOME: join(input.cwd, ".local", "state"),
+    };
+  }
+
+  protected override async interpretResult(input: CommandInvokeHookContext): Promise<{
+    parsed: ParsedCliOutput;
+    atifV2?: AtifV2Evidence;
+  }> {
+    const durationMs = input.durationMs;
+    if (isSharedEventStream(input.result.stdout)) {
+      const parsed = parseEventOutput(input.result.stdout, input.task, durationMs, input.secrets);
+      return { parsed };
+    }
+    const capturedAt = new Date().toISOString();
+    const parsed = parseOpenCodeJsonLines(input.result.stdout, {
+      task: { ...input.task, turns: input.turns },
+      version: this.resolvedVersion ?? this.options.versionPin?.version ?? "unknown",
+      ...(this.openCodeOptions.modelName ? { modelName: this.openCodeOptions.modelName } : {}),
+      capturedAt,
+      durationMs,
+      redaction: nativeParserRedaction(input.secrets),
+      sessionIdFallback: input.workspaceId,
+    });
+    const atifV2 = openCodeEvidenceFromParse(parsed, {
+      producer: `spectra-opencode-native@${OPENCODE_NATIVE_PARSER_VERSION}`,
+      capturedAt,
+    });
+    return {
+      parsed: {
+        finalOutput: parsed.finalOutput,
+        transcript: parsed.transcript,
+        toolCalls: parsed.toolCalls,
+        approvals: parsed.approvals,
+        metrics: parsed.metrics,
+        ...(parsed.errors.length > 0 && input.result.code === 0
+          ? { error: parsed.errors.slice(0, 3).join("; ") }
+          : {}),
+      },
+      atifV2,
+    };
   }
 }
 
@@ -868,6 +1216,10 @@ export class HttpAgentRuntimeAdapter implements AgentRuntimeAdapter {
           ...(typeof metrics.modelCalls === "number" ? { modelCalls: metrics.modelCalls } : {}),
           ...(typeof metrics.inputTokens === "number" ? { inputTokens: metrics.inputTokens } : {}),
           ...(typeof metrics.outputTokens === "number" ? { outputTokens: metrics.outputTokens } : {}),
+          ...(typeof metrics.cacheReadTokens === "number" ? { cacheReadTokens: metrics.cacheReadTokens } : {}),
+          ...(typeof metrics.cacheWriteTokens === "number" ? { cacheWriteTokens: metrics.cacheWriteTokens } : {}),
+          ...(typeof metrics.reasoningTokens === "number" ? { reasoningTokens: metrics.reasoningTokens } : {}),
+          ...(typeof metrics.costSource === "string" ? { costSource: metrics.costSource } : {}),
           ...(typeof metrics.tokens === "number"
             ? { totalTokens: metrics.tokens }
             : typeof metrics.inputTokens === "number" || typeof metrics.outputTokens === "number"

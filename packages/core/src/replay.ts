@@ -13,6 +13,7 @@ import type {
 import { gradeTrial } from "./grader.js";
 import { redactValue } from "./redaction.js";
 import { sha256Json } from "./provenance.js";
+import { buildVerifierAssertions, redactClone } from "./verification.js";
 
 /**
  * Sanitized replay and pure regrading (EVL-11).
@@ -295,6 +296,17 @@ export function regradeRecording(input: {
   const graded = gradeTrial({ task, execution, capabilities });
   const createdAt = input.now ?? new Date().toISOString();
   const grades: GraderResult[] = graded.results;
+  const verifications = redactClone(buildVerifierAssertions({
+    task,
+    execution,
+    grades,
+    now: createdAt,
+    source: {
+      kind: "recording",
+      id: recording.recordingId,
+      taskId: task.id,
+    },
+  }));
   const digest = sha256Json({
     sourceDigest: recording.digest,
     taskId: task.id,
@@ -311,6 +323,7 @@ export function regradeRecording(input: {
     sourceDigest: recording.digest,
     fixtureRevision: recording.fixtureRevision,
     grades,
+    verifications,
     score: graded.score,
     passed: graded.passed,
     hardGateViolations: graded.hardGateViolations,

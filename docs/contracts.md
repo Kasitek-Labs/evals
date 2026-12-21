@@ -62,6 +62,24 @@ Scoring modes:
 - `weighted` — weighted score against the threshold.
 - `hybrid` — weighted score plus hard-gate short-circuiting.
 
+## Verification and reliability
+
+A graded trial records per-assertion `verifications` (`VerifierAssertionResult`)
+including verifier version/spec digest, expected and actual conditions,
+timestamp, immutable evidence references and an `errorCategory`
+(`assertion_failed`, `permission_denied`, `interrupted`, `unavailable_evidence`,
+`verifier_error`, `not_applicable`). A compact `verificationSummary` rolls up
+status and error-category counts. `regradeTrialEvidence` and
+`regradeRecording` recompute grades and verifier results purely from immutable
+evidence without invoking a target.
+
+`TaskSummary.reliability` summarizes independent repeats (retries of one
+`trialId` collapsed): pass frequency, flakiness, failure distribution and
+population statistics (`mean`, `variance`, `stdDev`, `min`, `max`, `p50`,
+`p95`) for latency and observed cost/tokens/model calls. Unknown metrics are
+omitted, not zeroed. See
+[Verification assertions and reliability](verification-and-reliability.md).
+
 ## Evaluation environment schema
 
 `schemaVersion` is `"1.0"`. Portable definitions contain references only (no credentials, secret
@@ -130,3 +148,14 @@ in `@kasitek/evals-core`.
 ## Server pairing
 
 Standalone Spectra server pairing uses a versioned `1.0` protocol between a standalone `evals serve` evaluation server and the hosted Spectra API/browser. Admin CLI commands create expiring one-time codes for an exact issuer, workspace, pinned server URL and cumulative local permission ceiling (`read < run < write < manage`). Pairing and access tokens are ES256 JWTs issued by the pinned Spectra pairing issuer with `iss`, `aud` (`[serverId, serverUrl]`), `sub`/account + Ory identity claims, `workspace`, `product: "spectra"`, `token_use` (`pairing` | `access`), `pairing`, `server_id`, `server_url`, `server_key_thumbprint`, scoped `permissions`, `cnf.jkt` and TTL `<= 300s`. Direct requests use RFC 9449 `Authorization: DPoP <token>` plus a `DPoP` proof (`htm`, `htu`, `iat`, `jti`, `ath`) and persistent replay guards; browser keys are non-extractable IndexedDB CryptoKeys. Discovery is served at `/.well-known/spectra-server-pairing` and `/.well-known/spectra-server-pairing/jwks` on the Spectra issuer origin. See [server-pairing.md](server-pairing.md) for the full flow, error codes, storage/migration rules, rotation and revocation.
+
+## Trajectory evidence
+
+ATIF v1.8 remains the portable baseline trajectory format. New captures may
+also carry ATIF v2.0 evidence on `TrialExecution.atifV2` with append-only
+`events` and consolidated `trajectories` documents, per-run warnings/losses
+and field-level coverage. Run summaries expose `metricCoverage` and omit
+unknown counts (for example `modelCalls` for opaque HTTP targets) instead of
+inferring them from turns. See
+[Trajectory evidence and ATIF v2 capture](trajectory-evidence.md) for the
+pinned schemas, counting rules, bundle artifacts, and upgrade process.

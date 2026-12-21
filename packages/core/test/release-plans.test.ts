@@ -719,6 +719,299 @@ describe("gate verdicts", () => {
     }
   });
 
+  it("returns inconclusive when a cost budget rule has no cost evidence", async () => {
+    const store = await freshStore();
+    try {
+      const p = await seedProfile(store, "agent-a");
+      const s = suite("suite-a", ["case-a"]);
+      const noCost = trialFor("run", "case-a", 1, true);
+      noCost.execution.metrics = { latencyMs: 10, turns: 1, toolCalls: 0 };
+      const run = await persistRun({
+        store,
+        runId: "run",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-a") }),
+        trials: [noCost],
+      });
+      const plan = {
+        ...(await createPlanFromPreset(store, "quick-smoke", { id: "gate-cost", workspaceId: "ws-test" })).plan,
+        gateRules: normalizeGateRules({ maxCostUsd: 0.05 }),
+      };
+      const verdict = evaluateGate({
+        plan,
+        baselineRun: run,
+        baselineTrials: [noCost],
+        candidateRun: run,
+        candidateTrials: [noCost],
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(verdict.verdict).toBe("inconclusive");
+      expect(verdict.reasons.some((reason) => reason.code === "missing_cost_evidence")).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("blocks excessive model/tool/token calls even when answers match baseline and requires explicit samples", async () => {
+    const store = await freshStore();
+    try {
+      const p = await seedProfile(store, "agent-a");
+      const s = suite("suite-a", ["case-a"]);
+      const metrics = (modelCalls: number, toolCalls: number, totalTokens: number) => ({
+        latencyMs: 10,
+        turns: 1,
+        modelCalls,
+        toolCalls,
+        totalTokens,
+        costUsd: 0.01,
+      });
+      const baselineTrials = [
+        trialFor("base", "case-a", 1, true, {
+          execution: {
+            status: "completed",
+            finalOutput: "ok",
+            transcript: [],
+            toolCalls: [],
+            approvals: [],
+            metrics: metrics(3, 1, 100),
+          },
+        }),
+      ];
+      const baseline = await persistRun({
+        store,
+        runId: "base",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-a") }),
+        trials: baselineTrials,
+      });
+      const candidateTrials = [
+        trialFor("candidate", "case-a", 1, true, {
+          execution: {
+            status: "completed",
+            finalOutput: "ok",
+            transcript: [],
+            toolCalls: [],
+            approvals: [],
+            metrics: metrics(9, 4, 500),
+          },
+        }),
+      ];
+      const candidate = await persistRun({
+        store,
+        runId: "candidate",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-b") }),
+        trials: candidateTrials,
+      });
+      const plan = {
+        ...(await createPlanFromPreset(store, "quick-smoke", { id: "gate-calls", workspaceId: "ws-test" })).plan,
+        gateRules: normalizeGateRules({
+          maxModelCalls: 5,
+          maxModelCallsIncreasePct: 20,
+          maxToolCalls: 2,
+          maxTotalTokens: 200,
+          maxTotalTokensIncreasePct: 50,
+        }),
+      };
+      const blocked = evaluateGate({
+        plan,
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: candidate,
+        candidateTrials,
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(blocked.verdict).toBe("fail");
+      expect(blocked.blockRelease).toBe(true);
+      expect(blocked.reasons.map((reason) => reason.code)).toEqual(
+        expect.arrayContaining([
+          "model_call_budget_exceeded",
+          "model_call_increase_exceeded",
+          "tool_call_budget_exceeded",
+          "token_budget_exceeded",
+          "token_increase_exceeded",
+        ]),
+      );
+
+      // Unknown call/token counts are inconclusive, never silently zero/pass.
+      const unknownTrials = [
+        trialFor("candidate", "case-a", 1, true, {
+          execution: {
+            status: "completed",
+            finalOutput: "ok",
+            transcript: [],
+            toolCalls: [],
+            approvals: [],
+            metrics: { latencyMs: 10, turns: 1, toolCalls: 0 },
+          },
+        }),
+      ];
+      const unknownRun = await persistRun({
+        store,
+        runId: "unknown",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-c") }),
+        trials: unknownTrials,
+      });
+      const unknown = evaluateGate({
+        plan: {
+          ...plan,
+          gateRules: normalizeGateRules({ maxModelCalls: 5, maxTotalTokens: 200 }),
+        },
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: unknownRun,
+        candidateTrials: unknownTrials,
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(unknown.verdict).toBe("inconclusive");
+      expect(unknown.reasons.map((reason) => reason.code)).toEqual(
+        expect.arrayContaining(["missing_model_call_evidence", "missing_token_evidence"]),
+      );
+
+      // Reliability gates require explicit sample counts.
+      const tooFewSamples = evaluateGate({
+        plan: {
+          ...plan,
+          gateRules: normalizeGateRules({ minTrialsPerCase: 3 }),
+        },
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: candidate,
+        candidateTrials,
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(tooFewSamples.verdict).toBe("inconclusive");
+      expect(tooFewSamples.reasons.map((reason) => reason.code)).toContain("insufficient_trial_samples");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("never passes a release gate when required trace coverage is insufficient", async () => {
+    const store = await freshStore();
+    try {
+      const p = await seedProfile(store, "agent-a");
+      const s = suite("suite-a", ["case-a"]);
+      const baselineTrials = [trialFor("base", "case-a", 1, true)];
+      const baseline = await persistRun({
+        store,
+        runId: "base",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-a") }),
+        trials: baselineTrials,
+      });
+      const coveredTrial = trialFor("candidate", "case-a", 1, true);
+      coveredTrial.execution.atifV2 = {
+        schemaVersion: "ATIF-v2.0",
+        source: "native",
+        producer: "test",
+        capturedAt: "2026-01-01T00:00:01.000Z",
+        runs: [],
+        coverage: { trajectory: "reported", model_calls: "reported" },
+        warnings: [],
+      };
+      const candidate = await persistRun({
+        store,
+        runId: "candidate",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-b") }),
+        trials: [coveredTrial],
+      });
+      const plan = {
+        ...(await createPlanFromPreset(store, "quick-smoke", { id: "gate-trace", workspaceId: "ws-test" })).plan,
+        gateRules: normalizeGateRules({ requiredTraceFields: ["trajectory", "model_calls"] }),
+      };
+      const covered = evaluateGate({
+        plan,
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: candidate,
+        candidateTrials: [coveredTrial],
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(covered.verdict).toBe("pass");
+
+      const partialTrial = trialFor("candidate", "case-a", 1, true);
+      partialTrial.execution.atifV2 = {
+        ...coveredTrial.execution.atifV2,
+        coverage: { trajectory: "partial", model_calls: "unavailable" },
+      };
+      const partialRun = await persistRun({
+        store,
+        runId: "partial",
+        suite: s,
+        control: controlFor({ profile: p, suite: s, axis: "platform", build: buildInfo("build-c") }),
+        trials: [partialTrial],
+      });
+      const incomplete = evaluateGate({
+        plan,
+        baselineRun: baseline,
+        baselineTrials,
+        candidateRun: partialRun,
+        candidateTrials: [partialTrial],
+        expectedCaseIds: ["case-a"],
+        expectedExecutions: 1,
+      });
+      expect(incomplete.verdict).toBe("inconclusive");
+      expect(incomplete.reasons.some((reason) => reason.code === "insufficient_trace_evidence" && /model_calls=unavailable/.test(reason.message))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("does not let retries inflate independent trial samples or flakiness", () => {
+    const plan = {
+      schemaVersion: "1.0" as const,
+      id: "retry-gate",
+      name: "Retry gate",
+      comparisonMode: "platform-release" as const,
+      profiles: [{ profileId: "agent-a", suites: ["suite-a"] }],
+      baselineSource: { mode: "none" as const },
+      target: { targetId: "fixture" },
+      gateRules: normalizeGateRules({ minTrialsPerCase: 2 }),
+      concurrency: 1,
+      repetitions: 2,
+      tags: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const passing = trialFor("run", "case-a", 1, true);
+    const passingRetry = trialFor("run", "case-a", 1, true);
+    const verdict = evaluateGate({
+      plan,
+      candidateTrials: [passing, passingRetry],
+      expectedCaseIds: ["case-a"],
+      expectedExecutions: 2,
+    });
+    expect(verdict.attempted).toBe(1);
+    expect(verdict.gradable).toBe(1);
+    expect(verdict.flaky).toEqual([]);
+    expect(verdict.reasons.map((reason) => reason.code)).toContain("insufficient_trial_samples");
+    expect(verdict.reasons.map((reason) => reason.code)).toContain("missing_evidence");
+    expect(verdict.verdict).toBe("inconclusive");
+
+    // A retry that passes after a graded failure keeps the failure and never
+    // creates a second sample or a flaky probability.
+    const failed = trialFor("run", "case-a", 1, false);
+    const failedRetry = trialFor("run", "case-a", 1, true);
+    const failedVerdict = evaluateGate({
+      plan: { ...plan, gateRules: normalizeGateRules({}) },
+      candidateTrials: [failed, failedRetry],
+      expectedCaseIds: ["case-a"],
+      expectedExecutions: 1,
+    });
+    expect(failedVerdict.attempted).toBe(1);
+    expect(failedVerdict.gradable).toBe(1);
+    expect(failedVerdict.flaky).toEqual([]);
+    expect(failedVerdict.verdict).toBe("fail");
+  });
+
   it("returns inconclusive for missing baselines, missing coverage, grader errors and cancellation", () => {
     const basePlan = {
       schemaVersion: "1.0" as const,

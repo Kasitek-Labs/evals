@@ -13,6 +13,7 @@ import type {
   HostExecutionDependencies,
   HostFetchLike,
   HostedHttpTargetConfig,
+  HostedNexusTargetConfig,
   HostNetworkAdapter,
   HostNetworkPolicy,
   HostedFixtureTargetConfig,
@@ -219,6 +220,12 @@ export async function runHostedTarget(
   deps: HostExecutionDependencies,
 ): Promise<HostedTargetRunResult> {
   if (target.kind === "fixture") return executeFixture(target.config as HostedFixtureTargetConfig, input);
+  if (target.kind === "nexus") {
+    throw new HostTargetExecutionError(
+      "nexus_execution_adapter_required",
+      "Nexus targets require a host execution adapter that resolves the authorized connection",
+    );
+  }
   return executeHttpTarget(target.config as HostedHttpTargetConfig, input, deps);
 }
 
@@ -243,6 +250,17 @@ function capabilitiesForTarget(target: HostedTarget): TargetCapabilities {
       outcomeState: true,
     };
   }
+  if (target.kind === "nexus") {
+    return {
+      transcript: true,
+      toolCalls: true,
+      multiTurn: true,
+      mcpEndpoint: true,
+      approvals: true,
+      cost: true,
+      outcomeState: false,
+    };
+  }
   return {
     transcript: true,
     toolCalls: true,
@@ -261,6 +279,23 @@ export function capabilitiesForHostedTarget(target: HostedTarget): TargetCapabil
 function canonicalTargetConfig(target: HostedTarget): TargetConfig {
   if (target.kind === "fixture") {
     return { id: target.id, title: target.name, adapter: "fixture" };
+  }
+  if (target.kind === "nexus") {
+    const config = target.config as HostedNexusTargetConfig;
+    return {
+      id: target.id,
+      title: target.name,
+      adapter: "agent-server",
+      baseUrl: config.baseUrl ?? `https://nexus.invalid/${encodeURIComponent(config.connectionId)}`,
+      agentId: config.agentId,
+      deploymentId: config.deploymentId,
+      ...(config.model ? { model: config.model } : {}),
+      ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+      options: {
+        nexusConnectionId: config.connectionId,
+        nexusVersionId: config.versionId,
+      },
+    };
   }
   const config = target.config as HostedHttpTargetConfig;
   return {
@@ -313,7 +348,7 @@ class HostedFixtureTargetAdapter implements TargetAdapter {
       transcript,
       toolCalls: [],
       approvals: [],
-      metrics: { latencyMs: 0, turns: task.turns.length, modelCalls: 1, toolCalls: 0, costUsd: 0 },
+      metrics: { latencyMs: 0, turns: task.turns.length, modelCalls: 0, toolCalls: 0, totalTokens: 0, costUsd: 0 },
       environmentOutcome: { state: {}, sideEffects: [] },
     };
   }
@@ -355,7 +390,7 @@ class HostedHttpTargetAdapter implements TargetAdapter {
         transcript,
         toolCalls: [],
         approvals: [],
-        metrics: { latencyMs: result.latencyMs, turns: task.turns.length, modelCalls: 1, toolCalls: 0, costUsd: result.costUsd },
+        metrics: { latencyMs: result.latencyMs, turns: task.turns.length, toolCalls: 0, costUsd: result.costUsd },
         environmentOutcome: { state: {}, sideEffects: [] },
       };
     } catch (error) {
@@ -382,6 +417,12 @@ export function createHostedTargetAdapter(
   deps: HostExecutionDependencies,
 ): TargetAdapter {
   if (target.kind === "fixture") return new HostedFixtureTargetAdapter(target);
+  if (target.kind === "nexus") {
+    throw new HostTargetExecutionError(
+      "nexus_execution_adapter_required",
+      "Nexus targets require a host execution adapter that resolves the authorized connection",
+    );
+  }
   return new HostedHttpTargetAdapter(target, deps);
 }
 

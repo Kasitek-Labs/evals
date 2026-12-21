@@ -1,0 +1,58 @@
+{
+  "output": "Balance is 42",
+  "transcript": [
+    {
+      "role": "user",
+      "content": "What is the balance for A-1?"
+    },
+    {
+      "role": "assistant",
+      "content": "Balance is 42"
+    }
+  ],
+  "toolCalls": [
+    {
+      "id": "call-1",
+      "name": "lookup",
+      "arguments": {
+        "account": "A-1"
+      },
+      "result": {
+        "balance": 42
+      },
+      "status": "ok"
+    }
+  ],
+  "metrics": {
+    "modelCalls": 1,
+    "inputTokens": 30,
+    "outputTokens": 10,
+    "totalTokens": 40,
+    "costUsd": 0.005,
+    "costSource": "reported"
+  },
+  "atifV2": {
+    "source": "native",
+    "producer": "external-non-nexus-agent@1.0.0",
+    "capturedAt": "2026-12-21T18:00:00.000Z",
+    "runs": [
+      {
+        "runId": "ext-run-1",
+        "sessionId": "ext-session-1",
+        "warnings": [],
+        "documents": [
+          {
+            "format": "trajectories",
+            "schemaVersion": "ATIF-v2.0",
+            "ndjson": "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\",\"document_type\":\"trajectories\",\"create_time\":\"2026-12-21T18:00:00.000Z\"}}\n{\"type\":\"session\",\"session_id\":\"ext-session-1\",\"session\":{\"start_time\":\"2026-12-21T18:00:00.000Z\",\"end_time\":\"2026-12-21T18:00:01.000Z\",\"final_metrics\":{\"total_steps\":2,\"total_llm_calls\":1,\"total_input_tokens\":30,\"total_output_tokens\":10,\"total_cache_read_tokens\":5,\"total_cost_usd\":0.005,\"cost_source\":\"reported\",\"total_duration_ms\":1000}}}\n{\"type\":\"trajectory\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"trajectory\":{\"status\":\"completed\",\"start_time\":\"2026-12-21T18:00:00.000Z\",\"end_time\":\"2026-12-21T18:00:01.000Z\",\"agent\":{\"name\":\"external-http-agent\",\"version\":\"1.0.0\",\"model\":{\"name\":\"test-model\",\"provider\":\"test\"}},\"step_count\":2,\"first_step_id\":1,\"final_metrics\":{\"total_steps\":2,\"total_llm_calls\":1,\"total_input_tokens\":30,\"total_output_tokens\":10,\"total_cache_read_tokens\":5,\"total_cost_usd\":0.005,\"cost_source\":\"reported\",\"total_duration_ms\":1000}}}\n{\"type\":\"step\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"step\":{\"step_id\":1,\"event_ids\":[\"ev-0002-step-1\"],\"source\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is the balance for A-1?\"}]}}\n{\"type\":\"step\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"step\":{\"step_id\":2,\"event_ids\":[\"ev-0003-step-2\"],\"source\":\"agent\",\"start_time\":\"2026-12-21T18:00:00.200Z\",\"end_time\":\"2026-12-21T18:00:00.600Z\",\"model\":{\"name\":\"test-model\",\"provider\":\"test\"},\"content\":[{\"type\":\"text\",\"text\":\"Balance is 42\"},{\"type\":\"action\",\"action_id\":\"call-1\"}],\"actions\":[{\"action_id\":\"call-1\",\"event_ids\":[\"ev-0004-step-2-action-1-call\",\"ev-0005-step-2-action-1-result\"],\"type\":\"tool\",\"name\":\"lookup\",\"arguments\":{\"account\":\"A-1\"},\"start_time\":\"2026-12-21T18:00:00.300Z\",\"end_time\":\"2026-12-21T18:00:00.500Z\",\"output\":[{\"type\":\"data\",\"data\":{\"balance\":42}}],\"errored\":false}],\"stop_reason\":\"tools\",\"metrics\":{\"input_tokens\":30,\"output_tokens\":10,\"cache_read_tokens\":5,\"cost_usd\":0.005,\"cost_source\":\"reported\",\"duration_ms\":400}}}\n"
+          },
+          {
+            "format": "events",
+            "schemaVersion": "ATIF-v2.0",
+            "ndjson": "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\",\"document_type\":\"events\",\"create_time\":\"2026-12-21T18:00:00.000Z\"}}\n{\"type\":\"event\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"event\":{\"event_id\":\"ev-0001-trajectory\",\"timestamp\":\"2026-12-21T18:00:00.000Z\",\"seq\":1,\"trajectory\":{\"agent\":{\"name\":\"external-http-agent\",\"version\":\"1.0.0\",\"model\":{\"name\":\"test-model\",\"provider\":\"test\"}},\"status\":\"completed\"}}}\n{\"type\":\"event\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"event\":{\"event_id\":\"ev-0002-step-1\",\"timestamp\":\"2026-12-21T18:00:00.000Z\",\"seq\":2,\"step\":{\"source\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is the balance for A-1?\"}]}}}\n{\"type\":\"event\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"event\":{\"event_id\":\"ev-0003-step-2\",\"timestamp\":\"2026-12-21T18:00:00.200Z\",\"seq\":3,\"step\":{\"source\":\"agent\",\"start_time\":\"2026-12-21T18:00:00.200Z\",\"end_time\":\"2026-12-21T18:00:00.600Z\",\"model\":{\"name\":\"test-model\",\"provider\":\"test\"},\"content\":[{\"type\":\"text\",\"text\":\"Balance is 42\"},{\"type\":\"action\",\"action_id\":\"call-1\"}],\"stop_reason\":\"tools\",\"metrics\":{\"input_tokens\":30,\"output_tokens\":10,\"cache_read_tokens\":5,\"cost_usd\":0.005,\"cost_source\":\"reported\",\"duration_ms\":400}}}}\n{\"type\":\"event\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"event\":{\"event_id\":\"ev-0004-step-2-action-1-call\",\"timestamp\":\"2026-12-21T18:00:00.300Z\",\"seq\":4,\"action\":{\"action_id\":\"call-1\",\"type\":\"tool\",\"name\":\"lookup\",\"arguments\":{\"account\":\"A-1\"},\"start_time\":\"2026-12-21T18:00:00.300Z\"}}}\n{\"type\":\"event\",\"session_id\":\"ext-session-1\",\"trajectory_id\":\"ext-run-1\",\"event\":{\"event_id\":\"ev-0005-step-2-action-1-result\",\"timestamp\":\"2026-12-21T18:00:00.500Z\",\"seq\":5,\"action\":{\"action_id\":\"call-1\",\"output\":[{\"type\":\"data\",\"data\":{\"balance\":42}}],\"errored\":false,\"end_time\":\"2026-12-21T18:00:00.500Z\"}}}\n"
+          }
+        ]
+      }
+    ]
+  }
+}
