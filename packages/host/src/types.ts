@@ -139,6 +139,12 @@ export interface CompileHostedPlanInput {
   capabilities?: TargetCapabilities;
 }
 
+/** Additional redaction context for hosted execution evidence. */
+export interface HostRedactionOptions {
+  env?: Record<string, string | undefined>;
+  extraSecrets?: string[];
+}
+
 export interface ExecuteHostedTrialInput {
   plan: FrozenPlan;
   runId: string;
@@ -149,6 +155,8 @@ export interface ExecuteHostedTrialInput {
   signal?: AbortSignal;
   now?: () => string;
   execution?: HostExecutionAdapter;
+  /** Resolved secrets to strip from persisted execution/trajectory/verifier evidence. */
+  redaction?: HostRedactionOptions;
 }
 
 export interface HostedTrialOutcome {

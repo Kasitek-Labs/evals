@@ -15,6 +15,7 @@ import {
   sha256Json,
   suiteHash as canonicalSuiteHash,
 } from "@kasitek/evals-core/engine";
+import { redactValue } from "@kasitek/evals-core";
 import {
   canonicalTargetForHostedTarget,
   capabilitiesForHostedTarget,
@@ -222,6 +223,7 @@ export async function executeHostedTrial(
     },
     clock: { now: clock },
     ...(input.signal ? { signal: input.signal } : {}),
+    ...(input.redaction ? { redact: (value: unknown) => redactValue(value, input.redaction) } : {}),
   };
   return evaluationEngine.executeTrial(input.plan, { taskId: input.taskId, trial: input.trial }, host);
 }

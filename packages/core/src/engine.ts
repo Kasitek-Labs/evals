@@ -607,6 +607,9 @@ function makeTrialResult(input: {
   const verifications = rawVerifications.map(
     (entry) => sanitize(redactClone(entry)) as unknown as NonNullable<TrialResult["verifications"]>[number],
   );
+  const safeGrades = graded
+    ? (sanitize(redactClone(graded.results)) as unknown as TrialResult["grades"])
+    : [];
   const trialResult: TrialResult = {
     runId,
     taskId: task.id,
@@ -618,7 +621,7 @@ function makeTrialResult(input: {
     completedAt,
     status: graderError ? "failed" : execution.status,
     execution,
-    grades: graded?.results ?? [],
+    grades: safeGrades,
     score: graded?.score ?? 0,
     passed: graded?.passed ?? false,
     hardGateViolations: graded?.hardGateViolations ?? 0,
