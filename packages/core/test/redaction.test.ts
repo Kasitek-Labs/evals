@@ -36,6 +36,29 @@ describe("secret redaction", () => {
     expect(JSON.stringify(value)).not.toContain("sk-1234567890abcdef");
   });
 
+  it("preserves ATIF v2 coverage state labels while scanning their values", () => {
+    const value = redactValue({
+      atifV2: {
+        coverage: {
+          trajectory: "reported",
+          tokens: "reported",
+          cost: "unavailable",
+          secret_note: "sk-1234567890abcdef",
+        },
+      },
+    });
+    expect(value).toMatchObject({
+      atifV2: {
+        coverage: {
+          trajectory: "reported",
+          tokens: "reported",
+          cost: "unavailable",
+        },
+      },
+    });
+    expect(JSON.stringify(value)).not.toContain("sk-1234567890abcdef");
+  });
+
   it("redacts configured environment values anywhere in a value", () => {
     const value = redactValue(
       { message: "provider key is super-secret-value" },

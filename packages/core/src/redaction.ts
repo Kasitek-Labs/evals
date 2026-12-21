@@ -45,7 +45,7 @@ export function redactValue(value: unknown, options: RedactionOptions = {}): Jso
     if (input && typeof input === "object") {
       const output: JsonObject = {};
       for (const [entryKey, entryValue] of Object.entries(input as Record<string, unknown>)) {
-        if (SECRET_KEY.test(entryKey) && !IDENTIFIER_KEY.test(entryKey) && typeof entryValue === "string") {
+        if (key !== "coverage" && SECRET_KEY.test(entryKey) && !IDENTIFIER_KEY.test(entryKey) && typeof entryValue === "string") {
           output[entryKey] = "[REDACTED]";
         } else {
           output[entryKey] = visit(entryValue, entryKey);
