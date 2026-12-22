@@ -814,12 +814,13 @@ export class CodexRuntimeAdapter extends CommandRuntimeAdapter {
           join(input.cwd, ".evals", "last-message.txt"),
         ];
         if (options.resumeLast) {
-          return [...base, "resume", "--last", prompt];
+          return [...base, ...(options.modelName ? ["-m", options.modelName] : []), "resume", "--last", prompt];
         }
+        const modelArgs = options.modelName ? ["-m", options.modelName] : [];
         if (options.resumeSessionId) {
-          return [...base, "resume", options.resumeSessionId, prompt];
+          return [...base, ...modelArgs, "resume", options.resumeSessionId, prompt];
         }
-        return [...base, prompt];
+        return [...base, ...modelArgs, prompt];
       },
     });
     this.codexOptions = options;
@@ -941,6 +942,7 @@ export class OpenCodeRuntimeAdapter extends CommandRuntimeAdapter {
           "json",
           "--thinking",
           ...(options.autoApprove === false ? [] : ["--auto"]),
+          ...(options.modelName ? ["--model", options.modelName] : []),
           prompt,
         ];
       },

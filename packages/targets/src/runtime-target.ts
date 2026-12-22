@@ -1,3 +1,6 @@
+import { copyFile, mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import type {
   AgentRuntimeAdapter,
   EnvironmentDerivedScope,
@@ -158,6 +161,39 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
     }
   }
 
+  private async seedHostAuthSeedFiles(): Promise<Array<{ source: string; target: string }>> {
+    if (this.config.options?.hostAuthSeed !== true) return [];
+    const home = process.env.HOME || homedir();
+    const candidates = this.config.adapter === "codex"
+      ? [
+          { source: process.env.CODEX_HOST_AUTH_FILE || join(home, ".codex", "auth.json"), target: ".codex-home/auth.json" },
+          { source: process.env.CODEX_HOST_CONFIG_FILE || join(home, ".codex", "config.toml"), target: ".codex-home/config.toml" },
+        ]
+      : [
+          { source: process.env.OPENCODE_HOST_AUTH_FILE || join(home, ".local", "share", "opencode", "auth.json"), target: ".local/share/opencode/auth.json" },
+          { source: process.env.OPENCODE_HOST_CONFIG_FILE || join(home, ".config", "opencode", "opencode.jsonc"), target: ".config/opencode/opencode.jsonc" },
+        ];
+    const existing: Array<{ source: string; target: string }> = [];
+    for (const candidate of candidates) {
+      const { access } = await import("node:fs/promises");
+      try {
+        await access(candidate.source);
+        existing.push(candidate);
+      } catch {
+        // Host has no stored CLI auth for this runtime; the CLI will fail closed if unauthenticated.
+      }
+    }
+    return existing;
+  }
+
+  private async seedHostAuth(sandboxCwd: string, files: Array<{ source: string; target: string }>): Promise<void> {
+    for (const file of files) {
+      const destination = join(sandboxCwd, file.target);
+      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+      await copyFile(file.source, destination);
+    }
+  }
+
   async runTrial(task: TaskSpec, context: TrialContext): Promise<TrialExecution> {
     const started = Date.now();
     const scope = scopeForTask(task, context);
@@ -166,6 +202,7 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
       ...stringRecord(this.config.options?.files),
       ...stringRecord(this.config.options?.workspaceFiles),
     };
+    const hostAuthFiles = await this.seedHostAuthSeedFiles();
     const network = this.config.options?.network === "approved-only" ? "approved-only" : "none";
     const allowedDestinations = Array.isArray(this.config.options?.allowedDestinations)
       ? this.config.options.allowedDestinations.map(String)
@@ -188,6 +225,7 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
     });
     let cleanupFailures: string[] = [];
     try {
+      await this.seedHostAuth(workspace.cwd, hostAuthFiles);
       const invoked = await this.runtime.invoke({
         workspace: { id: workspace.id, cwd: workspace.cwd },
         task,
