@@ -167,6 +167,9 @@ export interface EnvironmentPreparationRequest {
   runtimeDigest?: string;
   connectionRef?: string;
   resetMode: EnvironmentResetMode;
+  /** Portable network policy resolved from the environment definition. */
+  network?: "none" | "approved-only";
+  allowedDestinations?: string[];
   resourceLimits?: {
     cpu?: number;
     memoryMb?: number;

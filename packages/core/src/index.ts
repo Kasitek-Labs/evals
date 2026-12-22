@@ -63,6 +63,7 @@ export * from "./nexus-persistent-driver.js";
 export * from "./environment-host.js";
 export * from "./environment-host-setup.js";
 export * from "./local-container-adapter.js";
+export * from "./daytona-sandbox-adapter.js";
 export * from "./hosted-host-protocol.js";
 export * from "./connected-environment-adapter.js";
 export * from "./environment-execution.js";

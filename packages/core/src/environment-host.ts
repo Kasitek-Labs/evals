@@ -371,6 +371,8 @@ export class EnvironmentHostManager {
       ...(definition.runtimeDigest ? { runtimeDigest: definition.runtimeDigest } : {}),
       ...(definition.connectionRef ? { connectionRef: definition.connectionRef } : {}),
       resetMode: definition.reset?.mode ?? (definition.lifecycle === "connected" ? "none" : definition.lifecycle === "ephemeral" ? "fresh" : "verified-reset"),
+      ...(definition.policy?.network ? { network: definition.policy.network } : {}),
+      ...(definition.policy?.allowedDestinations ? { allowedDestinations: definition.policy.allowedDestinations } : {}),
       ...(definition.resourceLimits ? { resourceLimits: definition.resourceLimits } : {}),
       scope: input.scope,
       ...(input.signal ? { signal: input.signal } : {}),

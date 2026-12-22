@@ -6,6 +6,7 @@ import type {
 import { ConnectedEnvironmentHostAdapter } from "./connected-environment-adapter.js";
 import { EnvironmentHostManager } from "./environment-host.js";
 import { LocalContainerHostAdapter } from "./local-container-adapter.js";
+import { DaytonaSandboxHostAdapter, type DaytonaSandboxAdapterOptions } from "./daytona-sandbox-adapter.js";
 import type { EvalStore } from "./store/types.js";
 
 /**
@@ -24,6 +25,8 @@ export function createBuiltInEnvironmentHostAdapters(input: {
   allowUnapprovedLocalBuild?: boolean;
   /** Non-secret runtime env overrides passed to provisioned local runtimes. */
   runtimeEnv?: Record<string, string>;
+  /** Cloud sandbox driver configuration (or DAYTONA_API_KEY in the host environment). */
+  daytona?: DaytonaSandboxAdapterOptions;
 }): EnvironmentHostAdapter[] {
   const scoped = input.capabilities.filter((capability) => !capability.workspaceId || capability.workspaceId === input.workspaceId);
   const approvedConnections = [...new Set(scoped.flatMap((capability) => capability.approvedConnections ?? []))].sort();
@@ -69,7 +72,22 @@ export function createBuiltInEnvironmentHostAdapters(input: {
     ...(input.allowUnapprovedLocalBuild ? { allowUnapprovedLocalBuild: true } : {}),
     ...(input.runtimeEnv ? { runtimeEnv: input.runtimeEnv } : {}),
   });
-  return [connected, local];
+  const adapters: EnvironmentHostAdapter[] = [connected, local];
+  const daytonaOptions = input.daytona ?? (
+    process.env.DAYTONA_API_KEY?.trim()
+      ? {
+          apiKey: process.env.DAYTONA_API_KEY.trim(),
+          ...(process.env.DAYTONA_API_URL?.trim() ? { apiBaseUrl: process.env.DAYTONA_API_URL.trim() } : {}),
+          ...(process.env.DAYTONA_TOOLBOX_URL?.trim() ? { toolboxBaseUrl: process.env.DAYTONA_TOOLBOX_URL.trim() } : {}),
+          ...(process.env.DAYTONA_SNAPSHOT?.trim() ? { snapshot: process.env.DAYTONA_SNAPSHOT.trim() } : {}),
+          ...(process.env.DAYTONA_ORGANIZATION_ID?.trim() ? { organizationId: process.env.DAYTONA_ORGANIZATION_ID.trim() } : {}),
+        }
+      : undefined
+  );
+  if (daytonaOptions) {
+    adapters.push(new DaytonaSandboxHostAdapter(daytonaOptions));
+  }
+  return adapters;
 }
 
 export function createBuiltInEnvironmentHostManager(input: {
@@ -82,6 +100,7 @@ export function createBuiltInEnvironmentHostManager(input: {
   containerCommand?: string;
   allowUnapprovedLocalBuild?: boolean;
   runtimeEnv?: Record<string, string>;
+  daytona?: DaytonaSandboxAdapterOptions;
   now?: () => string;
 }): EnvironmentHostManager {
   const adapters = createBuiltInEnvironmentHostAdapters(input);

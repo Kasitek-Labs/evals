@@ -16,6 +16,12 @@ executable shell text.
 > rehearsals are opt-in and remain unverified until run on hosts with the required images, engines
 > and test accounts; see [Limits and unverified items](#limits-and-unverified-items).
 
+## Cloud sandboxes
+
+`DaytonaSandboxHostAdapter` (in `@kasitek/evals-core` / re-exported through `@kasitek/evals-host`) provisions ephemeral Daytona sandboxes behind the same host-adapter contract. It creates a sandbox with the environment's network policy (`networkBlockAll` for `none`, `domainAllowList` for `approved-only`), passes CPU/memory/disk limits and auto-delete timeouts, syncs workspace files through the toolbox `/files/upload` endpoint, executes bounded commands through `/process/execute`, and verifies sandbox destruction (`DELETE /sandboxes/{id}` then a 404 or destroyed state) before reporting cleanup complete. Failed destroy verification fails closed so the host manager quarantines the lease.
+
+Configure it explicitly through `createBuiltInEnvironmentHostAdapters({ daytona: { apiKey, ... } })` / `createBuiltInEnvironmentHostManager`, or with host environment variables `DAYTONA_API_KEY`, `DAYTONA_API_URL`, `DAYTONA_TOOLBOX_URL`, `DAYTONA_SNAPSHOT` and `DAYTONA_ORGANIZATION_ID`.
+
 ## Lifecycles
 
 | Lifecycle | Meaning | Required fields |
