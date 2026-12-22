@@ -175,6 +175,16 @@ Triage. See [Regression plans and controlled comparisons](docs/regression-plans.
 for the full quickstart, presets, baseline scope, gate rules, API/CLI reference, CI examples and
 scheduling/retention/recovery guidance.
 
+## Product Telemetry & Privacy
+
+Spectra includes optional, privacy-first anonymous product telemetry to measure release adoption, coarse feature usage, token/cost totals, and scrubbed error diagnostics. No ingestion endpoint is configured by default, so zero outbound requests are sent unless `KASITEK_TELEMETRY_ENDPOINT` is explicitly set.
+
+- Disable immediately with `KASITEK_TELEMETRY=0`, `DO_NOT_TRACK=1`, or `evals telemetry off` (CI is disabled by default).
+- Inspect status with `evals telemetry status` or `evals telemetry on`.
+- Audit sanitized payloads locally without sending via `KASITEK_TELEMETRY_DEBUG=1`.
+- Execution observability (ATIF trajectories, OTLP traces, and evaluation evidence) is completely separate.
+- Full schema and opt-out precedence: [docs/product-telemetry.md](docs/product-telemetry.md).
+
 ## Documentation
 
 - [Architecture](docs/architecture.md)
