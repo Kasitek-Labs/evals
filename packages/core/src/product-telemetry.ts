@@ -13,6 +13,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  PRODUCT_TELEMETRY_DOCS_URL,
   PRODUCT_TELEMETRY_SCHEMA_VERSION,
   isProductTelemetryDeployment,
   isProductTelemetryProduct,
@@ -25,6 +26,7 @@ import {
   type ProductTelemetryPropertyKey,
   type ProductTelemetryPropertyValue,
   type ProductTelemetryRuntime,
+  type PublicProductTelemetryStatus,
 } from "@kasitek/evals-contracts";
 
 export interface ProductTelemetryState {
@@ -175,6 +177,34 @@ export class ProductTelemetryClient {
     await rename(temporary, this.statePath);
   }
 
+  getStatePath(): string {
+    return this.statePath;
+  }
+
+  async setLocalEnabled(enabled: boolean): Promise<ProductTelemetryState> {
+    const state = await this.readState();
+    const next: ProductTelemetryState = { ...state, telemetry: enabled };
+    await this.writeState(next);
+    return next;
+  }
+
+  async publicStatus(): Promise<PublicProductTelemetryStatus> {
+    const config = resolveProductTelemetryConfig({
+      env: this.env,
+      endpoint: this.endpointOption,
+      config: await this.readState(),
+    });
+    return {
+      enabled: config.enabled,
+      active: config.enabled && Boolean(config.endpoint || config.debug),
+      ...(config.reason ? { reason: config.reason } : {}),
+      endpointConfigured: Boolean(config.endpoint),
+      debug: config.debug,
+      docsUrl: PRODUCT_TELEMETRY_DOCS_URL,
+      optOutEnvVars: ["KASITEK_TELEMETRY=0", "DO_NOT_TRACK=1"],
+    };
+  }
+
   async status(): Promise<ResolvedProductTelemetryConfig> {
     const config = resolveProductTelemetryConfig({
       env: this.env,
@@ -194,7 +224,7 @@ export class ProductTelemetryClient {
   ): Promise<boolean> {
     try {
       let state = await this.readState();
-      let config = resolveProductTelemetryConfig({
+      const config = resolveProductTelemetryConfig({
         env: this.env,
         endpoint: this.endpointOption,
         config: state,
@@ -279,6 +309,16 @@ export class ProductTelemetryClient {
 }
 
 export {
+  PRODUCT_TELEMETRY_DOCS_URL,
+  bucketCaseCount,
+  bucketDurationMs,
+  bucketRepeatCount,
+  bucketToolCount,
+  bucketTrialCount,
+  classifyModelFamily,
+  classifyProviderType,
+  detectCiProvider,
+  detectTelemetryDeployment,
   sanitizeTelemetryError,
   sanitizeTelemetryErrorText,
   sanitizeTelemetryEvent,
@@ -286,4 +326,9 @@ export {
   sanitizeTelemetryStack,
   telemetryNoticeText,
 } from "@kasitek/evals-contracts";
-export type { ProductTelemetryEvent, ProductTelemetryProduct, ProductTelemetryDeployment };
+export type {
+  ProductTelemetryEvent,
+  ProductTelemetryProduct,
+  ProductTelemetryDeployment,
+  PublicProductTelemetryStatus,
+};

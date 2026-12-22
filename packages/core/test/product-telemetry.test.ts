@@ -10,7 +10,16 @@ import {
 } from "@kasitek/evals-contracts";
 import {
   ProductTelemetryClient,
+  bucketCaseCount,
+  bucketDurationMs,
+  bucketRepeatCount,
+  bucketToolCount,
+  bucketTrialCount,
+  classifyModelFamily,
+  classifyProviderType,
   defaultProductTelemetryStatePath,
+  detectCiProvider,
+  detectTelemetryDeployment,
   resolveProductTelemetryConfig,
   type ProductTelemetryClientOptions,
 } from "../src/product-telemetry.js";
@@ -380,5 +389,104 @@ describe("opt-out telemetry client", () => {
     expect(
       defaultProductTelemetryStatePath({ HOME: "/home/test", XDG_STATE_HOME: "/state" }),
     ).toContain("kasitek");
+  });
+
+  it("provides bucketing, classification, CI/deployment detection, local toggle and safe publicStatus", async () => {
+    expect(bucketDurationMs(-10)).toBe("<1s");
+    expect(bucketDurationMs(999)).toBe("<1s");
+    expect(bucketDurationMs(1_500)).toBe("1-5s");
+    expect(bucketDurationMs(12_000)).toBe("5-30s");
+    expect(bucketDurationMs(60_000)).toBe("30s-2m");
+    expect(bucketDurationMs(180_000)).toBe("2m+");
+
+    expect(bucketTrialCount(0)).toBe("0");
+    expect(bucketTrialCount(3)).toBe("1-5");
+    expect(bucketTrialCount(20)).toBe("6-20");
+    expect(bucketTrialCount(50)).toBe("21-100");
+    expect(bucketTrialCount(150)).toBe("100+");
+
+    expect(bucketCaseCount(0)).toBe("0");
+    expect(bucketCaseCount(5)).toBe("1-5");
+    expect(bucketCaseCount(15)).toBe("6-20");
+    expect(bucketCaseCount(100)).toBe("21-100");
+    expect(bucketCaseCount(101)).toBe("100+");
+
+    expect(bucketToolCount(0)).toBe("0");
+    expect(bucketToolCount(4)).toBe("1-5");
+    expect(bucketToolCount(20)).toBe("6-20");
+    expect(bucketToolCount(21)).toBe("21+");
+
+    expect(bucketRepeatCount(1)).toBe("1");
+    expect(bucketRepeatCount(3)).toBe("2-3");
+    expect(bucketRepeatCount(8)).toBe("4-10");
+    expect(bucketRepeatCount(12)).toBe("11+");
+
+    expect(classifyModelFamily("gpt-5-mini")).toBe("gpt-5");
+    expect(classifyModelFamily("openai/gpt-4.1")).toBe("gpt-4");
+    expect(classifyModelFamily("openai/o3-mini")).toBe("o-series");
+    expect(classifyModelFamily("anthropic/claude-sonnet-4")).toBe("claude-4");
+    expect(classifyModelFamily("claude-3-5-sonnet")).toBe("claude-3");
+    expect(classifyModelFamily("gemini-3-pro")).toBe("gemini-3");
+    expect(classifyModelFamily("gemini-2.5-flash")).toBe("gemini-2");
+    expect(classifyModelFamily("meta/llama-3.3")).toBe("llama");
+    expect(classifyModelFamily("deepseek-r1")).toBe("deepseek");
+    expect(classifyModelFamily("qwen-2.5")).toBe("qwen");
+    expect(classifyModelFamily("mixtral-8x7b")).toBe("mistral");
+    expect(classifyModelFamily("ollama/phi")).toBe("local");
+    expect(classifyModelFamily("ft:acme-private")).toBe("custom");
+    expect(classifyModelFamily(undefined)).toBe("other");
+
+    expect(classifyProviderType("OpenAI")).toBe("openai");
+    expect(classifyProviderType("anthropic")).toBe("anthropic");
+    expect(classifyProviderType("openrouter")).toBe("openrouter");
+    expect(classifyProviderType("gemini")).toBe("google");
+    expect(classifyProviderType("azure-openai")).toBe("azure");
+    expect(classifyProviderType("ollama")).toBe("ollama");
+    expect(classifyProviderType("litellm")).toBe("openai-compatible");
+    expect(classifyProviderType("")).toBe("none");
+    expect(classifyProviderType("custom-vendor")).toBe("other");
+
+    expect(detectCiProvider({ GITHUB_ACTIONS: "true" })).toBe("github-actions");
+    expect(detectCiProvider({ GITLAB_CI: "true" })).toBe("gitlab-ci");
+    expect(detectCiProvider({ CIRCLECI: "true" })).toBe("circleci");
+    expect(detectCiProvider({ BUILDKITE: "true" })).toBe("buildkite");
+    expect(detectCiProvider({ JENKINS_URL: "https://ci.local" })).toBe("jenkins");
+    expect(detectCiProvider({ TF_BUILD: "True" })).toBe("azure-pipelines");
+    expect(detectCiProvider({ CI: "true" })).toBe("other");
+    expect(detectCiProvider({})).toBe("none");
+
+    expect(detectTelemetryDeployment({ KASITEK_TELEMETRY_DEPLOYMENT: "self-hosted" }, "local")).toBe("self-hosted");
+    expect(detectTelemetryDeployment({ RAILWAY_ENVIRONMENT: "production" }, "self-hosted")).toBe("managed");
+    expect(detectTelemetryDeployment({ KUBERNETES_SERVICE_HOST: "10.0.0.1" }, "self-hosted")).toBe("docker");
+    expect(detectTelemetryDeployment({}, "local")).toBe("local");
+
+    const statePath = await stateDir();
+    const { instance } = client(statePath, { env: {} });
+    expect(instance.getStatePath()).toBe(statePath);
+    const initial = await instance.publicStatus();
+    expect(initial).toEqual({
+      enabled: true,
+      active: true,
+      endpointConfigured: true,
+      debug: false,
+      docsUrl: "https://docs.kasitek.co.za/platform/telemetry/",
+      optOutEnvVars: ["KASITEK_TELEMETRY=0", "DO_NOT_TRACK=1"],
+    });
+    expect("statePath" in initial).toBe(false);
+    expect("endpoint" in initial).toBe(false);
+    expect("installId" in initial).toBe(false);
+
+    await instance.setLocalEnabled(false);
+    expect(await instance.publicStatus()).toMatchObject({
+      enabled: false,
+      active: false,
+      reason: "config_disabled",
+    });
+
+    await instance.setLocalEnabled(true);
+    expect(await instance.publicStatus()).toMatchObject({
+      enabled: true,
+      active: true,
+    });
   });
 });

@@ -10,6 +10,18 @@
 
 export const PRODUCT_TELEMETRY_SCHEMA_VERSION = "1" as const;
 
+export const PRODUCT_TELEMETRY_DOCS_URL = "https://docs.kasitek.co.za/platform/telemetry/" as const;
+
+export interface PublicProductTelemetryStatus {
+  enabled: boolean;
+  active: boolean;
+  reason?: string;
+  endpointConfigured: boolean;
+  debug: boolean;
+  docsUrl: string;
+  optOutEnvVars: readonly string[];
+}
+
 export const PRODUCT_TELEMETRY_PRODUCTS = [
   "agent-server",
   "evals-cli",
@@ -344,6 +356,141 @@ export function isProductTelemetryDeployment(value: unknown): value is ProductTe
 
 export function isValidTelemetryInstallId(value: unknown): value is string {
   return typeof value === "string" && UUID_PATTERN.test(value);
+}
+
+function isEnvTruthy(value: string | undefined): boolean {
+  if (!value) return false;
+  return ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+}
+
+export function bucketDurationMs(
+  durationMs: number,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.durationBucket)[number] {
+  if (!Number.isFinite(durationMs) || durationMs < 1_000) return "<1s";
+  if (durationMs < 5_000) return "1-5s";
+  if (durationMs < 30_000) return "5-30s";
+  if (durationMs < 120_000) return "30s-2m";
+  return "2m+";
+}
+
+export function bucketTrialCount(
+  count: number,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.trialCountBucket)[number] {
+  if (!Number.isFinite(count) || count <= 0) return "0";
+  if (count <= 5) return "1-5";
+  if (count <= 20) return "6-20";
+  if (count <= 100) return "21-100";
+  return "100+";
+}
+
+export function bucketCaseCount(
+  count: number,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.caseCountBucket)[number] {
+  if (!Number.isFinite(count) || count <= 0) return "0";
+  if (count <= 5) return "1-5";
+  if (count <= 20) return "6-20";
+  if (count <= 100) return "21-100";
+  return "100+";
+}
+
+export function bucketToolCount(
+  count: number,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.toolCountBucket)[number] {
+  if (!Number.isFinite(count) || count <= 0) return "0";
+  if (count <= 5) return "1-5";
+  if (count <= 20) return "6-20";
+  return "21+";
+}
+
+export function bucketRepeatCount(
+  count: number,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.repeatCountBucket)[number] {
+  if (!Number.isFinite(count) || count <= 1) return "1";
+  if (count <= 3) return "2-3";
+  if (count <= 10) return "4-10";
+  return "11+";
+}
+
+export function classifyModelFamily(
+  model: string | null | undefined,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.modelFamily)[number] {
+  if (typeof model !== "string") return "other";
+  const normalized = model.trim().toLowerCase();
+  if (!normalized) return "other";
+  if (normalized.includes("gpt-5")) return "gpt-5";
+  if (normalized.includes("gpt-4")) return "gpt-4";
+  if (/(?:^|[/:_-])o[134](?:$|[._-])/.test(normalized)) return "o-series";
+  if (/claude.*(?:4|sonnet-4|opus-4|haiku-4)/.test(normalized)) return "claude-4";
+  if (/claude.*3/.test(normalized)) return "claude-3";
+  if (/gemini.*3/.test(normalized)) return "gemini-3";
+  if (/gemini.*2/.test(normalized)) return "gemini-2";
+  if (/(?:^|[^a-z])llama/.test(normalized)) return "llama";
+  if (normalized.includes("deepseek")) return "deepseek";
+  if (normalized.includes("qwen")) return "qwen";
+  if (normalized.includes("mistral") || normalized.includes("mixtral")) return "mistral";
+  if (normalized.includes("ollama") || normalized.includes("local")) return "local";
+  return "custom";
+}
+
+export function classifyProviderType(
+  provider: string | null | undefined,
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.providerType)[number] {
+  if (typeof provider !== "string") return "none";
+  const normalized = provider.trim().toLowerCase();
+  if (!normalized || normalized === "none") return "none";
+  if (normalized === "openai") return "openai";
+  if (normalized === "anthropic") return "anthropic";
+  if (normalized === "openrouter") return "openrouter";
+  if (normalized === "google" || normalized === "gemini" || normalized === "vertex") return "google";
+  if (normalized === "azure" || normalized === "azure-openai") return "azure";
+  if (normalized === "ollama") return "ollama";
+  if (
+    normalized === "openai-compatible" ||
+    normalized === "litellm" ||
+    normalized === "vllm" ||
+    normalized === "groq" ||
+    normalized === "together" ||
+    normalized === "fireworks"
+  ) {
+    return "openai-compatible";
+  }
+  return "other";
+}
+
+export function detectCiProvider(
+  env: Record<string, string | undefined> = {},
+): (typeof PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.ciProvider)[number] {
+  if (isEnvTruthy(env.GITHUB_ACTIONS)) return "github-actions";
+  if (isEnvTruthy(env.GITLAB_CI)) return "gitlab-ci";
+  if (isEnvTruthy(env.CIRCLECI)) return "circleci";
+  if (isEnvTruthy(env.BUILDKITE)) return "buildkite";
+  if (typeof env.JENKINS_URL === "string" && env.JENKINS_URL.trim().length > 0) return "jenkins";
+  if (isEnvTruthy(env.TF_BUILD)) return "azure-pipelines";
+  if (isEnvTruthy(env.CI)) return "other";
+  return "none";
+}
+
+export function detectTelemetryDeployment(
+  env: Record<string, string | undefined> = {},
+  fallback: ProductTelemetryDeployment = "local",
+): ProductTelemetryDeployment {
+  const explicit = env.KASITEK_TELEMETRY_DEPLOYMENT?.trim() || env.KASITEK_DEPLOYMENT?.trim();
+  if (explicit && isProductTelemetryDeployment(explicit)) return explicit;
+  if (
+    (env.RAILWAY_ENVIRONMENT && env.RAILWAY_ENVIRONMENT.trim().length > 0) ||
+    (env.FLY_APP_NAME && env.FLY_APP_NAME.trim().length > 0) ||
+    isEnvTruthy(env.RENDER)
+  ) {
+    return "managed";
+  }
+  if (
+    isEnvTruthy(env.DOCKER) ||
+    (env.KUBERNETES_SERVICE_HOST && env.KUBERNETES_SERVICE_HOST.trim().length > 0) ||
+    (env.CONTAINER && env.CONTAINER.trim().length > 0)
+  ) {
+    return "docker";
+  }
+  return fallback;
 }
 
 /** Drop every non-allowlisted key, validate enums/numbers, and scrub error text/stacks. */
