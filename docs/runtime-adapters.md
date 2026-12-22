@@ -128,12 +128,25 @@ Hosted Spectra exposes the same `codex` and `opencode` target kinds; they requir
 
 Offline contract/fixture verification is implemented and covered by tests
 (`packages/targets/test/codex-native.test.ts`,
-`opencode-native.test.ts`, `runtime-adapters.test.ts`). The live acceptance
-rows for Kasitek-Labs/evals#143 (real pinned binaries editing a disposable
-repository with real model inference, trusted test results, resumed Codex and
-interrupted OpenCode evidence with authorized budgets) still require an
-authorized test account/credential configuration and explicit budget; no paid
-provider call is made by the automated test suite.
+`opencode-native.test.ts`, `runtime-adapters.test.ts`, `runtime-target.test.ts`).
+No paid provider call is made by the automated test suite.
+
+On 2026-12-22 the runtime targets were also exercised live on a local host using
+a disposable workspace and an authorized host OpenRouter credential (not CI):
+
+- **Codex 0.179.0** via `evals run` and hosted Spectra (host auth/config seeded
+  as baseline files, `workspace-write` sandbox) edited `greet.js`, ran the
+  independent verifier (`exit 0`, captured stdout), reported a workspace diff
+  containing only `modified:greet.js`, and produced native ATIF v2 documents
+  (`spectra-codex-native@1.0.0`, 7 projected steps, 5 model calls, 6 tools).
+- **OpenCode 2.6.3** via `evals run` and hosted Spectra (isolated XDG/HOME,
+  `--auto`) edited `greet.js`, ran the same independent verifier (`exit 0`),
+  reported `modified:greet.js` only, and produced native ATIF v2 documents
+  (`spectra-opencode-native@1.0.0`, 4 projected steps, real read/edit/shell
+  tool calls, reported cost/token usage).
+
+Resumed Codex and interrupted/cancelled OpenCode live scenarios with authorized
+budgets remain opt-in and are not part of the automated suite.
 
 ```bash
 pnpm build

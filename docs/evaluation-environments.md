@@ -665,26 +665,45 @@ The server loads host files from `.runtime/host-capabilities.json` and `.runtime
 
 ## Limits and unverified items
 
-The following remain fail-closed or unverified until exercised on real infrastructure; the issue
-definition-of-done items that depend on them are left unchecked:
+The automated suites remain hermetic and make no paid provider calls. In addition to those suites,
+the following live checks were exercised on 2026-12-22 on a local development host with local Podman,
+a local Nexus Agent Server image, a persistent test-only Nexus server (Postgres 17 + pgvector,
+`NEXUS_EVALUATION_TEST_CAPABILITIES=true`) and an authorized host OpenRouter credential:
 
-- Real container rehearsal and local source builds were not run against a real approved runtime image
-  in the development environment used for this change (Docker daemon unavailable; Podman present but
-  no approved evals runtime image/credentials). The script and adapter fail closed on missing
-  digest/config.
-- Postgres-backed store integration tests require `EVALS_TEST_DATABASE_URL` (not set in this
-  environment); SQLite tests and migrations are covered locally.
-- Live test accounts (model provider, API-key tool, OAuth MCP server), real external writes/cleanup
-  receipts and paid inference are not exercised by deterministic tests. Use approved test accounts and
-  dedicated test projects/inboxes; cleanup failures quarantine the account and block release.
-- Hosted Spectra UI/workflows, sign-in, private runner pairing and browser journeys live in `kastek`
-  #119 and are not verified here; evals-side host protocol tests cover negotiation, lease, quota,
-  secret-reference redaction, cancellation and fencing.
-- Live Codex/OpenCode binaries, real Agno/HTTP agents and real Nexus image smoke tests are not run
-  here; adapter conformance tests use deterministic command/HTTP doubles and mark unavailable
-  observations explicitly.
-- Persistent-server workflows are implemented and unit/API-tested against a loopback Nexus-compatible
-  test server; a live persistent Nexus run and the DB-backed `0068` migration integration require an
-  approved Nexus runtime image and `DATABASE_URL` PostgreSQL instance (not available in the
-  development environment). Nexus test-scope server tests skip the DB cases without `DATABASE_URL`.
+- **Live ephemeral Nexus + Agent Profile:** hosted Spectra created an ephemeral environment and
+  pinned Nexus profile revision, leased an isolated Podman runtime + per-lease Postgres, deployed the
+  profile, ran a real `openai/gpt-4o-mini` trial that invoked the `calculate` tool (`19 * 23 = 437`),
+  captured native ATIF v2 evidence, released/cleaned the lease and left zero Podman
+  containers/volumes/networks. The run detail UI rendered the environment provenance and 3-step
+  native ATIF v2 trajectory.
+- **Live persistent Nexus staging + regression:** profiles r1 (`ALPHA`) and r2 (`BETA`) were deployed
+  to the persistent test server with verified reset between trials (`resetStatus: "reset"`,
+  `cleanupStatus: "cleaned"`, no active quarantines). Baseline comparison reported 1 regressed case
+  (`ALPHA` -> `BETA`) and rendered in `Compare & regressions`.
+- **Live Codex 0.179.0 and OpenCode 2.6.3:** both standalone runtimes executed real coding tasks in
+  isolated workspaces through `evals run` and hosted Spectra, produced native ATIF v2 trajectories
+  with real tool calls, modified only `greet.js` in workspace diff, and passed an independent
+  `node verify.mjs` verifier whose exit code/output was captured and rendered. Host auth/config seed
+  files remained baseline files and were excluded from diffs.
+- **Live Agno 3.3.5 + OTLP:** a real Agno `Agent` with `OpenAILike` (`openai/gpt-4o-mini`) and
+  `CalculatorTools` exported OpenInference spans via OTLP JSON using a per-trial Spectra scope token.
+  Spectra ingested all 4 spans, mapped them to ATIF v2 converted evidence (2 model calls, `multiply`
+  tool, 787 input / 19 output tokens) and rendered the 4-step trajectory in the viewer.
+
+Still unverified or fail-closed, and intentionally not claimed as live-tested:
+
+- `DaytonaSandboxHostAdapter` is covered by hermetic HTTP contract tests against a fake Daytona API
+  (create, network policy, file sync, bounded execute, verified destroy, fail-closed cleanup); no
+  live Daytona organization/API key was available, so live cloud provisioning/destroy was not
+  exercised.
+- Evals' own Postgres-backed store integration tests still require `EVALS_TEST_DATABASE_URL`;
+  SQLite tests/migrations are covered locally, while the persistent Nexus server used local
+  Postgres 17 above.
+- Real external test accounts (API-key tools, OAuth MCP servers), external write/cleanup receipts and
+  paid inference budgets remain opt-in; cleanup failures quarantine the account/lease and block
+  release.
+- Hosted private-runner pairing/browser journeys and Modal cloud sandboxes are out of scope for this
+  note; evals-side host protocol tests cover negotiation, leases, quotas, redaction, cancellation and
+  fencing.
+- Resumed Codex sessions and intentionally interrupted OpenCode captures remain opt-in live checks.
 
