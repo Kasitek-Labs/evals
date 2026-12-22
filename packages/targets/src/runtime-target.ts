@@ -129,6 +129,21 @@ function secretValues(config: TargetConfig): string[] {
   return [...values].sort();
 }
 
+const HARNESS_INTERNAL_PREFIXES = [
+  ".evals/",
+  ".codex-home/",
+  ".local/",
+  ".cache/",
+  ".config/opencode/",
+  ".opencode/",
+  ".bun-",
+  "codex-bwrap-synthetic-mount-targets-",
+];
+
+function isHarnessInternalPath(path: string): boolean {
+  return HARNESS_INTERNAL_PREFIXES.some((prefix) => path === prefix.replace(/\/$/, "") || path.startsWith(prefix));
+}
+
 function scopeForTask(task: TaskSpec, context: TrialContext): EnvironmentDerivedScope {
   const suiteId = context.suite?.id ?? "suite";
   const caseId = task.id;
@@ -303,10 +318,11 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
         ...(this.config.timeoutMs ? { resourceLimits: { timeoutSeconds: Math.max(1, Math.ceil(this.config.timeoutMs / 1000)) } } : {}),
       });
       const collected = await this.runtime.collectEvidence({ workspaceId: workspace.id }).catch(() => invoked.evidence);
+      const rawDiff = invoked.evidence.filesystemDiff ?? collected.filesystemDiff;
       const evidence = {
         ...collected,
         ...invoked.evidence,
-        filesystemDiff: invoked.evidence.filesystemDiff ?? collected.filesystemDiff,
+        filesystemDiff: rawDiff?.filter((entry) => !isHarnessInternalPath(entry.path)),
         testResults: collected.testResults ?? invoked.evidence.testResults,
       };
       let verifierResult: { name: string; status: "passed" | "failed"; detail: string } | undefined;
