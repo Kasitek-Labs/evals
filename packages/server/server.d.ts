@@ -12,6 +12,8 @@ export interface EvalsServerOptions {
   autoImport?: boolean;
   /** In-process run registry override, keyed by run id. */
   runs?: Map<string, unknown>;
+  /** Optional anonymous product telemetry client override. */
+  productTelemetry?: import("@kasitek/evals-core").ProductTelemetryClient;
 }
 
 export interface StartEvalsServerOptions extends EvalsServerOptions {

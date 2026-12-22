@@ -944,6 +944,12 @@ export function createEvalsServer(options = {}) {
   const runs = options.runs ?? RUNS;
   const otlpSecret = process.env.EVALS_OTLP_SECRET || randomBytes(32).toString("hex");
   const otlpIngestor = new core.OtlpTraceIngestor({ secret: otlpSecret });
+  const productTelemetry = options.productTelemetry ?? new core.ProductTelemetryClient({
+    product: "evals-cli",
+    version: SERVER_VERSION,
+    deployment: core.detectTelemetryDeployment(process.env, "local"),
+    env: process.env,
+  });
   if (options.cliPath) cliScriptOverride = options.cliPath;
   let storePromise;
   const getStore = () => {
@@ -1035,6 +1041,9 @@ export function createEvalsServer(options = {}) {
           return send(response, error.statusCode, { error: { code: error.code, message: error.message } });
         }
         throw error;
+      }
+      if (url.pathname === "/api/telemetry" && request.method === "GET") {
+        return send(response, 200, { ok: true, data: await productTelemetry.publicStatus() });
       }
       if (url.pathname === "/api/otlp/scopes" && request.method === "POST") {
         const input = await body(request);
@@ -4740,9 +4749,23 @@ export async function startEvalsServer({
   host = "127.0.0.1",
   root = DEFAULT_DATA_DIR,
   cliPath,
+  productTelemetry,
 } = {}) {
-  const server = createEvalsServer({ root, ...(cliPath ? { cliPath } : {}) });
+  const telemetry = productTelemetry ?? new core.ProductTelemetryClient({
+    product: "evals-cli",
+    version: SERVER_VERSION,
+    deployment: core.detectTelemetryDeployment(process.env, "local"),
+    env: process.env,
+  });
+  const server = createEvalsServer({ root, ...(cliPath ? { cliPath } : {}), productTelemetry: telemetry });
   await new Promise((resolve) => server.listen(port, host, resolve));
+  void telemetry.maybePrintNotice();
+  void telemetry.emit("server.started", {
+    command: "serve",
+    db: "sqlite",
+    authMode: "local",
+    success: true,
+  });
   return server;
 }
 

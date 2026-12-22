@@ -6,12 +6,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   normalizeToAtifTrajectory,
   HOSTING_TARGET_KINDS,
+  PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST,
   type HostingQualificationCatalog,
   type HostingQualificationObservation,
   type HostingQualificationReport,
   type HostingQualificationRenderFormat,
   type HostingQualificationThresholds,
   type HostingTargetKind,
+  type ProductTelemetryPropertyKey,
+  type ProductTelemetryPropertyValue,
   type RegressionRecord,
   type RegressionReport,
   type RunSummary,
@@ -163,6 +166,17 @@ import {
   persistentServersFile,
   LocalContainerHostAdapter,
   ConnectedEnvironmentHostAdapter,
+  ProductTelemetryClient,
+  bucketCaseCount,
+  bucketDurationMs,
+  bucketRepeatCount,
+  bucketToolCount,
+  bucketTrialCount,
+  classifyModelFamily,
+  classifyProviderType,
+  detectCiProvider,
+  detectTelemetryDeployment,
+  sanitizeTelemetryError,
   runEnvironmentPlanJob,
   resolveWorkspaceConnectionForExecution,
   type EvalStore,
@@ -317,6 +331,7 @@ function usage(): string {
   evals pairing revoke <pairingId> [--reason TEXT] [--data-dir DIR] [--json]
   evals pairing revoke-code <codeId> [--data-dir DIR] [--json]
   evals pairing rotate-key [--data-dir DIR] [--json]
+  evals telemetry [status|on|off] [--json]
   evals init [dir] [--json]
   evals prune [--days 30] [--dry-run] [--json]
 
@@ -2555,7 +2570,73 @@ async function validateCommand(parsed: Parsed): Promise<number> {
   return failures.length === 0 ? 0 : 1;
 }
 
-async function runCommand(parsed: Parsed): Promise<number> {
+const CLI_VERSION = "0.2.0";
+const TELEMETRY_COMMANDS = new Set<string>(PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.command);
+const TELEMETRY_ADAPTERS = new Set<string>(PRODUCT_TELEMETRY_PROPERTY_ALLOWLIST.adapter);
+
+function createCliTelemetry(env: Record<string, string | undefined> = process.env): ProductTelemetryClient {
+  return new ProductTelemetryClient({
+    product: "evals-cli",
+    version: CLI_VERSION,
+    deployment: detectTelemetryDeployment(env, "local"),
+    env,
+    timeoutMs: 1_000,
+  });
+}
+
+function telemetryCommandName(command: string): ProductTelemetryPropertyValue {
+  return TELEMETRY_COMMANDS.has(command) ? command : "other";
+}
+
+function telemetryAdapterName(adapter: string | undefined): ProductTelemetryPropertyValue {
+  return adapter && TELEMETRY_ADAPTERS.has(adapter) ? adapter : "other";
+}
+
+async function telemetryCommand(parsed: Parsed, telemetry: ProductTelemetryClient): Promise<number> {
+  const action = parsed.positionals[0] ?? "status";
+  if (action === "status") {
+    const status = await telemetry.publicStatus();
+    const statePath = telemetry.getStatePath();
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok: true, data: { ...status, statePath } }));
+    } else {
+      const stateLabel = status.active
+        ? "active"
+        : status.enabled
+          ? "enabled (inactive: no endpoint configured)"
+          : `disabled (${status.reason ?? "opt-out"})`;
+      console.log(`telemetry: ${stateLabel}`);
+      console.log(`endpoint configured: ${status.endpointConfigured ? "yes" : "no"}`);
+      console.log(`debug mode: ${status.debug ? "on" : "off"}`);
+      console.log(`state: ${statePath}`);
+      console.log(`docs: ${status.docsUrl}`);
+    }
+    return 0;
+  }
+  if (action === "on" || action === "off") {
+    const nextEnabled = action === "on";
+    await telemetry.setLocalEnabled(nextEnabled);
+    const status = await telemetry.publicStatus();
+    const statePath = telemetry.getStatePath();
+    if (jsonMode(parsed.flags)) {
+      console.log(JSON.stringify({ ok: true, data: { ...status, statePath } }));
+    } else if (nextEnabled) {
+      console.log(`telemetry: local preference set to on (${statePath})`);
+      if (!status.enabled) {
+        console.log(`note: telemetry remains disabled by environment (${status.reason ?? "opt-out"})`);
+      } else if (!status.endpointConfigured && !status.debug) {
+        console.log("note: no ingestion endpoint configured; zero outbound requests will be sent");
+      }
+    } else {
+      console.log(`telemetry: disabled (${statePath})`);
+    }
+    return 0;
+  }
+  throw new CliError(`unknown telemetry action: ${action} (expected status|on|off)`, 2);
+}
+
+async function runCommand(parsed: Parsed, telemetry: ProductTelemetryClient): Promise<number> {
+  const runStartedAt = Date.now();
   const suitePath = parsed.positionals[0];
   const targetPath = flag(parsed.flags, "target");
   const connectionId = flag(parsed.flags, "connection");
@@ -2636,6 +2717,7 @@ async function runCommand(parsed: Parsed): Promise<number> {
       printSummary(result.summary);
       console.log(`bundle: ${result.bundleDir}`);
     }
+    let regressed = false;
     const baseline = flag(parsed.flags, "baseline");
     if (baseline && has(parsed.flags, "fail-on-regression")) {
       const reader = await RunBundleReader.open(baseline);
@@ -2646,11 +2728,46 @@ async function runCommand(parsed: Parsed): Promise<number> {
         return base && candidate && candidate.passed < base.passed;
       });
       if (current.length > 0) {
+        regressed = true;
         if (!jsonMode(parsed.flags)) console.error(`regressions: ${current.map((task) => task.taskId).join(", ")}`);
-        return 1;
       }
     }
-    return result.summary.hardGateViolations === 0 ? 0 : 1;
+    const exitCode = result.summary.hardGateViolations === 0 && !regressed ? 0 : 1;
+    const runProps: Partial<Record<ProductTelemetryPropertyKey, ProductTelemetryPropertyValue>> = {
+      adapter: telemetryAdapterName(targetConfig.adapter),
+      providerType: classifyProviderType((targetConfig as { provider?: string }).provider),
+      modelFamily: classifyModelFamily((targetConfig as { model?: string }).model ?? runtime?.agent?.model),
+      caseCountBucket: bucketCaseCount(result.summary.totalTasks),
+      trialCountBucket: bucketTrialCount(result.summary.totalTrials),
+      toolCountBucket: bucketToolCount(result.summary.toolCalls),
+      repeatCountBucket: bucketRepeatCount(k),
+      durationBucket: bucketDurationMs(Date.now() - runStartedAt),
+      verdict: exitCode === 0 ? "passing" : "failing",
+      success: exitCode === 0,
+      usesGates: Boolean(has(parsed.flags, "fail-on-regression") || result.summary.hardGateViolations > 0),
+      usesAtifV2: targetConfig.adapter === "agent-server",
+      ciProvider: detectCiProvider(process.env),
+      ...(result.summary.totalTokens !== undefined && Number.isFinite(result.summary.totalTokens)
+        ? { totalTokens: result.summary.totalTokens }
+        : {}),
+      ...(result.summary.costUsd !== undefined && Number.isFinite(result.summary.costUsd)
+        ? { costUsd: result.summary.costUsd }
+        : {}),
+    };
+    await telemetry.emit("eval.run.completed", runProps);
+    return exitCode;
+  } catch (error) {
+    await telemetry.emit("eval.run.completed", {
+      adapter: telemetryAdapterName(targetConfig.adapter),
+      durationBucket: bucketDurationMs(Date.now() - runStartedAt),
+      verdict: "error",
+      success: false,
+      errorCode: "internal",
+      errorStage: "adapter",
+      ciProvider: detectCiProvider(process.env),
+      ...sanitizeTelemetryError(error),
+    });
+    throw error;
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
@@ -4174,79 +4291,115 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     console.log(usage());
     return 0;
   }
-  switch (parsed.command) {
-    case "connect":
-      return connectCommand(parsed);
-    case "connections":
-      return connectionsCommand(parsed);
-    case "agents":
-      return agentsCommand(parsed);
-    case "profile":
-      return profileCommand(parsed);
-    case "runtime":
-      return runtimeCommand(parsed);
-    case "suite":
-      return suiteCommand(parsed);
-    case "replay":
-      return replayCommand(parsed);
-    case "isolation":
-      return isolationCommand(parsed);
-    case "judge":
-      return judgeCommand(parsed);
-    case "lineage":
-      return lineageCommand(parsed);
-    case "report":
-      return reportCommand(parsed);
-    case "qualify":
-      return qualifyCommand(parsed);
-    case "experiment":
-      return experimentCommand(parsed);
-    case "validate":
-      return validateCommand(parsed);
-    case "run":
-      return runCommand(parsed);
-    case "inspect":
-      return inspectCommand(parsed);
-    case "compare":
-      return compareCommand(parsed);
-    case "diff":
-      return diffCommand(parsed);
-    case "regressions":
-      return regressionsCommand(parsed);
-    case "confirm":
-      return confirmCommand(parsed);
-    case "annotate":
-      return annotateCommand(parsed);
-    case "hygiene":
-      return hygieneCommand(parsed);
-    case "capture":
-      return captureCommand(parsed);
-    case "db":
-      return dbCommand(parsed);
-    case "baseline":
-      return baselineCommand(parsed);
-    case "environment":
-      return environmentCommand(parsed);
-    case "workspace-connection":
-      return workspaceConnectionCommand(parsed);
-    case "plan":
-      return planCommand(parsed);
-    case "gate":
-      return gateCommand(parsed);
-    case "triage":
-      return triageCommand(parsed);
-    case "health":
-      return healthCommand(parsed);
-    case "pairing":
-      return pairingCommand(parsed);
-    case "serve":
-      return serveCommand(parsed);
-    case "init":
-      return initCommand(parsed);
-    case "prune":
-      return pruneCommand(parsed);
-    default:
-      throw new CliError(`unknown command: ${parsed.command}\n${usage()}`, 2);
+  const telemetry = createCliTelemetry();
+  if (parsed.command !== "telemetry" && !jsonMode(parsed.flags)) {
+    await telemetry.maybePrintNotice();
+  }
+  const startedAt = Date.now();
+  const skipCommandEmit = parsed.command === "telemetry" && parsed.positionals[0] === "off";
+  const dispatch = async (): Promise<number> => {
+    switch (parsed.command) {
+      case "telemetry":
+        return telemetryCommand(parsed, telemetry);
+      case "connect":
+        return connectCommand(parsed);
+      case "connections":
+        return connectionsCommand(parsed);
+      case "agents":
+        return agentsCommand(parsed);
+      case "profile":
+        return profileCommand(parsed);
+      case "runtime":
+        return runtimeCommand(parsed);
+      case "suite":
+        return suiteCommand(parsed);
+      case "replay":
+        return replayCommand(parsed);
+      case "isolation":
+        return isolationCommand(parsed);
+      case "judge":
+        return judgeCommand(parsed);
+      case "lineage":
+        return lineageCommand(parsed);
+      case "report":
+        return reportCommand(parsed);
+      case "qualify":
+        return qualifyCommand(parsed);
+      case "experiment":
+        return experimentCommand(parsed);
+      case "validate":
+        return validateCommand(parsed);
+      case "run":
+        return runCommand(parsed, telemetry);
+      case "inspect":
+        return inspectCommand(parsed);
+      case "compare":
+        return compareCommand(parsed);
+      case "diff":
+        return diffCommand(parsed);
+      case "regressions":
+        return regressionsCommand(parsed);
+      case "confirm":
+        return confirmCommand(parsed);
+      case "annotate":
+        return annotateCommand(parsed);
+      case "hygiene":
+        return hygieneCommand(parsed);
+      case "capture":
+        return captureCommand(parsed);
+      case "db":
+        return dbCommand(parsed);
+      case "baseline":
+        return baselineCommand(parsed);
+      case "environment":
+        return environmentCommand(parsed);
+      case "workspace-connection":
+        return workspaceConnectionCommand(parsed);
+      case "plan":
+        return planCommand(parsed);
+      case "gate":
+        return gateCommand(parsed);
+      case "triage":
+        return triageCommand(parsed);
+      case "health":
+        return healthCommand(parsed);
+      case "pairing":
+        return pairingCommand(parsed);
+      case "serve":
+        return serveCommand(parsed);
+      case "init":
+        return initCommand(parsed);
+      case "prune":
+        return pruneCommand(parsed);
+      default:
+        throw new CliError(`unknown command: ${parsed.command}\n${usage()}`, 2);
+    }
+  };
+  try {
+    const exitCode = await dispatch();
+    if (!skipCommandEmit) {
+      await telemetry.emit("cli.command", {
+        command: telemetryCommandName(parsed.command),
+        durationBucket: bucketDurationMs(Date.now() - startedAt),
+        ciProvider: detectCiProvider(process.env),
+        success: exitCode === 0,
+        ...(exitCode !== 0 ? { errorCode: "unknown" } : {}),
+      });
+    }
+    return exitCode;
+  } catch (error) {
+    if (!skipCommandEmit) {
+      await telemetry.emit("cli.command", {
+        command: telemetryCommandName(parsed.command),
+        durationBucket: bucketDurationMs(Date.now() - startedAt),
+        ciProvider: detectCiProvider(process.env),
+        success: false,
+        errorCode: error instanceof CliError ? "invalid_input" : "internal",
+        errorStage: "unknown",
+        ...sanitizeTelemetryError(error),
+      });
+    }
+    throw error;
   }
 }
 
