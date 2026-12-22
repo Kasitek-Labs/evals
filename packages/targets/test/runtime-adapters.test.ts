@@ -290,6 +290,7 @@ describe("CLI runtime adapters (Codex and OpenCode)", () => {
       network: "none",
     });
     expect(observedArgs.slice(0, 4)).toEqual(["exec", "--json", "--skip-git-repo-check", "--cd"]);
+    expect(observedArgs).toEqual(expect.arrayContaining(["--sandbox", "workspace-write", "--config", 'approval_policy="never"']));
     expect(invoked.execution.status).toBe("completed");
     expect(invoked.execution.finalOutput).toBe("done");
     expect(invoked.execution.metrics).toMatchObject({

@@ -62,7 +62,7 @@ export type RuntimeCommandRunner = (
   options: { cwd?: string; env: Record<string, string>; signal?: AbortSignal; timeoutMs?: number },
 ) => Promise<RuntimeCommandResult>;
 
-function defaultRuntimeRunner(
+export function defaultRuntimeCommandRunner(
   command: string,
   args: string[],
   options: { cwd?: string; env: Record<string, string>; signal?: AbortSignal; timeoutMs?: number },
@@ -445,7 +445,7 @@ abstract class CommandRuntimeAdapter implements AgentRuntimeAdapter {
 
   constructor(protected readonly options: CliRuntimeAdapterOptions) {
     this.id = options.id ?? `${options.command}-runtime`;
-    this.runner = options.runner ?? defaultRuntimeRunner;
+    this.runner = options.runner ?? defaultRuntimeCommandRunner;
     this.workspaces = options.workspaceManager ?? new IsolatedRuntimeWorkspaceManager();
     this.capabilities = {
       streaming: true,
@@ -810,6 +810,10 @@ export class CodexRuntimeAdapter extends CommandRuntimeAdapter {
           "--skip-git-repo-check",
           "--cd",
           input.cwd,
+          "--sandbox",
+          "workspace-write",
+          "--config",
+          'approval_policy="never"',
           "-o",
           join(input.cwd, ".evals", "last-message.txt"),
         ];

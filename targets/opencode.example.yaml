@@ -9,3 +9,9 @@ options:
   files:
     README.md: |
       Fix the failing test and run the suite.
+# Optional independent verifier, executed in the isolated workspace after the agent exits.
+# options:
+#   verifier:
+#     command: node
+#     args: ["--test"]
+#     timeoutMs: 60000

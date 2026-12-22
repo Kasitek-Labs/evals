@@ -158,4 +158,83 @@ describe("standalone CLI runtime target adapters", () => {
     expect(adapter.id).toBe("codex-local");
     void readFile;
   });
-});
+
+  it("runs an independent verifier after the agent, captures exit/output, redacts secrets and fails the trial on nonzero exit", async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), "evals-runtime-target-"));
+    let verifierRan = false;
+    let verifierCwd = "";
+    const config: TargetConfig = {
+      id: "codex-verify",
+      title: "Codex with verifier",
+      adapter: "codex",
+      command: "codex",
+      version: "0.179.0",
+      timeoutMs: 60_000,
+      secrets: { API_TOKEN: "sk-secret-verify-123456" },
+      options: {
+        files: { "app.js": "export const answer = 1;\n" },
+        verifier: { command: "verify-cmd", args: ["--json"], timeoutMs: 5000 },
+      },
+    };
+    const adapter = new RuntimeCliTargetAdapter(config, {
+      workspaceManager: new IsolatedRuntimeWorkspaceManager({ baseDir }),
+      runner: async (command, args, opts) => {
+        if (args.includes("--version")) return { code: 0, stdout: "codex 0.179.0", stderr: "", durationMs: 2 };
+        if (command === "verify-cmd") {
+          verifierRan = true;
+          verifierCwd = opts.cwd ?? "";
+          expect(opts.env.API_TOKEN).toBeUndefined();
+          expect(opts.env.HOME).toBe(opts.cwd);
+          await writeFile(join(opts.cwd ?? ".", "verifier.log"), "independent run\n");
+          return { code: 1, stdout: "TAP failing sk-secret-verify-123456", stderr: "expected 2 got 1", durationMs: 12 };
+        }
+        await writeFile(join(opts.cwd ?? ".", "app.js"), "export const answer = 2;\n");
+        return { code: 0, stdout: JSON.stringify({ type: "final", content: "done" }), stderr: "", durationMs: 10 };
+      },
+    });
+    const execution = await adapter.runTrial(task(), context("run-verify"));
+    expect(verifierRan).toBe(true);
+    expect(verifierCwd).toContain(baseDir);
+    expect(execution.status).toBe("failed");
+    expect(execution.error).toMatch(/exit 1/);
+    const evidence = execution.runtimeEvidence as Record<string, any>;
+    expect(evidence.testResults).toEqual([
+      { name: "independent verifier", status: "failed", detail: expect.stringMatching(/exit 1[\s\S]*verify-cmd --json[\s\S]*expected 2 got 1/) },
+    ]);
+    expect(evidence.testResults[0].detail).toContain("TAP failing [REDACTED]");
+    expect(JSON.stringify(evidence.testResults)).not.toContain("sk-secret-verify-123456");
+    expect(evidence.verifier).toMatchObject({ command: "verify-cmd", args: ["--json"], result: { status: "failed" } });
+    // Workspace diff is captured from the agent run and includes the workspace change, not just the verifier log assumption.
+    expect(evidence.filesystemDiff).toEqual(expect.arrayContaining([
+      { path: "app.js", change: "modified", digest: expect.any(String) },
+    ]));
+  });
+
+  it("passes a trial when the independent verifier exits zero and records its output as passed", async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), "evals-runtime-target-"));
+    const adapter = new RuntimeCliTargetAdapter(
+      {
+        id: "codex-verify-ok",
+        title: "Codex verified",
+        adapter: "codex",
+        command: "codex",
+        version: "0.179.0",
+        options: { verifier: { command: "verify-cmd" } },
+      },
+      {
+        workspaceManager: new IsolatedRuntimeWorkspaceManager({ baseDir }),
+        runner: async (command, args) => {
+          if (args.includes("--version")) return { code: 0, stdout: "codex 0.179.0", stderr: "", durationMs: 1 };
+          if (command === "verify-cmd") return { code: 0, stdout: "2 tests passed", stderr: "", durationMs: 4 };
+          return { code: 0, stdout: JSON.stringify({ type: "final", content: "done" }), stderr: "", durationMs: 5 };
+        },
+      },
+    );
+    const execution = await adapter.runTrial(task(), context("run-verify-ok"));
+    expect(execution.status).toBe("completed");
+    const evidence = execution.runtimeEvidence as Record<string, any>;
+    expect(evidence.testResults).toEqual([
+      { name: "independent verifier", status: "passed", detail: "exit 0 · verify-cmd · 2 tests passed" },
+    ]);
+  });
+})

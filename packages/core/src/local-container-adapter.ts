@@ -40,6 +40,8 @@ export interface LocalContainerHostAdapterOptions {
   resetModes?: EnvironmentHostCapabilityReport["resetModes"];
   maxConcurrency?: number;
   timeoutMs?: number;
+  /** Maximum time to wait for the per-lease Postgres container to accept connections. */
+  postgresTimeoutMs?: number;
   pollIntervalMs?: number;
   fetchImpl?: typeof fetch;
   allocatePort?: () => Promise<number>;
@@ -207,6 +209,7 @@ interface PreparedContainerPlan {
   databaseUser: string;
   databasePassword: string;
   apiKey: string;
+  uiSessionSecret: string;
   tenantId: string;
 }
 
@@ -356,6 +359,27 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
     return observed;
   }
 
+  private async waitForPostgres(
+    containerName: string,
+    databaseUser: string,
+    databaseName: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const timeoutMs = this.options.postgresTimeoutMs ?? Math.max(this.options.timeoutMs ?? 0, 30_000);
+    const started = Date.now();
+    let lastError = "pg_isready did not report accepting connections";
+    while (Date.now() - started < timeoutMs) {
+      if (signal?.aborted) throw identityError("postgres readiness wait cancelled", "ENV_HOST_POSTGRES_NOT_READY");
+      const result = await this.run([
+        "exec", containerName, "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", databaseUser, "-d", databaseName,
+      ], signal);
+      if (result.code === 0) return;
+      lastError = result.stderr || result.stdout || `pg_isready exited with code ${result.code}`;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, this.options.pollIntervalMs ?? 250));
+    }
+    throw identityError(`postgres runtime did not become ready: ${lastError}`, "ENV_HOST_POSTGRES_NOT_READY");
+  }
+
   private async inspectRunningImageDigest(
     containerName: string,
     fallbackRef?: string,
@@ -451,6 +475,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
       databaseUser: `evals_${slug}`,
       databasePassword: randomUUID().replace(/-/g, ""),
       apiKey: `sk_eval_${randomUUID().replace(/-/g, "")}`,
+      uiSessionSecret: `${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`,
       tenantId: `eval-${slug}`,
     };
   }
@@ -480,7 +505,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
       if (!isValidDigest(postgresDigest)) {
         throw Object.assign(new Error("local container adapter requires a digest-pinned postgres image"), { code: "ENV_HOST_POSTGRES_DIGEST_REQUIRED" });
       }
-      const postgresBase = this.options.postgresImage ?? "postgres:16-alpine";
+      const postgresBase = this.options.postgresImage ?? "pgvector/pgvector:pg16";
       const pinnedPostgres = postgresBase.includes("@")
         ? (() => {
             const [base, digest] = postgresBase.split("@");
@@ -539,10 +564,18 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
         "--cpus", String(request.resourceLimits?.cpu ?? 1),
         "--pids-limit", String(request.resourceLimits?.pids ?? 128),
         "--cap-drop", "ALL",
+        // The official Postgres entrypoint must chown its data directory and
+        // drop from root to the postgres user before starting the server.
+        "--cap-add", "CHOWN",
+        "--cap-add", "DAC_OVERRIDE",
+        "--cap-add", "FOWNER",
+        "--cap-add", "SETGID",
+        "--cap-add", "SETUID",
         "--security-opt", "no-new-privileges",
         postgresImageRef,
       ], signal);
       if (result.code !== 0) throw new Error(result.stderr || result.stdout || "postgres container start failed");
+      await this.waitForPostgres(plan.postgresContainer, plan.databaseUser, plan.databaseName, signal);
 
       add({ kind: "container", resourceId: plan.runtimeContainer, labels: { ...labels, "evals.role": "api" } });
       add({ kind: "port", resourceId: `127.0.0.1:${plan.runtimePort}`, labels });
@@ -554,6 +587,7 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
         "--network-alias", "api",
         "--publish", `127.0.0.1:${plan.runtimePort}:3100`,
         "--env", `SERVER_API_KEY=${plan.apiKey}`,
+        "--env", `UI_SESSION_SECRET=${plan.uiSessionSecret}`,
         "--env", `SERVER_TENANT_ID=${plan.tenantId}`,
         "--env", "SERVER_TENANT_NAME=Evals ephemeral runtime",
         "--env", "SERVER_PRINCIPAL_ID=evals",

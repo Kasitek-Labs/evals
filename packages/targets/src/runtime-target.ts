@@ -1,6 +1,6 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type {
   AgentRuntimeAdapter,
   EnvironmentDerivedScope,
@@ -18,6 +18,8 @@ import {
   CodexRuntimeAdapter,
   IsolatedRuntimeWorkspaceManager,
   OpenCodeRuntimeAdapter,
+  defaultRuntimeCommandRunner,
+  type RuntimeCommandResult,
   type RuntimeCommandRunner,
 } from "./runtime-adapters.js";
 
@@ -32,9 +34,77 @@ const capabilities: TargetCapabilities = {
 
 export interface RuntimeCliTargetAdapterOptions {
   runner?: RuntimeCommandRunner;
+  /** Independent verifier command runner; defaults to the shared minimal host runner. */
+  verifierRunner?: RuntimeCommandRunner;
   workspaceManager?: IsolatedRuntimeWorkspaceManager;
   /** Extra files seeded into each isolated trial workspace. */
   files?: Record<string, string>;
+}
+
+export interface RuntimeCliVerifierConfig {
+  command: string;
+  args?: string[];
+  timeoutMs?: number;
+}
+
+function parseVerifierConfig(raw: unknown): RuntimeCliVerifierConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isRecord(raw)) throw new Error("runtime options.verifier must be an object");
+  const allowed = new Set(["command", "args", "timeoutMs"]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new Error(`runtime options.verifier has unknown field "${key}"`);
+  }
+  if (typeof raw.command !== "string" || !raw.command.trim()) {
+    throw new Error("runtime options.verifier.command must be a non-empty string");
+  }
+  let args: string[] | undefined;
+  if (raw.args !== undefined) {
+    if (!Array.isArray(raw.args) || raw.args.some((entry) => typeof entry !== "string" || entry.includes("\0"))) {
+      throw new Error("runtime options.verifier.args must be an array of strings");
+    }
+    args = raw.args.map(String);
+  }
+  if (raw.timeoutMs !== undefined && (typeof raw.timeoutMs !== "number" || !Number.isFinite(raw.timeoutMs) || raw.timeoutMs < 1)) {
+    throw new Error("runtime options.verifier.timeoutMs must be a positive number");
+  }
+  return {
+    command: raw.command.trim(),
+    ...(args ? { args } : {}),
+    ...(raw.timeoutMs !== undefined ? { timeoutMs: Math.min(Math.round(raw.timeoutMs as number), 600_000) } : {}),
+  };
+}
+
+function redactVerifierText(value: string, secrets: string[]): string {
+  let out = value;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 4) out = out.split(secret).join("[REDACTED]");
+  }
+  return out
+    .replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
+    .replace(/\b(sk|pk)[-_][A-Za-z0-9_-]{8,}/g, "[REDACTED]");
+}
+
+function verifierTestResult(input: {
+  config: RuntimeCliVerifierConfig;
+  result?: RuntimeCommandResult;
+  error?: unknown;
+  secrets: string[];
+}): { name: string; status: "passed" | "failed"; detail: string } {
+  const code = input.result?.code ?? 127;
+  const timedOut = code === 124 || input.result?.signal === "SIGTERM";
+  const output = redactVerifierText(
+    [input.result?.stdout, input.result?.stderr, input.error instanceof Error ? input.error.message : input.error ? String(input.error) : ""]
+      .filter((part) => part && String(part).trim())
+      .join("\n")
+      .trim(),
+    input.secrets,
+  ).slice(0, 4000);
+  const commandLabel = [input.config.command, ...(input.config.args ?? [])].join(" ");
+  return {
+    name: "independent verifier",
+    status: code === 0 && !timedOut ? "passed" : "failed",
+    detail: `exit ${code}${timedOut ? " (timed out)" : ""} · ${commandLabel}${output ? ` · ${output}` : ""}`,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,6 +197,8 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
   readonly capabilities = capabilities;
   private readonly runtime: AgentRuntimeAdapter;
   private readonly workspaceManager: IsolatedRuntimeWorkspaceManager;
+  private readonly verifier: RuntimeCliVerifierConfig | undefined;
+  private readonly verifierRunner: RuntimeCommandRunner;
 
   constructor(
     private readonly config: TargetConfig,
@@ -136,6 +208,8 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
       throw new Error(`RuntimeCliTargetAdapter only supports codex and opencode, got ${config.adapter}`);
     }
     this.id = config.id;
+    this.verifier = parseVerifierConfig(config.options?.verifier);
+    this.verifierRunner = options.verifierRunner ?? options.runner ?? defaultRuntimeCommandRunner;
     this.workspaceManager = options.workspaceManager ?? new IsolatedRuntimeWorkspaceManager();
     this.runtime = runtimeAdapterFor(config, { ...options, workspaceManager: this.workspaceManager });
   }
@@ -161,8 +235,8 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
     }
   }
 
-  private async seedHostAuthSeedFiles(): Promise<Array<{ source: string; target: string }>> {
-    if (this.config.options?.hostAuthSeed !== true) return [];
+  private async hostAuthSeedFiles(): Promise<Record<string, string>> {
+    if (this.config.options?.hostAuthSeed !== true) return {};
     const home = process.env.HOME || homedir();
     const candidates = this.config.adapter === "codex"
       ? [
@@ -173,25 +247,16 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
           { source: process.env.OPENCODE_HOST_AUTH_FILE || join(home, ".local", "share", "opencode", "auth.json"), target: ".local/share/opencode/auth.json" },
           { source: process.env.OPENCODE_HOST_CONFIG_FILE || join(home, ".config", "opencode", "opencode.jsonc"), target: ".config/opencode/opencode.jsonc" },
         ];
-    const existing: Array<{ source: string; target: string }> = [];
+    const seeded: Record<string, string> = {};
     for (const candidate of candidates) {
-      const { access } = await import("node:fs/promises");
       try {
         await access(candidate.source);
-        existing.push(candidate);
+        seeded[candidate.target] = await readFile(candidate.source, "utf8");
       } catch {
-        // Host has no stored CLI auth for this runtime; the CLI will fail closed if unauthenticated.
+        // Host has no stored CLI auth/config for this runtime; the CLI will fail closed if unauthenticated.
       }
     }
-    return existing;
-  }
-
-  private async seedHostAuth(sandboxCwd: string, files: Array<{ source: string; target: string }>): Promise<void> {
-    for (const file of files) {
-      const destination = join(sandboxCwd, file.target);
-      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-      await copyFile(file.source, destination);
-    }
+    return seeded;
   }
 
   async runTrial(task: TaskSpec, context: TrialContext): Promise<TrialExecution> {
@@ -201,8 +266,8 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
     const files = {
       ...stringRecord(this.config.options?.files),
       ...stringRecord(this.config.options?.workspaceFiles),
+      ...(await this.hostAuthSeedFiles()),
     };
-    const hostAuthFiles = await this.seedHostAuthSeedFiles();
     const network = this.config.options?.network === "approved-only" ? "approved-only" : "none";
     const allowedDestinations = Array.isArray(this.config.options?.allowedDestinations)
       ? this.config.options.allowedDestinations.map(String)
@@ -225,7 +290,6 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
     });
     let cleanupFailures: string[] = [];
     try {
-      await this.seedHostAuth(workspace.cwd, hostAuthFiles);
       const invoked = await this.runtime.invoke({
         workspace: { id: workspace.id, cwd: workspace.cwd },
         task,
@@ -245,16 +309,40 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
         filesystemDiff: invoked.evidence.filesystemDiff ?? collected.filesystemDiff,
         testResults: collected.testResults ?? invoked.evidence.testResults,
       };
+      let verifierResult: { name: string; status: "passed" | "failed"; detail: string } | undefined;
+      if (this.verifier) {
+        let outcome: RuntimeCommandResult | undefined;
+        let verifierError: unknown;
+        try {
+          outcome = await this.verifierRunner(this.verifier.command, this.verifier.args ?? [], {
+            cwd: workspace.cwd,
+            env: { PATH: process.env.PATH ?? "", HOME: workspace.cwd, TMPDIR: workspace.cwd },
+            ...(context.signal ? { signal: context.signal } : {}),
+            timeoutMs: this.verifier.timeoutMs ?? this.config.timeoutMs ?? 120_000,
+          });
+        } catch (error) {
+          verifierError = error;
+        }
+        verifierResult = verifierTestResult({
+          config: this.verifier,
+          ...(outcome ? { result: outcome } : {}),
+          ...(verifierError !== undefined ? { error: verifierError } : {}),
+          secrets,
+        });
+      }
       const failed = invoked.execution.status === "failed" || invoked.execution.status === "cancelled";
+      const verifierFailed = verifierResult?.status === "failed";
       const exitStatus = evidence.exitStatus ?? (failed ? 1 : 0);
       const runtimeEvidence = JSON.parse(JSON.stringify({
         ...evidence,
+        ...(verifierResult ? { testResults: [verifierResult], verifier: { ...this.verifier, result: verifierResult } } : {}),
         exitStatus,
         durationMs: evidence.durationMs ?? Date.now() - started,
         secretsRedacted: true,
       })) as JsonObject;
       const execution: TrialExecution = {
         ...invoked.execution,
+        ...(verifierFailed ? { status: "failed" as const } : {}),
         metrics: {
           ...invoked.execution.metrics,
           latencyMs: invoked.execution.metrics.latencyMs || Date.now() - started,
@@ -263,6 +351,9 @@ export class RuntimeCliTargetAdapter implements TargetAdapter {
         runtimeEvidence,
         ...(failed && !invoked.execution.error
           ? { error: evidence.unavailable?.[0] ?? `${this.config.adapter} runtime exited with status ${exitStatus}` }
+          : {}),
+        ...(verifierFailed
+          ? { error: [invoked.execution.error, verifierResult!.detail.slice(0, 500)].filter(Boolean).join("; ") }
           : {}),
         cleanupFailures,
       };

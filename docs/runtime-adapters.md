@@ -107,6 +107,21 @@ timeoutMs: 180000
 
 OpenCode is the same shape with `adapter: opencode` and `version: "2.6.3"`. Use `options.files` to seed a disposable workspace and `options.autoApprove` (OpenCode) or `options.resumeLast` / `options.resumeSessionId` (Codex) for runtime-specific controls. Secrets come from the host process environment or target `env`/`secrets` and are scrubbed from persisted evidence.
 
+Configure an independent verifier to run in the same isolated workspace after the agent exits (never through a shell, with a minimal environment, timeout, redacted output and nonzero-exit failure):
+
+```yaml
+options:
+  files:
+    src/app.ts: |
+      export const value = 1;
+  verifier:
+    command: node
+    args: ["--test"]
+    timeoutMs: 60000
+```
+
+`options.hostAuthSeed: true` copies host-local CLI auth/config files into the isolated workspace as pre-existing baseline files (so they are excluded from the workspace diff and removed with the workspace; `CODEX_HOST_AUTH_FILE` / `CODEX_HOST_CONFIG_FILE` and `OPENCODE_HOST_AUTH_FILE` / `OPENCODE_HOST_CONFIG_FILE` override the default paths).
+
 Hosted Spectra exposes the same `codex` and `opencode` target kinds; they require an authorized local/private runner (or an ephemeral sandbox environment) and fail closed when no compatible runner is available.
 
 ## Live matrix status

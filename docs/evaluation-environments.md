@@ -132,7 +132,7 @@ Example capability file:
       "resetModes": ["none", "fresh", "verified-reset"],
       "approvedImages": ["sha256:1111111111111111"],
       "approvedRuntimeRefs": ["ghcr.io/kasitek/evals-runtime:agent"],
-      "postgresImage": "postgres:16-alpine",
+      "postgresImage": "pgvector/pgvector:pg16",
       "postgresImageDigest": "sha256:2222222222222222",
       "approvedConnections": ["conn-crm-test"],
       "availableSecretRefs": ["vault:test-api-key"],
