@@ -103,6 +103,9 @@ importers:
       '@kasitek/evals-core':
         specifier: workspace:*
         version: link:../core
+      jose:
+        specifier: 6.1.0
+        version: 6.1.0
       yaml:
         specifier: ^2.8.1
         version: 2.9.1
@@ -588,6 +591,9 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  jose@6.1.0:
+    resolution: {integrity: sha512-TTQJyoEoKcC1lscpVDCSsVgYzUDg/0Bt3WE//WiTPK6uOCQC2KZS4MpugbMWt/zyjkopgZoXhZuCi00gLudfUA==}
 
   json-schema-traverse@1.0.0:
     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
@@ -1368,6 +1374,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  jose@6.1.0: {}
 
   json-schema-traverse@1.0.0: {}
 

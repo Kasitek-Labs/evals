@@ -3872,6 +3872,11 @@
         "serverVersion": "0.2.0",
         "mode": "standalone",
         "directBrowserAccess": true,
+        "pairing": {
+          "protocolVersion": "1.0",
+          "enabled": false,
+          "required": false
+        },
         "capabilities": [
           "workspace",
           "suites",
@@ -3888,6 +3893,7 @@
           "evidence",
           "events",
           "artifacts",
+          "serverPairing",
           "otlp"
         ]
       }

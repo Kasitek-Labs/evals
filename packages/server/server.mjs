@@ -8,6 +8,20 @@ import { pathToFileURL } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { normalizeToAtifTrajectory } from "@kasitek/evals-contracts";
 import * as core from "@kasitek/evals-core";
+import {
+  PairingError,
+  authenticatePairingRequest,
+  claimPairing,
+  createPairingCode,
+  createPairingContext,
+  identifyPairingServer,
+  loadPairingState,
+  pairingStatus,
+  requiredPermissionFor,
+  revokeLocalPairing,
+  revokePendingPairingCode,
+  rotateServerIdentityKey,
+} from "./pairing.mjs";
 
 export const API_VERSION = "1.0";
 export const SERVER_VERSION = "0.2.0";
@@ -163,9 +177,21 @@ function applyCors(request, response) {
   if (!allowed.has(origin) && !allowed.has("*")) return;
   response.setHeader("access-control-allow-origin", origin);
   response.setHeader("vary", "Origin");
-  response.setHeader("access-control-allow-headers", "authorization, content-type, accept, x-evals-api-version");
+  response.setHeader("access-control-allow-headers", "authorization, content-type, accept, x-evals-api-version, dpop");
   response.setHeader("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   response.setHeader("access-control-max-age", "600");
+}
+
+function pairingActor(request) {
+  return request?.evalsAuth?.kind === "pairing" ? request.evalsAuth.accountId : null;
+}
+
+function requestActor(request, input = {}) {
+  const paired = pairingActor(request);
+  if (paired) return paired;
+  const explicit = typeof input?.actor === "string" ? input.actor.trim() : "";
+  if (explicit) return explicit;
+  return process.env.EVALS_ACTOR?.trim() || "local-owner";
 }
 
 async function coreModule() {
@@ -962,15 +988,60 @@ export function createEvalsServer(options = {}) {
       return;
     }
     const authToken = process.env.EVALS_API_TOKEN ?? process.env.EVALS_UI_TOKEN;
-    const authUrl = new URL(request.url ?? "/", "http://127.0.0.1");
-    if (authToken && authUrl.pathname.startsWith("/api/") && !authUrl.pathname.startsWith("/api/health")
-      && authUrl.pathname !== "/api/otlp/v1/traces"
-      && request.headers.authorization !== `Bearer ${authToken}`
-      && authUrl.searchParams.get("token") !== authToken) {
-      return send(response, 401, { error: "unauthorized" });
-    }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const pathname = url.pathname;
+    const publicPath = pathname === "/api/health"
+      || (pathname === "/api/capabilities" && request.method === "GET")
+      || pathname === "/api/pairing/identity"
+      || pathname === "/api/pairing/context"
+      || pathname === "/api/pairing/claim";
+    let evalsAuth = null;
     try {
+      try {
+        if (pathname.startsWith("/api/") && !publicPath && pathname !== "/api/otlp/v1/traces") {
+          let pairingState = null;
+          try { pairingState = await loadPairingState(root); } catch { pairingState = null; }
+          const pairingRequired = Boolean(
+            pairingState?.enabled
+            || process.env.EVALS_REQUIRE_PAIRING === "1"
+            || process.env.EVALS_REQUIRE_PAIRING === "true",
+          );
+          const staticAuthorized = Boolean(authToken) && (
+            request.headers.authorization === `Bearer ${authToken}`
+            || url.searchParams.get("token") === authToken
+          );
+          if (staticAuthorized) {
+            evalsAuth = {
+              kind: "api-key",
+              accountId: "api-key",
+              displayName: "API key",
+              workspaceId: process.env.EVALS_WORKSPACE_ID ?? "local",
+              permissions: ["read", "run", "write", "manage"],
+            };
+          } else if (String(request.headers.authorization ?? "").startsWith("DPoP ")) {
+            const required = requiredPermissionFor(request.method, pathname);
+            evalsAuth = await authenticatePairingRequest(root, {
+              authorization: request.headers.authorization,
+              dpopProof: request.headers.dpop,
+              method: request.method,
+              requestUrl: pathname,
+              headers: request.headers,
+              requiredPermission: required,
+              env: process.env,
+              clientKey: request.socket?.remoteAddress ?? "unknown",
+            });
+          }
+          if ((authToken || pairingRequired) && !evalsAuth) {
+            return send(response, 401, { error: { code: "UNAUTHORIZED", message: "Authentication required" } });
+          }
+          request.evalsAuth = evalsAuth;
+        }
+      } catch (error) {
+        if (error instanceof PairingError) {
+          return send(response, error.statusCode, { error: { code: error.code, message: error.message } });
+        }
+        throw error;
+      }
       if (url.pathname === "/api/telemetry" && request.method === "GET") {
         return send(response, 200, { ok: true, data: await productTelemetry.publicStatus() });
       }
@@ -1061,11 +1132,17 @@ export function createEvalsServer(options = {}) {
         });
       }
       if (url.pathname === "/api/capabilities" && request.method === "GET") {
+        const pairingState = await loadPairingState(root).catch(() => null);
         return send(response, 200, {
           apiVersion: API_VERSION,
           serverVersion: SERVER_VERSION,
           mode: "standalone",
           directBrowserAccess: true,
+          pairing: {
+            protocolVersion: "1.0",
+            enabled: Boolean(pairingState?.enabled),
+            required: Boolean(pairingState?.enabled || process.env.EVALS_REQUIRE_PAIRING === "1" || process.env.EVALS_REQUIRE_PAIRING === "true"),
+          },
           capabilities: [
             "workspace",
             "suites",
@@ -1082,9 +1159,74 @@ export function createEvalsServer(options = {}) {
             "evidence",
             "events",
             "artifacts",
+            "serverPairing",
             "otlp",
           ],
         });
+      }
+      if (pathname === "/api/pairing/identity" && request.method === "GET") {
+        return send(response, 200, await identifyPairingServer(root, {
+          requestUrl: pathname,
+          headers: request.headers,
+          env: process.env,
+        }));
+      }
+      if (pathname === "/api/pairing/context" && request.method === "POST") {
+        let input = {};
+        try { input = await body(request); } catch { return send(response, 400, { error: { code: "INVALID_INPUT", message: "Request body is invalid JSON" } }); }
+        try {
+          const context = await createPairingContext(root, {
+            code: input?.code,
+            requestUrl: pathname,
+            headers: request.headers,
+            env: process.env,
+            clientKey: request.socket?.remoteAddress ?? "unknown",
+            apiVersion: API_VERSION,
+            serverVersion: SERVER_VERSION,
+          });
+          return send(response, 200, context);
+        } catch (error) {
+          if (error instanceof PairingError) return send(response, error.statusCode, { error: { code: error.code, message: error.message } });
+          throw error;
+        }
+      }
+      if (pathname === "/api/pairing/claim" && request.method === "POST") {
+        let input = {};
+        try { input = await body(request); } catch { return send(response, 400, { error: { code: "INVALID_INPUT", message: "Request body is invalid JSON" } }); }
+        try {
+          const result = await claimPairing(root, {
+            code: input?.code,
+            authorization: request.headers.authorization,
+            dpopProof: request.headers.dpop,
+            method: request.method,
+            requestUrl: pathname,
+            headers: request.headers,
+            env: process.env,
+            clientKey: request.socket?.remoteAddress ?? "unknown",
+            now: new Date().toISOString(),
+          });
+          return send(response, 200, result);
+        } catch (error) {
+          if (error instanceof PairingError) return send(response, error.statusCode, { error: { code: error.code, message: error.message } });
+          throw error;
+        }
+      }
+      if (pathname === "/api/pairing/revoke" && request.method === "POST") {
+        if (!evalsAuth || evalsAuth.kind !== "pairing") {
+          return send(response, 403, { error: { code: "PAIRING_REQUIRED", message: "A paired session is required to revoke itself" } });
+        }
+        let input = {};
+        try { input = await body(request); } catch { return send(response, 400, { error: { code: "INVALID_INPUT", message: "Request body is invalid JSON" } }); }
+        if (input?.pairingId && input.pairingId !== evalsAuth.pairingId) {
+          return send(response, 403, { error: { code: "PAIRING_IDENTITY_MISMATCH", message: "A paired session can only revoke its own pairing" } });
+        }
+        const result = await revokeLocalPairing(root, {
+          pairingId: evalsAuth.pairingId,
+          actor: evalsAuth.accountId,
+          reason: typeof input?.reason === "string" ? input.reason : undefined,
+          now: new Date().toISOString(),
+        });
+        return send(response, 200, { ok: true, ...result });
       }
       if (url.pathname === "/api/workspace" && request.method === "GET") {
         return send(response, 200, {
@@ -2233,7 +2375,7 @@ export function createEvalsServer(options = {}) {
             const result = await core.importProfileWithPolicy(store, artifacts, new Uint8Array(bytes), {
               onConflict,
               ...(url.searchParams.get("newId") ? { newId: url.searchParams.get("newId") } : {}),
-              ...(url.searchParams.get("actor") ? { actor: url.searchParams.get("actor") } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : url.searchParams.get("actor") ? { actor: url.searchParams.get("actor") } : {}),
             });
             return send(response, 201, result);
           }
@@ -3432,7 +3574,7 @@ export function createEvalsServer(options = {}) {
             ...(input.publish !== undefined ? { publish: input.publish !== false } : {}),
             ...(Array.isArray(input.suites) ? { suites: input.suites.map(String) } : {}),
             ...(Array.isArray(input.tags) ? { tags: input.tags.map(String) } : {}),
-            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
           });
           return send(response, 201, result);
         } catch (error) {
@@ -3461,7 +3603,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const result = await core.saveProfileDraft(store, profileId, input.draft ?? input, {
               ...(input.baseRevision !== undefined && input.baseRevision !== null ? { baseRevision: Number(input.baseRevision) } : {}),
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             });
             return send(response, 200, result);
           }
@@ -3472,7 +3614,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const result = await core.publishProfile(store, profileId, {
               ...(input.note ? { note: String(input.note) } : {}),
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             });
             return send(response, 200, result);
           }
@@ -3481,7 +3623,7 @@ export function createEvalsServer(options = {}) {
             const revision = Number(input.revision);
             if (!Number.isInteger(revision) || revision < 1) return send(response, 400, { error: "revision must be a positive integer" });
             const result = await core.restoreProfileRevision(store, profileId, revision, {
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             });
             return send(response, 200, result);
           }
@@ -3497,14 +3639,14 @@ export function createEvalsServer(options = {}) {
           if (rest === "archive" && request.method === "POST") {
             const input = await body(request);
             const result = await core.archiveProfile(store, profileId, {
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
               ...(input.reason ? { reason: String(input.reason) } : {}),
             });
             return send(response, 200, result);
           }
           if (rest === "unarchive" && request.method === "POST") {
             const input = await body(request);
-            return send(response, 200, await core.restoreProfile(store, profileId, { ...(input.actor ? { actor: String(input.actor) } : {}) }));
+            return send(response, 200, await core.restoreProfile(store, profileId, { ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}) }));
           }
           if (rest === "duplicate" && request.method === "POST") {
             const input = await body(request);
@@ -3513,7 +3655,7 @@ export function createEvalsServer(options = {}) {
             const result = await core.duplicateProfile(store, profileId, newId, {
               ...(input.title ? { title: String(input.title) } : {}),
               publish: input.publish !== false && input.draft !== true,
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             });
             return send(response, 201, result);
           }
@@ -3578,7 +3720,7 @@ export function createEvalsServer(options = {}) {
           const raw = input.connection && typeof input.connection === "object" ? input.connection : input;
           const result = await core.createWorkspaceConnection(store, { ...raw, workspaceId: raw.workspaceId ?? workspaceId }, {
             workspaceId,
-            actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || undefined,
+            actor: pairingActor(request) || (input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || undefined),
           });
           return send(response, 201, result);
         } catch (error) {
@@ -3612,7 +3754,7 @@ export function createEvalsServer(options = {}) {
             const actorWorkspaceId = String(input.workspaceId ?? workspaceId);
             const actor = {
               workspaceId: actorWorkspaceId,
-              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              actor: requestActor(request, input),
               ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
             };
             const { actor: _actor, permissions: _permissions, ...update } = input;
@@ -3623,7 +3765,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const actor = {
               workspaceId: String(input.workspaceId ?? workspaceId),
-              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              actor: requestActor(request, input),
               ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
             };
             const result = await core.deleteWorkspaceConnection(store, connectionId, { actor, force: input.force === true });
@@ -3633,7 +3775,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const actor = {
               workspaceId: String(input.workspaceId ?? workspaceId),
-              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              actor: requestActor(request, input),
               ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
             };
             const secret = String(input.secret ?? input.apiKey ?? "");
@@ -3644,7 +3786,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const actor = {
               workspaceId: String(input.workspaceId ?? workspaceId),
-              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              actor: requestActor(request, input),
               ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
             };
             const result = await core.reauthorizeWorkspaceConnection(store, connectionId, {
@@ -3661,7 +3803,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const actor = {
               workspaceId: String(input.workspaceId ?? workspaceId),
-              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              actor: requestActor(request, input),
               ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
             };
             const result = await core.revokeWorkspaceConnection(store, connectionId, {
@@ -3674,7 +3816,7 @@ export function createEvalsServer(options = {}) {
             const input = await body(request);
             const actor = {
               workspaceId: String(input.workspaceId ?? workspaceId),
-              actor: input.actor ? String(input.actor) : process.env.EVALS_ACTOR?.trim() || "local-owner",
+              actor: requestActor(request, input),
               ...(Array.isArray(input.permissions) ? { permissions: input.permissions } : {}),
             };
             const result = await core.testWorkspaceConnection(store, connectionId, {
@@ -3705,7 +3847,7 @@ export function createEvalsServer(options = {}) {
         try {
           const store = await getStore();
           const workspaceId = String(url.searchParams.get("workspace") ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
-          const actor = String(url.searchParams.get("actor") ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const actor = requestActor(request, { actor: url.searchParams.get("actor") ?? undefined });
           const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
           return send(response, 200, { inventory: await manager.inventory() });
         } catch (error) {
@@ -3717,7 +3859,7 @@ export function createEvalsServer(options = {}) {
           const store = await getStore();
           const input = await body(request);
           const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
-          const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const actor = requestActor(request, input);
           const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
           return send(response, 200, { result: await manager.reconcile() });
         } catch (error) {
@@ -3747,7 +3889,7 @@ export function createEvalsServer(options = {}) {
           if (!existing || existing.workspaceId !== workspaceId) return send(response, 404, { error: "environment lease not found" });
           if (action === "" && request.method === "GET") return send(response, 200, { lease: existing });
           const input = request.method === "POST" ? await body(request) : {};
-          const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+          const actor = requestActor(request, input);
           const manager = await environmentHostManagerFor(root, store, workspaceId, actor);
           if (action === "cancel" && request.method === "POST") {
             const result = await manager.cancelLease({
@@ -3790,7 +3932,7 @@ export function createEvalsServer(options = {}) {
           if (action === "" && request.method === "GET") return send(response, 200, { quarantine: record });
           if (action === "retry-reset" && request.method === "POST") {
             const input = await body(request);
-            const actor = String(input.actor ?? process.env.EVALS_ACTOR?.trim() ?? "local-owner");
+            const actor = requestActor(request, input);
             if (record.provider.startsWith("persistent:")) {
               const serverId = record.provider.slice("persistent:".length);
               const entry = await persistentServerEntryFor(root, store, workspaceId, actor, serverId);
@@ -3870,7 +4012,7 @@ export function createEvalsServer(options = {}) {
           const raw = input.definition ?? input;
           const result = await core.saveEvaluationEnvironment(store, raw, {
             workspaceId,
-            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             ...(input.note ? { note: String(input.note) } : {}),
             ...(input.status ? { status: String(input.status) } : {}),
             ...(input.expectedRevision !== undefined ? { expectedRevision: Number(input.expectedRevision) } : {}),
@@ -3911,7 +4053,7 @@ export function createEvalsServer(options = {}) {
             const raw = input.definition && typeof input.definition === "object" ? { ...input.definition, id: environmentId } : { ...input, id: environmentId };
             const result = await core.saveEvaluationEnvironment(store, raw, {
               workspaceId,
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
               ...(input.note ? { note: String(input.note) } : {}),
               ...(input.status ? { status: String(input.status) } : {}),
               ...(input.expectedRevision !== undefined ? { expectedRevision: Number(input.expectedRevision) } : {}),
@@ -3929,7 +4071,7 @@ export function createEvalsServer(options = {}) {
             const workspaceId = String(input.workspaceId ?? process.env.EVALS_WORKSPACE_ID?.trim() ?? "local");
             const record = await core.archiveEvaluationEnvironment(store, environmentId, {
               workspaceId,
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
               ...(input.reason ? { reason: String(input.reason) } : {}),
             });
             return send(response, 200, { record });
@@ -3971,12 +4113,12 @@ export function createEvalsServer(options = {}) {
               ...(input.gateRules ? { gateRules: input.gateRules } : {}),
               ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
               ...(input.workspaceId ? { workspaceId: String(input.workspaceId) } : {}),
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             });
             return send(response, 201, { record, createdRevision: true });
           }
           const result = await core.saveRegressionPlan(store, input.plan ?? input, {
-            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             ...(input.note ? { note: String(input.note) } : {}),
             ...(input.workspaceId ? { workspaceId: String(input.workspaceId) } : {}),
             ...(input.preset ? { preset: String(input.preset) } : {}),
@@ -4001,7 +4143,7 @@ export function createEvalsServer(options = {}) {
         const store = await getStore();
         try {
           const result = await core.importRegressionPlan(store, input.export ?? input, {
-            ...(input.actor ? { actor: String(input.actor) } : {}),
+            ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             ...(input.workspaceId ? { workspaceId: String(input.workspaceId) } : {}),
           });
           return send(response, 201, result);
@@ -4043,13 +4185,13 @@ export function createEvalsServer(options = {}) {
             if (!newId) return send(response, 400, { error: "newId is required" });
             const result = await core.duplicateRegressionPlan(store, planId, newId, {
               ...(input.name ? { name: String(input.name) } : {}),
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
             });
             return send(response, 201, result);
           }
           if (rest === "archive" && request.method === "POST") {
             const input = await body(request);
-            const record = await core.archiveRegressionPlan(store, planId, { ...(input.actor ? { actor: String(input.actor) } : {}) });
+            const record = await core.archiveRegressionPlan(store, planId, { ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}) });
             return send(response, 200, { record });
           }
           return send(response, 404, { error: "not found" });
@@ -4112,7 +4254,7 @@ export function createEvalsServer(options = {}) {
           if (action === "cancel" && request.method === "POST") {
             const input = await body(request);
             const execution = await core.cancelPlanExecution(store, executionId, {
-              ...(input.actor ? { actor: String(input.actor) } : {}),
+              ...(pairingActor(request) ? { actor: pairingActor(request) } : input.actor ? { actor: String(input.actor) } : {}),
               ...(input.reason ? { reason: String(input.reason) } : {}),
             });
             const child = PLAN_EXECUTION_PROCESSES.get(executionId);
@@ -4239,7 +4381,7 @@ export function createEvalsServer(options = {}) {
           const scope = scopeFromInput(input, false);
           const hasExplicitScope = Boolean(scope && scope.workspaceId && scope.subjectId && scope.axis && scope.suiteId && scope.fingerprint);
           const runId = String(input.runId ?? "").trim();
-          const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+          const actor = requestActor(request, input);
           const reason = String(input.reason ?? "");
           if (!reason.trim()) return send(response, 400, { error: "reason is required" });
           if (!runId) return send(response, 400, { error: "runId is required" });
@@ -4265,7 +4407,7 @@ export function createEvalsServer(options = {}) {
           return send(response, 200, result);
         } catch (error) {
           const runId = String(input.runId ?? "").trim();
-          const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+          const actor = requestActor(request, input);
           const reason = String(input.reason ?? "");
           if (url.pathname.endsWith("/approve") && runId && reason.trim()) {
             const run = await store.getRun(runId);
@@ -4310,7 +4452,7 @@ export function createEvalsServer(options = {}) {
             if (!scope) simpleActive = active;
           }
           if (!scope && simpleActive) {
-            const actor = String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner");
+            const actor = requestActor(request, input);
             const reason = String(input.reason ?? "");
             if (!reason.trim()) return send(response, 400, { error: "reason is required" });
             const history = await store.listBaselines({ scopeKey: resolvedScopeKey, limit: 1000 });
@@ -4346,7 +4488,7 @@ export function createEvalsServer(options = {}) {
           if (!scope) return send(response, 400, { error: "scope or scopeKey is required" });
           const result = await core.rollbackBaseline(store, {
             scope,
-            actor: String(input.actor ?? process.env.EVALS_ACTOR ?? "local-owner"),
+            actor: requestActor(request, input),
             reason: String(input.reason ?? ""),
             ...(input.toBaselineId ? { toBaselineId: String(input.toBaselineId) } : {}),
             ...(input.toRunId ? { toRunId: String(input.toRunId) } : {}),
@@ -4586,6 +4728,21 @@ async function resultDetailFor(root, bundle) {
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
   };
 }
+
+export {
+  PairingError,
+  createPairingCode,
+  createPairingContext,
+  claimPairing,
+  authenticatePairingRequest,
+  identifyPairingServer,
+  pairingStatus,
+  revokeLocalPairing,
+  revokePendingPairingCode,
+  rotateServerIdentityKey,
+  normalizePairingPermissions,
+  requiredPermissionFor,
+} from "./pairing.mjs";
 
 export async function startEvalsServer({
   port = Number(process.env.EVALS_UI_PORT ?? process.env.EVALS_API_PORT ?? 4320),
