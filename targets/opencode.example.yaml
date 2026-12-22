@@ -1,0 +1,11 @@
+id: opencode-example
+title: Local OpenCode CLI agent
+adapter: opencode
+command: opencode
+version: "2.6.3"
+timeoutMs: 180000
+options:
+  autoApprove: true
+  files:
+    README.md: |
+      Fix the failing test and run the suite.

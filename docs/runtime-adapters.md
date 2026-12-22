@@ -92,6 +92,23 @@ plus the versioned capture manifest and checksums described in
 [trajectory-evidence.md](trajectory-evidence.md). Raw secrets are redacted
 through the adapter's redaction callbacks before normalized evidence is built.
 
+## Running CLI runtime targets
+
+`evals run --target <file>` accepts `adapter: codex` and `adapter: opencode` directly. Both wrap the versioned runtime adapter contract with an isolated per-trial workspace, pinned CLI version check, redacted native ATIF v2 capture, workspace diff, test/verifier output and exit status in `TrialExecution.runtimeEvidence`:
+
+```yaml
+id: codex-example
+title: Local Codex CLI agent
+adapter: codex
+command: codex
+version: "0.179.0"
+timeoutMs: 180000
+```
+
+OpenCode is the same shape with `adapter: opencode` and `version: "2.6.3"`. Use `options.files` to seed a disposable workspace and `options.autoApprove` (OpenCode) or `options.resumeLast` / `options.resumeSessionId` (Codex) for runtime-specific controls. Secrets come from the host process environment or target `env`/`secrets` and are scrubbed from persisted evidence.
+
+Hosted Spectra exposes the same `codex` and `opencode` target kinds; they require an authorized local/private runner (or an ephemeral sandbox environment) and fail closed when no compatible runner is available.
+
 ## Live matrix status
 
 Offline contract/fixture verification is implemented and covered by tests

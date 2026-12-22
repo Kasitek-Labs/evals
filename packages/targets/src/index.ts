@@ -4,6 +4,7 @@ import { HttpJsonTargetAdapter } from "./http-json.js";
 import { AgentServerTargetAdapter } from "./agent-server.js";
 import { CliProcessTargetAdapter } from "./cli-process.js";
 import { ModelDirectTargetAdapter } from "./model-direct.js";
+import { RuntimeCliTargetAdapter } from "./runtime-target.js";
 
 export * from "./config.js";
 export * from "./fixture.js";
@@ -16,6 +17,7 @@ export * from "./judge.js";
 export * from "./template.js";
 export * from "./trajectory.js";
 export * from "./runtime-adapters.js";
+export * from "./runtime-target.js";
 
 export type TargetFactory = (config: TargetConfig) => TargetAdapter;
 
@@ -40,7 +42,9 @@ export function createTargetRegistry(): TargetRegistry {
     .register("http-json", (config) => new HttpJsonTargetAdapter(config))
     .register("agent-server", (config) => new AgentServerTargetAdapter(config))
     .register("cli-process", (config) => new CliProcessTargetAdapter(config))
-    .register("model-direct", (config) => new ModelDirectTargetAdapter(config));
+    .register("model-direct", (config) => new ModelDirectTargetAdapter(config))
+    .register("codex", (config) => new RuntimeCliTargetAdapter(config))
+    .register("opencode", (config) => new RuntimeCliTargetAdapter(config));
 }
 export * from "./opencode-native.js";
 export * from "./codex-native.js";

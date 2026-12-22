@@ -374,8 +374,10 @@ export interface TargetPricing {
 export interface TargetConfig {
   id: string;
   title: string;
-  adapter: "fixture" | "agent-server" | "http-json" | "cli-process" | "model-direct";
+  adapter: "fixture" | "agent-server" | "http-json" | "cli-process" | "model-direct" | "codex" | "opencode";
   baseUrl?: string;
+  /** Optional pinned CLI runtime version for codex/opencode adapters. */
+  version?: string;
   apiKey?: string;
   agentId?: string;
   deploymentId?: string;
@@ -450,6 +452,8 @@ export interface TrialExecution {
   trajectory?: import("./atif.js").AtifTrajectory;
   /** ATIF v2 evidence documents captured from a native runtime or explicit conversion. */
   atifV2?: import("./atif-v2.js").AtifV2Evidence;
+  /** Redacted runtime evidence (workspace diff, verifier/test results, exit status) from isolated runtime adapters. */
+  runtimeEvidence?: JsonObject;
   /** Retained external execution identifiers (session/run IDs) for correlation. */
   externalExecution?: {
     provider?: string;
