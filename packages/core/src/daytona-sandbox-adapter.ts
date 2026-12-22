@@ -47,7 +47,7 @@ interface DaytonaSandbox {
   toolboxProxyUrl?: string;
 }
 
-const DEFAULT_API_BASE = "https://api.daytona.io";
+const DEFAULT_API_BASE = "https://app.daytona.io/api";
 const DEFAULT_TOOLBOX_BASE = "https://proxy.app.daytona.io/toolbox";
 
 function safeLabelValue(value: string): string {
@@ -77,6 +77,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
   private readonly lifecycleTimeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly sandboxToolboxUrls = new Map<string, string>();
 
   constructor(private readonly options: DaytonaSandboxAdapterOptions) {
     if (!options.apiKey.trim()) throw new DaytonaSandboxError("Daytona apiKey is required", "DAYTONA_API_KEY_MISSING");
@@ -129,10 +130,10 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
 
   private async toolboxRequest(sandbox: DaytonaSandbox, path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<{ status: number; ok: boolean; payload: JsonObject }> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs);
-    const base = this.toolboxBaseUrl;
+    const base = this.sandboxToolboxUrls.get(sandbox.id) ?? sandbox.toolboxProxyUrl ?? this.toolboxBaseUrl;
     let response: Response;
     try {
-      response = await this.fetchImpl(`${base}/${encodeURIComponent(sandbox.id)}${path}`, {
+      response = await this.fetchImpl(`${base.replace(/\/+$/, "")}/${encodeURIComponent(sandbox.id)}${path}`, {
         ...init,
         headers: { ...this.headers(!(init.body instanceof FormData)), ...(init.headers as Record<string, string> | undefined) },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -158,7 +159,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     return {
       runnerId: this.options.runnerId ?? "daytona-cloud",
       placement: "managed",
-      adapters: this.options.adapters ?? ["nexus-agent-server", "codex", "opencode"],
+      adapters: this.options.adapters ?? ["nexus-agent-server", "codex", "opencode", "agno"],
       lifecycles: ["ephemeral"],
       capabilities: ["container", "file-sync", "network-allowlist", "timeout-cap", "cost-cap", "verified-destroy"],
       available: true,
@@ -194,7 +195,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       Math.max(1, request.resourceLimits?.timeoutSeconds ?? Math.round(this.lifecycleTimeoutMs / 1000)),
       86_400,
     );
-    const created = await this.request("/sandboxes", {
+    const created = await this.request("/sandbox", {
       method: "POST",
       body: JSON.stringify({
         name: `evals-${safeLabelValue(request.scope.scopeId).slice(0, 24)}-${randomUUID().slice(0, 8)}`,
@@ -215,12 +216,19 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
           EVALS_SCOPE_ID: request.scope.scopeId,
           EVALS_WORKSPACE_ID: request.scope.workspaceId,
           EVALS_ENVIRONMENT_ID: request.scope.environmentId,
+          ...(request.runtimeEnv ? { EVALS_RUNTIME_ENV_KEYS: Object.keys(request.runtimeEnv).sort().join(",") } : {}),
+          ...(request.runtimeEnv ? request.runtimeEnv : {}),
         },
         autoStopInterval: Math.max(1, Math.ceil(timeoutSeconds / 60)),
         autoDeleteInterval: Math.max(1, Math.ceil(timeoutSeconds / 60)),
-        ...(request.resourceLimits?.cpu !== undefined ? { cpu: request.resourceLimits.cpu } : {}),
-        ...(request.resourceLimits?.memoryMb !== undefined ? { memory: Math.max(1, Math.ceil(request.resourceLimits.memoryMb / 1024)) } : {}),
-        ...(request.resourceLimits?.diskMb !== undefined ? { disk: Math.max(1, Math.ceil(request.resourceLimits.diskMb / 1024)) } : {}),
+        // Daytona rejects explicit resource sizing together with a snapshot.
+        ...(!snapshot
+          ? {
+              ...(request.resourceLimits?.cpu !== undefined ? { cpu: request.resourceLimits.cpu } : {}),
+              ...(request.resourceLimits?.memoryMb !== undefined ? { memory: Math.max(1, Math.ceil(request.resourceLimits.memoryMb / 1024)) } : {}),
+              ...(request.resourceLimits?.diskMb !== undefined ? { disk: Math.max(1, Math.ceil(request.resourceLimits.diskMb / 1024)) } : {}),
+            }
+          : {}),
       }),
     }, request.signal);
     if (!created.ok) {
@@ -231,6 +239,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     }
     const sandbox = this.parseSandbox(created.payload);
     if (!sandbox.id) throw new DaytonaSandboxError("Daytona did not return a sandbox id", "DAYTONA_RESPONSE_INVALID");
+    if (sandbox.toolboxProxyUrl) this.sandboxToolboxUrls.set(sandbox.id, sandbox.toolboxProxyUrl);
     const ready = await this.waitReady(sandbox.id, request.signal);
     const labels = { "evals.role": "api", ...request.scope.labels };
     const resources: EnvironmentResourceRecord[] = [{
@@ -270,7 +279,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     let lastState = "unknown";
     while (Date.now() - started <= this.lifecycleTimeoutMs) {
       if (signal?.aborted) throw new DaytonaSandboxError("Daytona readiness wait cancelled", "DAYTONA_CANCELLED");
-      const response = await this.request(`/sandboxes/${encodeURIComponent(sandboxId)}`, {}, signal);
+      const response = await this.request(`/sandbox/${encodeURIComponent(sandboxId)}`, {}, signal);
       if (response.ok) {
         const sandbox = this.parseSandbox(response.payload);
         if (sandbox.state) lastState = sandbox.state;
@@ -290,6 +299,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     const resource = input.lease.resources.find((entry) => entry.kind === "container" && entry.owned);
     if (!resource) throw new DaytonaSandboxError("lease has no Daytona sandbox resource", "DAYTONA_RESOURCE_MISSING");
     const ready = await this.waitReady(resource.resourceId, input.signal);
+    if (ready.toolboxProxyUrl) this.sandboxToolboxUrls.set(ready.id, ready.toolboxProxyUrl);
     return {
       ...(input.expectedBuildDigest ? { buildDigest: input.expectedBuildDigest } : {}),
       ...(ready.state ? { buildId: ready.state } : {}),
@@ -309,7 +319,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       const form = new FormData();
       const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
       form.append("file", new Blob([bytes], { type: "application/octet-stream" }), relative.split("/").pop() || "file");
-      const response = await this.toolboxRequest({ id: input.sandboxId }, `/files/upload?path=${encodeURIComponent(destination)}`, {
+      const response = await this.toolboxRequest({ id: input.sandboxId }, `/files/upload-v2?path=${encodeURIComponent(destination)}`, {
         method: "POST",
         body: form,
       }, input.signal);
@@ -363,7 +373,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     const resource = input.lease.resources.find((entry) => entry.kind === "container" && entry.owned);
     let state: string | undefined;
     if (resource) {
-      const response = await this.request(`/sandboxes/${encodeURIComponent(resource.resourceId)}`).catch(() => null);
+      const response = await this.request(`/sandbox/${encodeURIComponent(resource.resourceId)}`).catch(() => null);
       state = response?.ok ? this.parseSandbox(response.payload).state : response?.status === 404 ? "destroyed" : undefined;
     }
     return {
@@ -394,7 +404,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       }
       let deleted = false;
       try {
-        const response = await this.request(`/sandboxes/${encodeURIComponent(resource.resourceId)}`, { method: "DELETE" });
+        const response = await this.request(`/sandbox/${encodeURIComponent(resource.resourceId)}`, { method: "DELETE" });
         deleted = response.ok || response.status === 404;
         if (!deleted) failures.push(`sandbox ${resource.resourceId} delete failed with HTTP ${response.status}`);
       } catch (error) {
@@ -404,7 +414,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       let verified = false;
       for (let attempt = 0; attempt < 10; attempt += 1) {
         try {
-          const verify = await this.request(`/sandboxes/${encodeURIComponent(resource.resourceId)}`);
+          const verify = await this.request(`/sandbox/${encodeURIComponent(resource.resourceId)}`);
           if (verify.status === 404) {
             verified = true;
             break;
@@ -423,6 +433,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       resource.cleanupStatus = deleted && verified ? "cleaned" : "failed";
       if (!verified) resource.lastError = `sandbox ${resource.resourceId} destroy could not be verified`;
       resource.cleanupAttempts = (resource.cleanupAttempts ?? 0) + 1;
+      if (resource.cleanupStatus === "cleaned") this.sandboxToolboxUrls.delete(resource.resourceId);
     }
     return {
       cleanupStatus: failures.length > 0 ? "failed" : "cleaned",

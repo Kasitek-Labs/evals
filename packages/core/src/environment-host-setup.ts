@@ -45,7 +45,8 @@ export function createBuiltInEnvironmentHostAdapters(input: {
     ...(Object.keys(agentIds).length ? { agentIds } : {}),
     ...(supportedAdapters.length ? { adapters: supportedAdapters.filter((id) => id !== "codex" && id !== "opencode") } : {}),
   });
-  const localCapabilities = scoped.filter((capability) => capability.lifecycles.includes("ephemeral"));
+  const localCapabilities = scoped.filter((capability) => capability.lifecycles.includes("ephemeral") && capability.placement === "local");
+  const managedEphemeralCapabilities = scoped.filter((capability) => capability.lifecycles.includes("ephemeral") && capability.placement !== "local");
   const approvedImages = [...new Set(localCapabilities.flatMap((capability) => capability.approvedImages ?? []))].sort();
   const approvedRuntimeRefs = [...new Set(localCapabilities.flatMap((capability) => capability.approvedRuntimeRefs ?? []))].sort();
   const postgresConfigs = localCapabilities.filter((capability) => capability.postgresImageDigest);
@@ -60,19 +61,22 @@ export function createBuiltInEnvironmentHostAdapters(input: {
   const maxConcurrency = localCapabilities
     .map((capability) => capability.maxConcurrency)
     .filter((value): value is number => value !== undefined);
-  const local = new LocalContainerHostAdapter({
-    ...(input.containerCommand ? { command: input.containerCommand } : {}),
-    approvedImages,
-    approvedRuntimeRefs,
-    ...(postgresImage ? { postgresImage } : {}),
-    ...(postgresImageDigest ? { postgresImageDigest } : {}),
-    ...(localCapabilities[0]?.runnerId ? { runnerId: localCapabilities[0].runnerId } : {}),
-    adapters: ["nexus-agent-server"],
-    ...(maxConcurrency.length ? { maxConcurrency: Math.max(...maxConcurrency) } : {}),
-    ...(input.allowUnapprovedLocalBuild ? { allowUnapprovedLocalBuild: true } : {}),
-    ...(input.runtimeEnv ? { runtimeEnv: input.runtimeEnv } : {}),
-  });
-  const adapters: EnvironmentHostAdapter[] = [connected, local];
+  const localAdapters = [...new Set(localCapabilities.flatMap((capability) => capability.adapters))];
+  const adapters: EnvironmentHostAdapter[] = [connected];
+  if (localCapabilities.length > 0 || managedEphemeralCapabilities.length === 0) {
+    adapters.push(new LocalContainerHostAdapter({
+      ...(input.containerCommand ? { command: input.containerCommand } : {}),
+      approvedImages,
+      approvedRuntimeRefs,
+      ...(postgresImage ? { postgresImage } : {}),
+      ...(postgresImageDigest ? { postgresImageDigest } : {}),
+      ...(localCapabilities[0]?.runnerId ? { runnerId: localCapabilities[0].runnerId } : {}),
+      adapters: localAdapters.length > 0 ? localAdapters : ["nexus-agent-server"],
+      ...(maxConcurrency.length ? { maxConcurrency: Math.max(...maxConcurrency) } : {}),
+      ...(input.allowUnapprovedLocalBuild ? { allowUnapprovedLocalBuild: true } : {}),
+      ...(input.runtimeEnv ? { runtimeEnv: input.runtimeEnv } : {}),
+    }));
+  }
   const daytonaOptions = input.daytona ?? (
     process.env.DAYTONA_API_KEY?.trim()
       ? {
@@ -85,7 +89,19 @@ export function createBuiltInEnvironmentHostAdapters(input: {
       : undefined
   );
   if (daytonaOptions) {
-    adapters.push(new DaytonaSandboxHostAdapter(daytonaOptions));
+    for (const capability of managedEphemeralCapabilities) {
+      const snapshot = daytonaOptions.snapshot
+        ?? (capability.approvedRuntimeRefs?.length === 1 ? capability.approvedRuntimeRefs[0] : undefined);
+      adapters.push(new DaytonaSandboxHostAdapter({
+        ...daytonaOptions,
+        runnerId: daytonaOptions.runnerId ?? capability.runnerId,
+        adapters: daytonaOptions.adapters ?? capability.adapters,
+        ...(snapshot ? { snapshot } : {}),
+      }));
+    }
+    if (managedEphemeralCapabilities.length === 0 && input.daytona) {
+      adapters.push(new DaytonaSandboxHostAdapter(daytonaOptions));
+    }
   }
   return adapters;
 }

@@ -18,9 +18,9 @@ executable shell text.
 
 ## Cloud sandboxes
 
-`DaytonaSandboxHostAdapter` (in `@kasitek/evals-core` / re-exported through `@kasitek/evals-host`) provisions ephemeral Daytona sandboxes behind the same host-adapter contract. It creates a sandbox with the environment's network policy (`networkBlockAll` for `none`, `domainAllowList` for `approved-only`), passes CPU/memory/disk limits and auto-delete timeouts, syncs workspace files through the toolbox `/files/upload` endpoint, executes bounded commands through `/process/execute`, and verifies sandbox destruction (`DELETE /sandboxes/{id}` then a 404 or destroyed state) before reporting cleanup complete. Failed destroy verification fails closed so the host manager quarantines the lease.
+`DaytonaSandboxHostAdapter` (in `@kasitek/evals-core` / re-exported through `@kasitek/evals-host`) provisions ephemeral Daytona sandboxes behind the same host-adapter contract. It creates a sandbox through the current `/sandbox` API with the environment's network policy (`networkBlockAll` for `none`, `domainAllowList` for `approved-only`), auto-delete timeouts, omits resource sizing when a snapshot is pinned (Daytona rejects both together), syncs workspace files through the toolbox `/files/upload-v2` endpoint, executes bounded commands through `/process/execute` using the sandbox's `toolboxProxyUrl` when returned, and verifies sandbox destruction (`DELETE /sandbox/{id}` then a 404 or destroyed state) before reporting cleanup complete. Failed destroy verification fails closed so the host manager quarantines the lease.
 
-Configure it explicitly through `createBuiltInEnvironmentHostAdapters({ daytona: { apiKey, ... } })` / `createBuiltInEnvironmentHostManager`, or with host environment variables `DAYTONA_API_KEY`, `DAYTONA_API_URL`, `DAYTONA_TOOLBOX_URL`, `DAYTONA_SNAPSHOT` and `DAYTONA_ORGANIZATION_ID`.
+Configure it explicitly through `createBuiltInEnvironmentHostAdapters({ daytona: { apiKey, ... } })` / `createBuiltInEnvironmentHostManager`, or with host environment variables `DAYTONA_API_KEY`, `DAYTONA_API_URL`, `DAYTONA_TOOLBOX_URL`, `DAYTONA_SNAPSHOT` and `DAYTONA_ORGANIZATION_ID`. Managed ephemeral capabilities are wired to the Daytona adapter rather than the local container adapter; Spectra's ephemeral runner selects it for the pinned runner id when the host capability placement is `managed`.
 
 ## Lifecycles
 
@@ -541,6 +541,16 @@ and grading use the same normalized `TrialExecution` and redacted `RuntimeEviden
   sends the versioned invocation payload (`protocolVersion`, `scopeId`, `taskId`, turns, cwd, network),
   redacts outputs/tool calls, enforces timeout/cost limits, supports cancellation and marks unavailable
   observations explicitly.
+- **`AgnoAgentOSClient` and `AgnoAgentOSTargetAdapter`** (`packages/targets/src/agno-agentos.ts`) —
+  deploy and execute stored Agno AgentOS components through the real API: health, `/components`
+  create/config-version/PATCH flows with idempotent published configs, and multipart
+  `POST /agents/{id}/runs` requests (`message`, `stream=false`, `session_id`). Responses map final
+  content, transcript messages, tool calls with args/results, reported token/cost metrics, external
+  run/session ids and redacted errors. Spectra's Agno ephemeral environment runner uses this client to
+  deploy a pinned Agno profile and execute trials; workspace-resolved provider credentials and the
+  short-lived per-trial OTLP scope token are passed only as host-local lease runtime env (never stored
+  in definitions, leases or evidence). Connected/persistent Agno server execution still fails closed
+  until a server-side reset capability exists.
 - **`NexusAgentServerRuntimeAdapter`** — wraps the existing agent-server target adapter with isolated
   workspace and evidence semantics.
 
@@ -685,17 +695,33 @@ a local Nexus Agent Server image, a persistent test-only Nexus server (Postgres 
   with real tool calls, modified only `greet.js` in workspace diff, and passed an independent
   `node verify.mjs` verifier whose exit code/output was captured and rendered. Host auth/config seed
   files remained baseline files and were excluded from diffs.
-- **Live Agno 3.3.5 + OTLP:** a real Agno `Agent` with `OpenAILike` (`openai/gpt-4o-mini`) and
-  `CalculatorTools` exported OpenInference spans via OTLP JSON using a per-trial Spectra scope token.
-  Spectra ingested all 4 spans, mapped them to ATIF v2 converted evidence (2 model calls, `multiply`
-  tool, 787 input / 19 output tokens) and rendered the 4-step trajectory in the viewer.
+- **Live Agno 3.3.5 AgentOS + OTLP through Spectra's environment worker:** a real Agno AgentOS
+  container (Agno 3.3.5, OpenInference instrumentation, OTLP JSON exporter) was leased as an
+  ephemeral environment, had the pinned `runtimeKind=agno` profile deployed through `/components`,
+  and ran real `openai/gpt-4o-mini` trials. The final run (`64ccdbbf-a9bf-4487-9b36-216b00d68e58`)
+  invoked the `multiply` tool (`21 * 19 = 399`), exported 4 OTLP spans with the per-trial bearer
+  token into `trial_otlp`, produced ATIF v2 converted evidence and a 4-step trajectory rendered in
+  Spectra, released the lease with `cleanupStatus: "cleaned"`, left zero Podman
+  containers/volumes/networks or quarantines, and persisted neither the provider key nor the OTLP
+  token. An earlier live run (`366d0f3d-b20d-42d8-9ab3-5e2ee3923b01`) had exposed the OTLP
+  multi-flush overwrite issue fixed by emitting one buffered batch per request.
+- **Live Daytona cloud sandbox:** against a real Daytona account/API key, `DaytonaSandboxHostAdapter`
+  created a `daytona-small` sandbox through `/sandbox`, uploaded a workspace file through the
+  toolbox `/files/upload-v2`, executed `cat`/`uname` through `/process/execute`, and verified
+  destroy (delete + 404); the Spectra managed host capability (`daytona-live-runner`) selected the
+  Daytona adapter for an ephemeral environment (`8ad5942b-53e9-4b73-b01c-8f5151fad5fe`), created a
+  real sandbox and cleaned the lease/quarantine state, leaving the Daytona sandbox list empty. Server
+  environments fail closed after provisioning because Daytona returns a sandbox workdir rather than
+  an HTTP server endpoint.
 
 Still unverified or fail-closed, and intentionally not claimed as live-tested:
 
-- `DaytonaSandboxHostAdapter` is covered by hermetic HTTP contract tests against a fake Daytona API
-  (create, network policy, file sync, bounded execute, verified destroy, fail-closed cleanup); no
-  live Daytona organization/API key was available, so live cloud provisioning/destroy was not
-  exercised.
+- Connected and persistent Agno AgentOS execution is implemented at the installer/client level only;
+  the Spectra worker fails closed for persistent Agno environments that lack a verified-reset
+  capability, and no Agno server-side reset/namespace isolation contract has been exercised.
+- Daytona execution of an HTTP agent server inside the sandbox (starting a server and exposing a
+  reachable endpoint) is not implemented; the live checks cover sandbox lifecycle, file sync,
+  bounded command execution, destroy verification and Spectra adapter selection/cleanup.
 - Evals' own Postgres-backed store integration tests still require `EVALS_TEST_DATABASE_URL`;
   SQLite tests/migrations are covered locally, while the persistent Nexus server used local
   Postgres 17 above.

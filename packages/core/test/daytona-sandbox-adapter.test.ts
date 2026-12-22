@@ -31,7 +31,7 @@ async function startFakeDaytona(options: { failDelete?: boolean } = {}) {
     const method = req.method ?? "GET";
     const body = await readBody(req);
     res.setHeader("content-type", "application/json");
-    if (method === "POST" && url.pathname === "/sandboxes") {
+    if (method === "POST" && url.pathname === "/sandbox") {
       const parsed = body.length ? JSON.parse(body.toString("utf8")) : {};
       state.created.push(parsed);
       const id = `sbx-${state.sandboxes.size + 1}`;
@@ -40,7 +40,7 @@ async function startFakeDaytona(options: { failDelete?: boolean } = {}) {
       res.end(JSON.stringify({ id, state: "creating", desiredState: "started" }));
       return;
     }
-    const sandboxMatch = url.pathname.match(/^\/sandboxes\/([^/]+)$/);
+    const sandboxMatch = url.pathname.match(/^\/sandbox\/([^/]+)$/);
     if (sandboxMatch) {
       const id = decodeURIComponent(sandboxMatch[1]);
       if (method === "GET") {
@@ -60,7 +60,7 @@ async function startFakeDaytona(options: { failDelete?: boolean } = {}) {
         return;
       }
     }
-    const uploadMatch = url.pathname.match(/^\/toolbox\/([^/]+)\/files\/upload$/);
+    const uploadMatch = url.pathname.match(/^\/toolbox\/([^/]+)\/files\/upload-v2$/);
     if (method === "POST" && uploadMatch) {
       const id = decodeURIComponent(uploadMatch[1]);
       if (!state.sandboxes.has(id)) { res.statusCode = 404; res.end(JSON.stringify({ error: "sandbox missing" })); return; }
@@ -152,12 +152,12 @@ describe("Daytona cloud sandbox host adapter", () => {
       public: false,
       networkBlockAll: false,
       domainAllowList: "api.example.test,openrouter.ai",
-      cpu: 2,
-      memory: 2,
-      disk: 4,
       autoStopInterval: 2,
       autoDeleteInterval: 2,
     });
+    expect(fake.state.created[0]).not.toHaveProperty("cpu");
+    expect(fake.state.created[0]).not.toHaveProperty("memory");
+    expect(fake.state.created[0]).not.toHaveProperty("disk");
     expect(fake.state.created[0].env).toMatchObject({ EVALS_SCOPE_ID: "b".repeat(64), EVALS_ENVIRONMENT_ID: "env-dh" });
 
     const lease = {

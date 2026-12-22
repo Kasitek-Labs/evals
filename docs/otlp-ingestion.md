@@ -196,22 +196,30 @@ token, for example with OpenTelemetry environment variables:
 ```bash
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
 export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://127.0.0.1:4320/api/otlp/v1/traces"
-export OTEL_EXPORTER_OTLP_TRACES_HEADERS="authorization=Bearer ${EVALS_SCOPE_TOKEN}"
-# Run Agno AgentOS/agent with its OTLP tracing enabled and service name set.
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer ${EVALS_SCOPE_TOKEN}"
+export OTEL_SERVICE_NAME="agno-agentos"
+# Run Agno AgentOS/agent with its OTLP tracing enabled and an OTLP JSON exporter.
 ```
+
+Spectra's Agno ephemeral environment runner issues this short-lived scoped token per trial and
+injects the `OTEL_EXPORTER_OTLP_*` values as host-local lease runtime env when the runtime container
+is started; the token is never stored in leases or run evidence. Batch all spans for one agent run
+into one OTLP request (or merge carefully): Spectra stores the latest converted ATIF v2 evidence per
+trial scope.
 
 Use a dedicated test agent/account and isolated notes store; confirm the stored
 note independently after the run. The same ingestion path works for any
 OpenTelemetry-instrumented framework (LangGraph, etc.) without Nexus.
 
-**Live status:** the Agno runtime/package is not installed in the current
-environment and no hosted test account/credentials were available, so the
-live Agno AgentOS row in Kasitek-Labs/evals#143 remains open. The OTLP mapping
-and API are verified with sanitized OTLP fixtures in
-`packages/core/test/otlp.test.ts` and
-`packages/server/test/otlp-api.test.mjs`; the independent test-account
-read-back and Agno installation steps must be completed with authorized
-infrastructure.
+**Live status:** verified on 2026-12-22 with a real Agno 3.3.5 AgentOS container started by
+Spectra's ephemeral environment runner (`run 64ccdbbf-a9bf-4487-9b36-216b00d68e58`). The pinned
+`runtimeKind=agno` profile (`multiply` via `CalculatorTools`) was deployed through `/components`, the
+real `openai/gpt-4o-mini` trial computed `21 * 19 = 399`, and the runtime's OpenInference OTLP JSON
+spans were accepted with the per-trial bearer token. Spectra attached the converted ATIF v2 evidence
+(`model_calls: reported`, `tools: reported`, `tokens: reported`, `messages: reported`) and rendered the
+4-step trajectory; the lease cleaned up with no leaked containers/volumes/networks or secret values
+in evidence. The OTLP mapping and API remain covered by `packages/core/test/otlp.test.ts` and
+`packages/server/test/otlp-api.test.mjs`.
 
 ```bash
 pnpm build

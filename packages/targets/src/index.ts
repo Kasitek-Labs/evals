@@ -18,6 +18,7 @@ export * from "./template.js";
 export * from "./trajectory.js";
 export * from "./runtime-adapters.js";
 export * from "./runtime-target.js";
+export * from "./agno-agentos.js";
 
 export type TargetFactory = (config: TargetConfig) => TargetAdapter;
 

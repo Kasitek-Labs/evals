@@ -179,6 +179,8 @@ export interface EnvironmentPreparationRequest {
     maxCostUsd?: number;
   };
   scope: EnvironmentDerivedScope;
+  /** Host-local runtime env for this lease (for example per-trial OTLP correlation). Never persisted. */
+  runtimeEnv?: Record<string, string>;
   signal?: AbortSignal;
 }
 

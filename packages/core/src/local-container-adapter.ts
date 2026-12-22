@@ -91,6 +91,51 @@ export function normalizeRuntimeEnv(input: Record<string, string> | undefined): 
 }
 
 /**
+ * Non-portable runtime env supplied by the host for one trial lease (for
+ * example a per-trial OTLP correlation token or workspace-resolved provider
+ * credential). Values stay in process memory and are never persisted; only
+ * explicitly supported runtime keys are allowed.
+ */
+export const TRIAL_RUNTIME_ENV_ALLOWLIST = new Set([
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_PROTOCOL",
+  "OTEL_EXPORTER_OTLP_HEADERS",
+  "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+  "OTEL_EXPORTER_OTLP_TIMEOUT",
+  "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT",
+  "OTEL_SERVICE_NAME",
+  "OTEL_RESOURCE_ATTRIBUTES",
+  "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "OPENAI_ORG_ID",
+  "OPENROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "GROQ_API_KEY",
+  "AGNO_MODEL_ID",
+  "AGNO_MODEL_PROVIDER",
+  "AGNO_MODEL_BASE_URL",
+  "AGNO_MODEL_API_KEY",
+]);
+
+export function normalizeTrialRuntimeEnv(input: Record<string, string> | undefined): Array<[string, string]> {
+  if (!input) return [];
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (!TRIAL_RUNTIME_ENV_ALLOWLIST.has(key)) {
+      throw identityError(`trial runtime env key ${key} is not allowlisted`, "ENV_HOST_RUNTIME_ENV_INVALID");
+    }
+    if (typeof value !== "string" || !value.trim() || value.length > 4096 || /[\r\n\0]/.test(value)) {
+      throw identityError(`trial runtime env ${key} must be a bounded non-empty single-line string`, "ENV_HOST_RUNTIME_ENV_INVALID");
+    }
+    entries.push([key, value]);
+  }
+  return entries.sort(([a], [b]) => a.localeCompare(b));
+}
+
+/**
  * Parse and validate `EVALS_CONTAINER_RUNTIME_ENV` JSON from the host
  * environment. Malformed JSON, non-objects and unknown/secret values fail
  * closed before any container is provisioned.
@@ -505,6 +550,8 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
       if (!isValidDigest(postgresDigest)) {
         throw Object.assign(new Error("local container adapter requires a digest-pinned postgres image"), { code: "ENV_HOST_POSTGRES_DIGEST_REQUIRED" });
       }
+      const agnoRuntime = request.adapterId === "agno";
+      const trialRuntimeEnv = normalizeTrialRuntimeEnv(request.runtimeEnv);
       const postgresBase = this.options.postgresImage ?? "pgvector/pgvector:pg16";
       const pinnedPostgres = postgresBase.includes("@")
         ? (() => {
@@ -577,28 +624,44 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
       if (result.code !== 0) throw new Error(result.stderr || result.stdout || "postgres container start failed");
       await this.waitForPostgres(plan.postgresContainer, plan.databaseUser, plan.databaseName, signal);
 
-      add({ kind: "container", resourceId: plan.runtimeContainer, labels: { ...labels, "evals.role": "api" } });
+      add({ kind: "container", resourceId: plan.runtimeContainer, labels: { ...labels, "evals.role": "api", "evals.adapter": request.adapterId } });
       add({ kind: "port", resourceId: `127.0.0.1:${plan.runtimePort}`, labels });
+      const runtimeSpecEnv = agnoRuntime
+        ? [
+            "--env", `OS_SECURITY_KEY=${plan.apiKey}`,
+            "--env", "PORT=3100",
+            "--env", "AGNO_OS_PORT=3100",
+            "--env", `EVALS_SCOPE_ID=${request.scope.scopeId}`,
+            "--env", `EVALS_ENVIRONMENT_ID=${request.environmentId}`,
+            "--env", `EVALS_WORKSPACE_ID=${request.scope.workspaceId}`,
+            "--env", `EVALS_LEASE_ID=${request.lease.id}`,
+            "--env", "AGNO_DB_FILE=/workspace/agno_agentos.db",
+            "--env", `DATABASE_URL=postgres://${plan.databaseUser}:${plan.databasePassword}@postgres:5432/${plan.databaseName}`,
+          ]
+        : [
+            "--env", `SERVER_API_KEY=${plan.apiKey}`,
+            "--env", `UI_SESSION_SECRET=${plan.uiSessionSecret}`,
+            "--env", `SERVER_TENANT_ID=${plan.tenantId}`,
+            "--env", "SERVER_TENANT_NAME=Evals ephemeral runtime",
+            "--env", "SERVER_PRINCIPAL_ID=evals",
+            "--env", "SERVER_PRINCIPAL_ROLE=admin",
+            "--env", "REGISTRATION_MODE=closed",
+            "--env", `DATABASE_URL=postgres://${plan.databaseUser}:${plan.databasePassword}@postgres:5432/${plan.databaseName}`,
+            "--env", `EVALS_SCOPE_ID=${request.scope.scopeId}`,
+            "--env", `NEXUS_BUILD_DIGEST=${observedImageDigest}`,
+            "--env", "EVALS_NETWORK_POLICY=approved-only",
+            "--env", `PUBLIC_BASE_URL=http://127.0.0.1:${plan.runtimePort}`,
+          ];
+      const envArgs = [...runtimeSpecEnv, ...[...this.runtimeEnv, ...trialRuntimeEnv].flatMap(([key, value]) => ["--env", `${key}=${value}`])];
       result = await this.run([
         "run", "-d",
         "--name", plan.runtimeContainer,
-        ...labelsArgs({ ...labels, "evals.role": "api" }),
+        ...labelsArgs({ ...labels, "evals.role": "api", "evals.adapter": request.adapterId }),
         "--network", plan.network,
         "--network-alias", "api",
         "--publish", `127.0.0.1:${plan.runtimePort}:3100`,
-        "--env", `SERVER_API_KEY=${plan.apiKey}`,
-        "--env", `UI_SESSION_SECRET=${plan.uiSessionSecret}`,
-        "--env", `SERVER_TENANT_ID=${plan.tenantId}`,
-        "--env", "SERVER_TENANT_NAME=Evals ephemeral runtime",
-        "--env", "SERVER_PRINCIPAL_ID=evals",
-        "--env", "SERVER_PRINCIPAL_ROLE=admin",
-        "--env", "REGISTRATION_MODE=closed",
-        "--env", `DATABASE_URL=postgres://${plan.databaseUser}:${plan.databasePassword}@postgres:5432/${plan.databaseName}`,
-        "--env", `EVALS_SCOPE_ID=${request.scope.scopeId}`,
-        "--env", `NEXUS_BUILD_DIGEST=${observedImageDigest}`,
-        "--env", "EVALS_NETWORK_POLICY=approved-only",
-        "--env", `PUBLIC_BASE_URL=http://127.0.0.1:${plan.runtimePort}`,
-        ...this.runtimeEnv.flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+        ...(agnoRuntime ? ["--add-host", "host.containers.internal:host-gateway"] : []),
+        ...envArgs,
         "--volume", `${plan.filesVolume}:/workspace`,
         "--volume", `${plan.knowledgeVolume}:/knowledge`,
         "--memory", `${request.resourceLimits?.memoryMb ?? 512}m`,
@@ -677,10 +740,17 @@ export class LocalContainerHostAdapter implements EnvironmentHostAdapter {
       try {
         const health = await this.fetchImpl(new URL("/health", baseUrl), { method: "GET", signal: AbortSignal.timeout(2_000) });
         if (health.ok) {
+          const healthPayload = await health.json().catch(() => ({})) as Record<string, unknown>;
           const ready = await this.fetchImpl(new URL("/ready", baseUrl), { method: "GET", signal: AbortSignal.timeout(2_000) });
-          if (ready.ok) {
-            const payload = await ready.json().catch(() => ({})) as Record<string, unknown>;
-            const healthPayload = await health.json().catch(() => ({})) as Record<string, unknown>;
+          // Agno AgentOS exposes /health with { status: "ok" } and no Nexus
+          // /ready endpoint; its auth middleware answers unknown /ready routes
+          // with 401 instead of 404, so identify the health-only shape.
+          const agnoReady = !ready.ok
+            && healthPayload.status === "ok"
+            && healthPayload.buildDigest === undefined
+            && healthPayload.buildId === undefined;
+          if (ready.ok || agnoReady) {
+            const payload = ready.ok ? await ready.json().catch(() => ({})) as Record<string, unknown> : {};
             const buildDigest = typeof payload.buildDigest === "string"
               ? payload.buildDigest
               : typeof healthPayload.buildDigest === "string" ? healthPayload.buildDigest : undefined;

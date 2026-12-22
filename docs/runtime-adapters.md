@@ -124,6 +124,22 @@ options:
 
 Hosted Spectra exposes the same `codex` and `opencode` target kinds; they require an authorized local/private runner (or an ephemeral sandbox environment) and fail closed when no compatible runner is available.
 
+## Agno AgentOS target adapter
+
+`AgnoAgentOSClient` and `AgnoAgentOSTargetAdapter` (`packages/targets/src/agno-agentos.ts`)
+target the real Agno AgentOS REST surface rather than a generic `/v1/run` stub:
+
+- health checks read `/health` and list `/agents`; deployment reads/creates `/components/{id}`,
+  creates new published versions through `POST /components/{id}/configs`, and is idempotent when
+  the current config matches;
+- invocation sends multipart `POST /agents/{agentId}/runs` with `message`, `stream=false` and a
+  trial-scoped `session_id`, then maps final content, messages, `tools` calls/results and reported
+  metrics into the canonical `TrialExecution` contract with credential redaction and external
+  run/session correlation;
+- installation/execution works against any AgentOS base URL; Spectra's ephemeral Agno runner
+  deploys the pinned `runtimeKind=agno` profile, passes workspace provider credentials and a
+  per-trial OTLP scope token only as host-local container env, and cleans up the lease afterwards.
+
 ## Live matrix status
 
 Offline contract/fixture verification is implemented and covered by tests
@@ -144,6 +160,11 @@ a disposable workspace and an authorized host OpenRouter credential (not CI):
   reported `modified:greet.js` only, and produced native ATIF v2 documents
   (`spectra-opencode-native@1.0.0`, 4 projected steps, real read/edit/shell
   tool calls, reported cost/token usage).
+- **Agno 3.3.5 AgentOS** via hosted Spectra ephemeral environment: deployed a
+  pinned Agno profile through `/components`, executed `multiply` (`21 * 19 = 399`)
+  with a real model call and per-trial OTLP env, attached converted ATIF v2
+  evidence and a 4-step trajectory, and cleaned up the container/lease with no
+  secret leakage.
 
 Resumed Codex and interrupted/cancelled OpenCode live scenarios with authorized
 budgets remain opt-in and are not part of the automated suite.

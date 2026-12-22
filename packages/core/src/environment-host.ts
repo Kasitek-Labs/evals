@@ -74,6 +74,7 @@ export class EnvironmentHostManager {
   private readonly clock: () => string;
   private readonly defaultTtlMs: number;
   private readonly runnerId: string;
+  private readonly pinnedRunnerId?: string;
 
   constructor(options: EnvironmentHostManagerOptions) {
     this.store = options.store;
@@ -82,6 +83,7 @@ export class EnvironmentHostManager {
     this.defaultOwner = options.owner;
     this.clock = options.now ?? (() => new Date().toISOString());
     this.defaultTtlMs = options.leaseTtlMs ?? 60_000;
+    this.pinnedRunnerId = options.runnerId;
     this.runnerId = options.runnerId ?? "local-runner";
   }
 
@@ -118,7 +120,11 @@ export class EnvironmentHostManager {
         return { adapter, capabilities: undefined };
       }
     }));
-    const compatible = reports.filter((entry): entry is { adapter: EnvironmentHostAdapter; capabilities: EnvironmentHostCapabilityReport } =>
+    const pinnedReports = this.pinnedRunnerId
+      ? reports.filter((entry) => entry.capabilities?.runnerId === this.pinnedRunnerId)
+      : [];
+    const candidates = pinnedReports.length > 0 ? pinnedReports : reports;
+    const compatible = candidates.filter((entry): entry is { adapter: EnvironmentHostAdapter; capabilities: EnvironmentHostCapabilityReport } =>
       Boolean(entry.capabilities)
       && entry.capabilities!.available
       && entry.capabilities!.lifecycles.includes(lifecycle)
@@ -127,7 +133,7 @@ export class EnvironmentHostManager {
     if (compatible.length > 1) {
       throw new EnvironmentHostError(`multiple host adapters support lifecycle ${lifecycle} and runtime adapter ${adapterId}; pin the provider label`, "ENV_HOST_ADAPTER_AMBIGUOUS");
     }
-    const fallback = reports.find((entry) => entry.capabilities?.adapters.includes(adapterId));
+    const fallback = candidates.find((entry) => entry.capabilities?.adapters.includes(adapterId));
     if (fallback?.capabilities) return { adapter: fallback.adapter, capabilities: fallback.capabilities };
     throw new EnvironmentHostError(`no environment host adapter for lifecycle ${lifecycle} and runtime adapter ${adapterId}`, "ENV_HOST_ADAPTER_MISSING");
   }
@@ -349,6 +355,8 @@ export class EnvironmentHostManager {
     scope: EnvironmentDerivedScope;
     expectedBuildDigest?: string;
     expectedBuildId?: string;
+    /** Host-local runtime env for this lease (for example per-trial OTLP correlation). Never persisted. */
+    runtimeEnv?: Record<string, string>;
     signal?: AbortSignal;
   }): Promise<EnvironmentLeaseRecord> {
     const lease = await this.store.getEnvironmentLease(input.leaseId);
@@ -375,6 +383,7 @@ export class EnvironmentHostManager {
       ...(definition.policy?.allowedDestinations ? { allowedDestinations: definition.policy.allowedDestinations } : {}),
       ...(definition.resourceLimits ? { resourceLimits: definition.resourceLimits } : {}),
       scope: input.scope,
+      ...(input.runtimeEnv ? { runtimeEnv: { ...input.runtimeEnv } } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     };
     try {
