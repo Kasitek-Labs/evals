@@ -279,8 +279,11 @@ export class ProductTelemetryClient {
 }
 
 export {
+  sanitizeTelemetryError,
+  sanitizeTelemetryErrorText,
   sanitizeTelemetryEvent,
   sanitizeTelemetryProperties,
+  sanitizeTelemetryStack,
   telemetryNoticeText,
 } from "@kasitek/evals-contracts";
 export type { ProductTelemetryEvent, ProductTelemetryProduct, ProductTelemetryDeployment };

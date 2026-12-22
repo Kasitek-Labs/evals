@@ -1,6 +1,6 @@
 # Anonymous product telemetry
 
-KasiTek products send optional, privacy-first anonymous product telemetry so maintainers can understand release adoption and coarse feature usage. This system is separate from agent execution observability (ATIF trajectories, OpenTelemetry/OTLP traces and evaluation evidence) and must never share its endpoint, storage or consent setting.
+KasiTek products send optional, privacy-first anonymous product telemetry so maintainers can understand release adoption, feature usage, performance, and crash diagnostics. This system is separate from agent execution observability (ATIF trajectories, OpenTelemetry/OTLP traces and evaluation evidence) and must never share its endpoint, storage or consent setting.
 
 ## Status: client foundation, ingestion pending
 
@@ -11,17 +11,40 @@ The shared contract and client are in place. Ingestion is not deployed yet: the 
 Top-level fields: `schemaVersion` (`"1"`), `event` (lowercase coarse name matching `[a-z][a-z0-9_.-]{0,63}`), `installId` (random UUID generated locally per installation), `product` (`agent-server` | `evals-cli` | `spectra-api` | `nexus-api`), `version`, `runtime` (`os`, `arch`, `nodeVersion`), `deployment` (`managed` | `self-hosted` | `local` | `docker`) and `properties`.
 
 Allowed `properties` (unknown keys and out-of-enum values are stripped):
+
+### Coarse enums & feature flags
 - `adapter`: `nexus`, `codex`, `opencode`, `agno`, `http`, `fixture`, `agent-server`, `http-json`, `cli-process`, `model-direct`, `other`
 - `db`: `sqlite`, `postgres`, `memory`, `none`
 - `authMode`: `ory`, `oidc`, `api-key`, `local`, `none`
 - `command`: `run`, `serve`, `validate`, `inspect`, `replay`, `diff`, `plan`, `gate`, `profile`, `suite`, `target`, `export`, `import`, `capture`, `other`
 - `trialCountBucket`: `0`, `1-5`, `6-20`, `21-100`, `100+`
 - `toolCountBucket`: `0`, `1-5`, `6-20`, `21+`
+- `caseCountBucket`: `0`, `1-5`, `6-20`, `21-100`, `100+`
+- `repeatCountBucket`: `1`, `2-3`, `4-10`, `11+`
+- `durationBucket`: `<1s`, `1-5s`, `5-30s`, `30s-2m`, `2m+`
 - `providerType`: `openai`, `anthropic`, `openrouter`, `google`, `azure`, `ollama`, `openai-compatible`, `none`, `other`
+- `modelFamily`: `gpt-4`, `gpt-5`, `o-series`, `claude-3`, `claude-4`, `gemini-2`, `gemini-3`, `llama`, `deepseek`, `qwen`, `mistral`, `local`, `custom`, `other`
+- `ciProvider`: `github-actions`, `gitlab-ci`, `circleci`, `buildkite`, `jenkins`, `azure-pipelines`, `other`, `none`
+- `verdict`: `passing`, `failing`, `inconclusive`, `error`
 - `success`: boolean
 - `errorCode`: `invalid_input`, `configuration`, `network`, `timeout`, `provider`, `auth`, `rate_limit`, `unavailable`, `internal`, `unknown`
+- `errorStage`: `startup`, `config`, `adapter`, `model`, `tool`, `verifier`, `gate`, `db`, `network`, `unknown`
+- Feature flags (booleans): `usesMcp`, `usesApprovals`, `usesAtifV2`, `usesOtlp`, `usesGates`, `usesPrivateRunner`, `usesStreaming`
 
-Never collected: prompts, model outputs, tool arguments/results, agent/profile/workspace names, file paths, repository URLs, API keys/tokens, emails, account/workspace IDs, hostnames, raw IP addresses or any customer content.
+### Usage totals (numeric, optional)
+- `inputTokens`: non-negative integer
+- `outputTokens`: non-negative integer
+- `totalTokens`: non-negative integer
+- `costUsd`: non-negative finite number (rounded to 6 decimal places)
+
+### Scrubbed error diagnostics (optional)
+- `errorName`: safe error type identifier (e.g. `TypeError`)
+- `errorMessage`: truncated (<=300 chars) and scrubbed
+- `errorStack`: truncated (<=12 lines / 1500 chars) and scrubbed
+
+Before any `errorMessage` or `errorStack` leaves the process, the contract sanitizer automatically redacts Bearer tokens, JWTs, API key prefixes, `key=value` secrets, URLs (including hostnames/credentials/query strings), emails, and IPv4 addresses, and normalizes local filesystem paths to package-relative paths or `<path>/<basename>`.
+
+Never collected: prompts, model outputs, tool arguments/results, agent/profile/workspace names, raw local file paths, repository URLs, API keys/tokens, emails, account/workspace IDs, hostnames, raw IP addresses or any customer content.
 
 ## Opt-out and precedence
 
@@ -51,12 +74,12 @@ State defaults to the OS user state directory (`$XDG_STATE_HOME/kasitek/telemetr
 
 - Fire-and-forget `POST` with `content-type: application/json`; default timeout 1.5s; no retries, no queue, no disk spool. Network failures, non-2xx responses, redirects and timeouts are silent and never throw or block startup/shutdown.
 - `maybePrintNotice()` prints a one-time first-run disclosure when telemetry is active and an endpoint/debug mode is configured, including the exact opt-out commands.
-- Strict allowlist sanitization runs in the contract before any payload is written or sent.
+- Strict allowlist sanitization and error scrubbing run in the contract before any payload is written or sent.
 
 ## Example
 
 ```ts
-import { ProductTelemetryClient } from "@kasitek/evals-core";
+import { ProductTelemetryClient, sanitizeTelemetryError } from "@kasitek/evals-core";
 
 const telemetry = new ProductTelemetryClient({
   product: "evals-cli",
@@ -65,5 +88,17 @@ const telemetry = new ProductTelemetryClient({
   env: process.env,
 });
 await telemetry.maybePrintNotice();
-void telemetry.emit("eval.run.completed", { adapter: "nexus", trialCountBucket: "1-5", success: true });
+void telemetry.emit("eval.run.completed", {
+  adapter: "nexus",
+  modelFamily: "claude-4",
+  trialCountBucket: "1-5",
+  durationBucket: "5-30s",
+  usesAtifV2: true,
+  inputTokens: 1200,
+  outputTokens: 340,
+  totalTokens: 1540,
+  costUsd: 0.0042,
+  verdict: "passing",
+  success: true,
+});
 ```

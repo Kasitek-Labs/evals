@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  sanitizeTelemetryError,
   sanitizeTelemetryEvent,
   sanitizeTelemetryProperties,
   telemetryNoticeText,
@@ -103,6 +104,90 @@ describe("anonymous product telemetry contract", () => {
     expect(notice).toContain("KASITEK_TELEMETRY=0");
     expect(notice).toContain("DO_NOT_TRACK=1");
     expect(notice).not.toContain("workspace-1");
+  });
+
+  it("accepts allowlisted feature flags, buckets, and exact token/cost totals while rejecting invalid numbers", () => {
+    const props = sanitizeTelemetryProperties({
+      modelFamily: "claude-4",
+      durationBucket: "5-30s",
+      verdict: "passing",
+      errorStage: "adapter",
+      ciProvider: "github-actions",
+      caseCountBucket: "6-20",
+      repeatCountBucket: "2-3",
+      usesMcp: true,
+      usesApprovals: false,
+      usesAtifV2: true,
+      usesOtlp: true,
+      usesGates: true,
+      usesPrivateRunner: false,
+      usesStreaming: true,
+      inputTokens: 1234.4,
+      outputTokens: 567,
+      totalTokens: 1801,
+      costUsd: 0.012345678,
+    });
+    expect(props).toEqual({
+      modelFamily: "claude-4",
+      durationBucket: "5-30s",
+      verdict: "passing",
+      errorStage: "adapter",
+      ciProvider: "github-actions",
+      caseCountBucket: "6-20",
+      repeatCountBucket: "2-3",
+      usesMcp: true,
+      usesApprovals: false,
+      usesAtifV2: true,
+      usesOtlp: true,
+      usesGates: true,
+      usesPrivateRunner: false,
+      usesStreaming: true,
+      inputTokens: 1234,
+      outputTokens: 567,
+      totalTokens: 1801,
+      costUsd: 0.012346,
+    });
+
+    const invalid = sanitizeTelemetryProperties({
+      inputTokens: -5,
+      outputTokens: Number.NaN,
+      totalTokens: Number.POSITIVE_INFINITY,
+      costUsd: -0.01,
+      modelFamily: "ft:private-customer-model",
+    });
+    expect(invalid).toEqual({});
+  });
+
+  it("scrubs secrets, URLs, emails, IPs, and local paths from error messages and stack traces", () => {
+    const err = new TypeError(
+      "Request to https://user:pass@internal.acme.local:8443/v1/run?token=xyz failed with Bearer abc.def.ghi, key sk-proj-1234567890abcdef, api_key=mysecret123, email ops@acme.com, ip 10.24.0.8 at /Users/alice/private-repo/secret.ts",
+    );
+    err.stack = [
+      `TypeError: ${err.message}`,
+      "    at runAdapter (file:///home/enoch/aworkspace/kasitek-labs/evals/packages/core/src/runner.ts:42:10)",
+      "    at execute (C:\\Users\\alice\\secret-client\\index.ts:18:5)",
+      "    at Object.<anonymous> (/Users/alice/private-app/main.ts:9:1)",
+    ].join("\n");
+
+    const extracted = sanitizeTelemetryError(err);
+    expect(extracted.errorName).toBe("TypeError");
+    expect(extracted.errorMessage).toBeDefined();
+    expect(extracted.errorStack).toBeDefined();
+
+    const serialized = JSON.stringify(extracted);
+    expect(serialized).not.toContain("internal.acme.local");
+    expect(serialized).not.toContain("user:pass");
+    expect(serialized).not.toContain("abc.def.ghi");
+    expect(serialized).not.toContain("sk-proj-1234567890abcdef");
+    expect(serialized).not.toContain("mysecret123");
+    expect(serialized).not.toContain("ops@acme.com");
+    expect(serialized).not.toContain("10.24.0.8");
+    expect(serialized).not.toContain("/Users/alice");
+    expect(serialized).not.toContain("/home/enoch");
+    expect(serialized).not.toContain("C:\\\\Users\\\\alice");
+    expect(extracted.errorStack).toContain("packages/core/src/runner.ts:42:10");
+    expect(extracted.errorStack).toContain("<path>/index.ts:18:5");
+    expect(extracted.errorStack).toContain("<path>/main.ts:9:1");
   });
 });
 
