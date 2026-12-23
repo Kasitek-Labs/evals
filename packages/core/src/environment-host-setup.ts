@@ -89,6 +89,7 @@ export function createBuiltInEnvironmentHostAdapters(input: {
           ...(process.env.DAYTONA_TOOLBOX_URL?.trim() ? { toolboxBaseUrl: process.env.DAYTONA_TOOLBOX_URL.trim() } : {}),
           ...(process.env.DAYTONA_SNAPSHOT?.trim() ? { snapshot: process.env.DAYTONA_SNAPSHOT.trim() } : {}),
           ...(process.env.DAYTONA_ORGANIZATION_ID?.trim() ? { organizationId: process.env.DAYTONA_ORGANIZATION_ID.trim() } : {}),
+          ...(process.env.DAYTONA_USE_TIER_NETWORK_POLICY === "true" ? { useTierNetworkPolicy: true } : {}),
         }
       : undefined
   );

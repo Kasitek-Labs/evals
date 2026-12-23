@@ -36,6 +36,12 @@ export interface DaytonaSandboxAdapterOptions {
   /** Default network policy when the environment definition does not specify one. */
   defaultNetwork?: "none" | "approved-only";
   defaultAllowedDomains?: string[];
+  /**
+   * Omit sandbox-level domainAllowList for approved-only requests so Daytona
+   * Tier 1/2 accounts (which reject sandbox-level network overrides) can rely
+   * on their organization tier network policy while keeping networkBlockAll.
+   */
+  useTierNetworkPolicy?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => string;
 }
@@ -135,8 +141,14 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     return { status: response.status, ok: response.ok, payload };
   }
 
-  private async toolboxRequest(sandbox: DaytonaSandbox, path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<{ status: number; ok: boolean; payload: JsonObject }> {
-    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
+  private async toolboxRequest(
+    sandbox: DaytonaSandbox,
+    path: string,
+    init: RequestInit = {},
+    signal?: AbortSignal,
+    timeoutMs?: number,
+  ): Promise<{ status: number; ok: boolean; payload: JsonObject }> {
+    const timeout = AbortSignal.timeout(timeoutMs ?? this.requestTimeoutMs);
     const base = this.sandboxToolboxUrls.get(sandbox.id) ?? sandbox.toolboxProxyUrl ?? this.toolboxBaseUrl;
     let response: Response;
     try {
@@ -213,7 +225,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
         ...(snapshot ? { snapshot } : {}),
         public: false,
         networkBlockAll: network === "none",
-        ...(network === "approved-only"
+        ...(network === "approved-only" && !this.options.useTierNetworkPolicy
           ? { domainAllowList: allowedDestinations.join(",") }
           : {}),
         labels: {
@@ -243,8 +255,13 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       }),
     }, request.signal);
     if (!created.ok) {
+      const detail = JSON.stringify(created.payload).slice(0, 300);
+      const hint =
+        created.status === 400 && /domainAllowList/i.test(detail)
+          ? " (for Daytona Tier 1/2 accounts, set useTierNetworkPolicy: true / DAYTONA_USE_TIER_NETWORK_POLICY=true)"
+          : "";
       throw new DaytonaSandboxError(
-        `Daytona sandbox creation failed (HTTP ${created.status}): ${JSON.stringify(created.payload).slice(0, 300)}`,
+        `Daytona sandbox creation failed (HTTP ${created.status}): ${detail}${hint}`,
         "DAYTONA_CREATE_FAILED",
       );
     }
@@ -252,6 +269,20 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     if (!sandbox.id) throw new DaytonaSandboxError("Daytona did not return a sandbox id", "DAYTONA_RESPONSE_INVALID");
     if (sandbox.toolboxProxyUrl) this.sandboxToolboxUrls.set(sandbox.id, sandbox.toolboxProxyUrl);
     const ready = await this.waitReady(sandbox.id, request.signal);
+    if (ready.toolboxProxyUrl) this.sandboxToolboxUrls.set(ready.id, ready.toolboxProxyUrl);
+    const workdir = "/home/daytona/workspace";
+    const folder = await this.toolboxRequest(
+      ready,
+      `/files/folder?path=${encodeURIComponent(workdir)}&mode=0755`,
+      { method: "POST" },
+      request.signal,
+    );
+    if (!folder.ok && folder.status !== 409) {
+      throw new DaytonaSandboxError(
+        `Daytona workspace directory creation failed (HTTP ${folder.status}): ${JSON.stringify(folder.payload).slice(0, 300)}`,
+        "DAYTONA_WORKDIR_CREATE_FAILED",
+      );
+    }
     const labels = { "evals.role": "api", ...request.scope.labels };
     const resources: EnvironmentResourceRecord[] = [{
       id: randomUUID(),
@@ -265,7 +296,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       cleanupStatus: "pending",
     }];
     return {
-      endpoint: { workdir: "/home/daytona/workspace" },
+      endpoint: { workdir },
       resources,
       identity: {
         ...(request.runtimeDigest ? { buildDigest: request.runtimeDigest } : {}),
@@ -356,15 +387,21 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       Math.max(1, input.timeoutSeconds ?? this.defaultCommandTimeoutSeconds),
       this.maxCommandTimeoutSeconds,
     );
-    const response = await this.toolboxRequest({ id: input.sandboxId }, "/process/execute", {
-      method: "POST",
-      body: JSON.stringify({
-        command: input.command,
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-        ...(input.env ? { envs: input.env } : {}),
-        timeout: timeoutSeconds,
-      }),
-    }, input.signal);
+    const response = await this.toolboxRequest(
+      { id: input.sandboxId },
+      "/process/execute",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          command: input.command,
+          ...(input.cwd ? { cwd: input.cwd } : {}),
+          ...(input.env ? { envs: input.env } : {}),
+          timeout: timeoutSeconds,
+        }),
+      },
+      input.signal,
+      Math.max(this.requestTimeoutMs, (timeoutSeconds + 15) * 1000),
+    );
     if (response.status === 408 || /timeout/i.test(String(response.payload.error ?? response.payload.code ?? ""))) {
       return { exitCode: 124, stdout: String(response.payload.result ?? ""), stderr: String(response.payload.error ?? "command timed out"), timedOut: true };
     }

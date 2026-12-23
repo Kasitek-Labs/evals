@@ -52,6 +52,12 @@ async function startFakeDaytona() {
       res.end();
       return;
     }
+    const folderMatch = url.pathname.match(/^\/toolbox\/([^/]+)\/files\/folder$/);
+    if (folderMatch && req.method === "POST") {
+      res.statusCode = 201;
+      res.end();
+      return;
+    }
     res.statusCode = 404;
     res.end(JSON.stringify({ detail: `${req.method} ${url.pathname} not found` }));
   });

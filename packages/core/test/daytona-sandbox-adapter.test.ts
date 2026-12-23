@@ -21,6 +21,7 @@ async function startFakeDaytona(options: { failDelete?: boolean } = {}) {
   const state = {
     sandboxes: new Map<string, Record<string, unknown>>(),
     created: [] as any[],
+    folders: [] as Array<{ path: string; mode: string }>,
     uploads: [] as Array<{ path: string; body: string }>,
     commands: [] as any[],
     deletes: [] as string[],
@@ -59,6 +60,15 @@ async function startFakeDaytona(options: { failDelete?: boolean } = {}) {
         res.end();
         return;
       }
+    }
+    const folderMatch = url.pathname.match(/^\/toolbox\/([^/]+)\/files\/folder$/);
+    if (method === "POST" && folderMatch) {
+      const id = decodeURIComponent(folderMatch[1]);
+      if (!state.sandboxes.has(id)) { res.statusCode = 404; res.end(JSON.stringify({ error: "sandbox missing" })); return; }
+      state.folders.push({ path: url.searchParams.get("path") ?? "", mode: url.searchParams.get("mode") ?? "" });
+      res.statusCode = 201;
+      res.end();
+      return;
     }
     const uploadMatch = url.pathname.match(/^\/toolbox\/([^/]+)\/files\/upload-v2$/);
     if (method === "POST" && uploadMatch) {
@@ -147,6 +157,7 @@ describe("Daytona cloud sandbox host adapter", () => {
     expect(prepared.resources).toHaveLength(1);
     expect(prepared.resources[0]).toMatchObject({ kind: "container", resourceId: "sbx-1", owned: true, cleanupStatus: "pending", provider: "daytona" });
     expect(prepared.endpoint?.workdir).toBe("/home/daytona/workspace");
+    expect(fake.state.folders).toEqual([{ path: "/home/daytona/workspace", mode: "0755" }]);
     expect(fake.state.created).toHaveLength(1);
     expect(fake.state.created[0]).toMatchObject({
       snapshot: "daytona-small",
@@ -231,5 +242,24 @@ describe("Daytona cloud sandbox host adapter", () => {
     expect(fake.state.created).toHaveLength(1);
     expect(fake.state.created[0]).not.toHaveProperty("snapshot");
     expect(fake.state.created[0]).toMatchObject({ cpu: 2, memory: 2, disk: 4 });
+  });
+
+  it("omits domainAllowList when useTierNetworkPolicy is enabled while keeping networkBlockAll for none", async () => {
+    const fake = await startFakeDaytona();
+    const adapter = createDaytonaSandboxAdapter({
+      apiKey: "daytona-test-key",
+      apiBaseUrl: fake.apiBaseUrl,
+      toolboxBaseUrl: fake.toolboxBaseUrl,
+      snapshot: "daytona-small",
+      useTierNetworkPolicy: true,
+      pollIntervalMs: 5,
+    });
+    await adapter.prepare(request({ network: "approved-only", allowedDestinations: ["openrouter.ai"] }));
+    await adapter.prepare(request({ network: "none", allowedDestinations: [] }));
+    expect(fake.state.created).toHaveLength(2);
+    expect(fake.state.created[0]).toMatchObject({ networkBlockAll: false });
+    expect(fake.state.created[0]).not.toHaveProperty("domainAllowList");
+    expect(fake.state.created[1]).toMatchObject({ networkBlockAll: true });
+    expect(fake.state.created[1]).not.toHaveProperty("domainAllowList");
   });
 });
