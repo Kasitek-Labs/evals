@@ -264,6 +264,56 @@ describe("local container host adapter", () => {
       .not.toBe(second.resources.find((resource) => resource.kind === "network")?.resourceId);
   });
 
+  it("provisions an Agno runtime with loopback security key and per-trial OTLP/provider env", async () => {
+    const { adapter, calls } = adapterWith({
+      fetchImpl: (async (url: string | URL) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/health") {
+          return new Response(JSON.stringify({ status: "ok", instantiated_at: "2026-01-01T00:00:00Z" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+    const requestWithEnv = request({
+      adapterId: "agno",
+      runtimeRef: "ghcr.io/kasitek/evals-runtime:agent",
+      runtimeEnv: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4180/api/otlp/v1/traces",
+        OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer evals_otlp_v1.token.sig",
+        AGNO_MODEL_ID: "openai/gpt-4o-mini",
+        AGNO_MODEL_BASE_URL: "https://openrouter.ai/api/v1",
+        AGNO_MODEL_API_KEY: "sk-provider-secret-value",
+      },
+    });
+    const prepared = await adapter.prepare(requestWithEnv);
+    const runtimeArgs = calls.find((call) => call.args[0] === "run" && call.args.some((arg) => arg.startsWith("evals-api-")))?.args ?? [];
+    expect(runtimeArgs.some((arg) => arg.startsWith("OS_SECURITY_KEY=sk_eval_"))).toBe(true);
+    expect(runtimeArgs).toContain("PORT=3100");
+    expect(runtimeArgs).toContain("AGNO_OS_PORT=3100");
+    expect(runtimeArgs).toContain("OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4180/api/otlp/v1/traces");
+    expect(runtimeArgs).toContain("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer evals_otlp_v1.token.sig");
+    expect(runtimeArgs).toContain("AGNO_MODEL_ID=openai/gpt-4o-mini");
+    expect(runtimeArgs).toContain("AGNO_MODEL_API_KEY=sk-provider-secret-value");
+    expect(runtimeArgs.some((arg) => arg.startsWith("SERVER_API_KEY="))).toBe(false);
+    expect(runtimeArgs.some((arg) => arg.startsWith("NEXUS_BUILD_DIGEST="))).toBe(false);
+
+    const lease: EnvironmentLeaseRecord = {
+      ...request().lease,
+      endpoint: prepared.endpoint,
+      resources: prepared.resources,
+      identity: prepared.identity,
+    };
+    const observed = await adapter.checkReadiness({ lease, expectedBuildDigest: RUNTIME_DIGEST });
+    expect(observed.buildDigest).toBe(RUNTIME_DIGEST);
+    const credentials = await adapter.resolveCredentials({ lease });
+    expect(credentials.apiKey).toMatch(/^sk_eval_/);
+    expect(runtimeArgs).toContain(`OS_SECURITY_KEY=${credentials.apiKey}`);
+
+    await expect(adapter.prepare(request({ adapterId: "agno", runtimeEnv: { ARBITRARY_ENV: "x" } }))).rejects.toMatchObject({
+      code: "ENV_HOST_RUNTIME_ENV_INVALID",
+    });
+  });
+
   it("passes only allowlisted non-secret runtime config and rejects unsafe runtime env overrides", async () => {
     expect(() => normalizeRuntimeEnv({ MODEL_MODE: "deterministic" })).not.toThrow();
     expect(() => normalizeRuntimeEnv({ OPENAI_API_KEY: "sk-test" })).toThrow(/not allowlisted/);

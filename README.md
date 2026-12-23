@@ -7,7 +7,7 @@ Spectra runs versioned YAML or JSON suites against real agents, grades every tri
 ## Features
 
 - **Declarative suites:** Define multi-turn tasks, graders, scoring thresholds, and reference solutions in YAML or JSON.
-- **Multiple target adapters:** Evaluate agents via `agent-server`, `http-json`, `cli-process`, `model-direct`, or offline `fixture` replay.
+- **Multiple target adapters:** Evaluate agents via `agent-server`, `codex`, `opencode`, `http-json`, `cli-process`, `model-direct`, or offline `fixture` replay. Codex and OpenCode are first-class CLI runtime targets (no generic wrapper) that capture native ATIF v2 trajectories, isolated workspace diffs and independent verifier/test output; see `targets/codex.example.yaml` and `targets/opencode.example.yaml`.
 - **Portable evidence bundles:** Every run writes a self-contained bundle with manifests, suite snapshots, streamed `trials.jsonl`, summaries, and SHA-256 checksums. Native Nexus and Codex/OpenCode runtime captures also persist validated ATIF v2.0 event/consolidated documents with a versioned capture manifest; see [docs/trajectory-evidence.md](docs/trajectory-evidence.md), [docs/runtime-adapters.md](docs/runtime-adapters.md) and [docs/otlp-ingestion.md](docs/otlp-ingestion.md) for OTLP and non-Nexus HTTP imports.
 - **Regression gating:** Compare runs against baselines and fail CI with deterministic exit codes on regressions.
 - **Agent profiles & provider setup:** Apply declarative eval agent profiles and configure model providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, OpenCode, or custom endpoints) through the CLI or headless API.

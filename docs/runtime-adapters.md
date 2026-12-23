@@ -92,16 +92,82 @@ plus the versioned capture manifest and checksums described in
 [trajectory-evidence.md](trajectory-evidence.md). Raw secrets are redacted
 through the adapter's redaction callbacks before normalized evidence is built.
 
+## Running CLI runtime targets
+
+`evals run --target <file>` accepts `adapter: codex` and `adapter: opencode` directly. Both wrap the versioned runtime adapter contract with an isolated per-trial workspace, pinned CLI version check, redacted native ATIF v2 capture, workspace diff, test/verifier output and exit status in `TrialExecution.runtimeEvidence`:
+
+```yaml
+id: codex-example
+title: Local Codex CLI agent
+adapter: codex
+command: codex
+version: "0.179.0"
+timeoutMs: 180000
+```
+
+OpenCode is the same shape with `adapter: opencode` and `version: "2.6.3"`. Use `options.files` to seed a disposable workspace and `options.autoApprove` (OpenCode) or `options.resumeLast` / `options.resumeSessionId` (Codex) for runtime-specific controls. Secrets come from the host process environment or target `env`/`secrets` and are scrubbed from persisted evidence.
+
+Configure an independent verifier to run in the same isolated workspace after the agent exits (never through a shell, with a minimal environment, timeout, redacted output and nonzero-exit failure):
+
+```yaml
+options:
+  files:
+    src/app.ts: |
+      export const value = 1;
+  verifier:
+    command: node
+    args: ["--test"]
+    timeoutMs: 60000
+```
+
+`options.hostAuthSeed: true` copies host-local CLI auth/config files into the isolated workspace as pre-existing baseline files (so they are excluded from the workspace diff and removed with the workspace; `CODEX_HOST_AUTH_FILE` / `CODEX_HOST_CONFIG_FILE` and `OPENCODE_HOST_AUTH_FILE` / `OPENCODE_HOST_CONFIG_FILE` override the default paths).
+
+Hosted Spectra exposes the same `codex` and `opencode` target kinds; they require an authorized local/private runner (or an ephemeral sandbox environment) and fail closed when no compatible runner is available.
+
+## Agno AgentOS target adapter
+
+`AgnoAgentOSClient` and `AgnoAgentOSTargetAdapter` (`packages/targets/src/agno-agentos.ts`)
+target the real Agno AgentOS REST surface rather than a generic `/v1/run` stub:
+
+- health checks read `/health` and list `/agents`; deployment reads/creates `/components/{id}`,
+  creates new published versions through `POST /components/{id}/configs`, and is idempotent when
+  the current config matches;
+- invocation sends multipart `POST /agents/{agentId}/runs` with `message`, `stream=false` and a
+  trial-scoped `session_id`, then maps final content, messages, `tools` calls/results and reported
+  metrics into the canonical `TrialExecution` contract with credential redaction and external
+  run/session correlation;
+- installation/execution works against any AgentOS base URL; Spectra's ephemeral Agno runner
+  deploys the pinned `runtimeKind=agno` profile, passes workspace provider credentials and a
+  per-trial OTLP scope token only as host-local container env, and cleans up the lease afterwards.
+
 ## Live matrix status
 
 Offline contract/fixture verification is implemented and covered by tests
 (`packages/targets/test/codex-native.test.ts`,
-`opencode-native.test.ts`, `runtime-adapters.test.ts`). The live acceptance
-rows for Kasitek-Labs/evals#143 (real pinned binaries editing a disposable
-repository with real model inference, trusted test results, resumed Codex and
-interrupted OpenCode evidence with authorized budgets) still require an
-authorized test account/credential configuration and explicit budget; no paid
-provider call is made by the automated test suite.
+`opencode-native.test.ts`, `runtime-adapters.test.ts`, `runtime-target.test.ts`).
+No paid provider call is made by the automated test suite.
+
+On 2026-12-22 the runtime targets were also exercised live on a local host using
+a disposable workspace and an authorized host OpenRouter credential (not CI):
+
+- **Codex 0.179.0** via `evals run` and hosted Spectra (host auth/config seeded
+  as baseline files, `workspace-write` sandbox) edited `greet.js`, ran the
+  independent verifier (`exit 0`, captured stdout), reported a workspace diff
+  containing only `modified:greet.js`, and produced native ATIF v2 documents
+  (`spectra-codex-native@1.0.0`, 7 projected steps, 5 model calls, 6 tools).
+- **OpenCode 2.6.3** via `evals run` and hosted Spectra (isolated XDG/HOME,
+  `--auto`) edited `greet.js`, ran the same independent verifier (`exit 0`),
+  reported `modified:greet.js` only, and produced native ATIF v2 documents
+  (`spectra-opencode-native@1.0.0`, 4 projected steps, real read/edit/shell
+  tool calls, reported cost/token usage).
+- **Agno 3.3.5 AgentOS** via hosted Spectra ephemeral environment: deployed a
+  pinned Agno profile through `/components`, executed `multiply` (`21 * 19 = 399`)
+  with a real model call and per-trial OTLP env, attached converted ATIF v2
+  evidence and a 4-step trajectory, and cleaned up the container/lease with no
+  secret leakage.
+
+Resumed Codex and interrupted/cancelled OpenCode live scenarios with authorized
+budgets remain opt-in and are not part of the automated suite.
 
 ```bash
 pnpm build

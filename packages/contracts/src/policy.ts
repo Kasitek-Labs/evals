@@ -88,6 +88,8 @@ export function transportForAdapter(adapter: TargetConfig["adapter"]): TargetTra
     case "fixture":
       return "fixture";
     case "cli-process":
+    case "codex":
+    case "opencode":
       return "process";
     case "agent-server":
       return "agent-server";
@@ -110,6 +112,9 @@ export function destinationBindingForTarget(target: TargetConfig): string {
   }
   if (target.adapter === "cli-process") {
     return `command:${target.command ?? ""}`;
+  }
+  if (target.adapter === "codex" || target.adapter === "opencode") {
+    return `command:${target.command ?? target.adapter}`;
   }
   if (target.baseUrl) {
     try {

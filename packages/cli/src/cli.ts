@@ -2745,7 +2745,7 @@ async function runCommand(parsed: Parsed, telemetry: ProductTelemetryClient): Pr
       verdict: exitCode === 0 ? "passing" : "failing",
       success: exitCode === 0,
       usesGates: Boolean(has(parsed.flags, "fail-on-regression") || result.summary.hardGateViolations > 0),
-      usesAtifV2: targetConfig.adapter === "agent-server",
+      usesAtifV2: ["agent-server", "codex", "opencode"].includes(targetConfig.adapter),
       ciProvider: detectCiProvider(process.env),
       ...(result.summary.totalTokens !== undefined && Number.isFinite(result.summary.totalTokens)
         ? { totalTokens: result.summary.totalTokens }

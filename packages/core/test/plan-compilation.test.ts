@@ -92,7 +92,7 @@ function compile(suite: SuiteSpec, options: Parameters<typeof compilePlan>[2] = 
 
 describe("EVL-06 frozen plan compilation", () => {
   it("validates and compiles the legacy smoke, template and regression suites unchanged", async () => {
-    for (const rel of ["suites/smoke/smoke.yaml", "suites/templates/templates.yaml", "suites/kasitek-regression/kasitek-regression.yaml"]) {
+    for (const rel of ["suites/smoke/smoke.yaml", "suites/templates/templates.yaml", "suites/kasitek-regression/kasitek-regression.yaml", "suites/context-budget/context-budget.yaml"]) {
       const path = new URL(`../../../${rel}`, import.meta.url).pathname;
       const suite = await loadSuite(path);
       const first = compilePlan({ suite, suiteHash: "" }, capabilities, { now: "2026-12-15T00:00:00.000Z", targetId: "mock" });

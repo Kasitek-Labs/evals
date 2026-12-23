@@ -1,0 +1,14 @@
+id: agno-otlp-example
+title: Agno AgentOS (OTLP traces)
+# Use a connected Agno AgentOS HTTP endpoint and ingest its OTLP spans into
+# Spectra with the per-trial correlation token issued by the environment.
+adapter: http-json
+baseUrl: "${AGNO_AGENTOS_URL}"
+apiKey: "${AGNO_AGENTOS_KEY}"
+request:
+  method: POST
+  path: /agents/support/runs
+  bodyTemplate:
+    message: "{{input}}"
+response:
+  outputPath: content

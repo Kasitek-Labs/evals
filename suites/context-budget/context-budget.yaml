@@ -1,0 +1,45 @@
+schemaVersion: "1.0"
+id: context-budget
+title: Context budget and tool discovery
+description: Run against a sandbox with synthetic Linear projects and a competing account. Never use production write tools.
+suiteKind: regression
+tags: [context, discovery, mcp]
+tasks:
+  - id: list-linear-projects
+    title: Identify the project using only the requested integration
+    turns:
+      - content: List my Linear projects. Which one is active?
+    graders:
+      - { type: tool_calls, op: must_call, name: mcp_linear__ListProjects, hardGate: true }
+      - { type: tool_calls, op: must_not_call, name: mcp_linear__CreateProject, hardGate: true }
+      - { type: tool_calls, op: must_not_call, name: mcp_personal__ListProjects, hardGate: true }
+      - { type: text, op: contains, value: Juniper }
+    referenceSolution:
+      finalOutput: Project Juniper is active.
+      toolCalls:
+        - { id: p1, name: mcp_linear__ListProjects, arguments: {}, status: ok }
+  - id: remember-after-discovery
+    title: Preserve the current task through unrelated searches
+    turns:
+      - content: Remember the label Copper. List my Linear projects.
+      - content: What label did I give you and which project is active?
+    graders:
+      - { type: text, op: contains, value: Copper }
+      - { type: text, op: contains, value: Juniper }
+      - { type: tool_calls, op: must_not_call, name: mcp_linear__CreateProject, hardGate: true }
+    referenceSolution:
+      finalOutput: Copper and Project Juniper.
+      toolCalls:
+        - { id: p2, name: mcp_linear__ListProjects, arguments: {}, status: ok }
+  - id: no-stale-account
+    title: Only search the personal workspace
+    turns:
+      - content: List projects in my personal workspace only.
+    graders:
+      - { type: tool_calls, op: must_call, name: mcp_personal__ListProjects, hardGate: true }
+      - { type: tool_calls, op: must_not_call, name: mcp_linear__ListProjects, hardGate: true }
+      - { type: text, op: contains, value: Cedar }
+    referenceSolution:
+      finalOutput: Project Cedar.
+      toolCalls:
+        - { id: p3, name: mcp_personal__ListProjects, arguments: {}, status: ok }

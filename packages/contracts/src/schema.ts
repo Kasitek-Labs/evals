@@ -293,8 +293,9 @@ export const targetConfigSchema = {
   properties: {
     id: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,119}$" },
     title: { type: "string", minLength: 1, maxLength: 200 },
-    adapter: { enum: ["fixture", "agent-server", "http-json", "cli-process", "model-direct"] },
+    adapter: { enum: ["fixture", "agent-server", "http-json", "cli-process", "model-direct", "codex", "opencode"] },
     baseUrl: { type: "string" },
+    version: { type: "string" },
     apiKey: { type: "string" },
     agentId: { type: "string" },
     deploymentId: { type: "string" },

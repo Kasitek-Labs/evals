@@ -58,6 +58,9 @@ export function validateTargetConfig(raw: unknown): TargetConfig {
   if (config.adapter === "model-direct" && (!config.model || !config.provider)) {
     throw new TargetConfigError("model-direct requires model and provider");
   }
+  if ((config.adapter === "codex" || config.adapter === "opencode") && config.version !== undefined && !config.version.trim()) {
+    throw new TargetConfigError(`${config.adapter} version pin must be a non-empty string when provided`);
+  }
   return config;
 }
 

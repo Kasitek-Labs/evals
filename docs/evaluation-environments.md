@@ -16,6 +16,12 @@ executable shell text.
 > rehearsals are opt-in and remain unverified until run on hosts with the required images, engines
 > and test accounts; see [Limits and unverified items](#limits-and-unverified-items).
 
+## Cloud sandboxes
+
+`DaytonaSandboxHostAdapter` (in `@kasitek/evals-core` / re-exported through `@kasitek/evals-host`) provisions ephemeral Daytona sandboxes behind the same host-adapter contract. It creates a sandbox through the current `/sandbox` API with the environment's network policy (`networkBlockAll` for `none`, `domainAllowList` for `approved-only`), auto-delete timeouts, omits resource sizing when a snapshot is pinned (Daytona rejects both together), syncs workspace files through the toolbox `/files/upload-v2` endpoint, executes bounded commands through `/process/execute` using the sandbox's `toolboxProxyUrl` when returned, and verifies sandbox destruction (`DELETE /sandbox/{id}` then a 404 or destroyed state) before reporting cleanup complete. Failed destroy verification fails closed so the host manager quarantines the lease.
+
+Configure it explicitly through `createBuiltInEnvironmentHostAdapters({ daytona: { apiKey, ... } })` / `createBuiltInEnvironmentHostManager`, or with host environment variables `DAYTONA_API_KEY`, `DAYTONA_API_URL`, `DAYTONA_TOOLBOX_URL`, `DAYTONA_SNAPSHOT` and `DAYTONA_ORGANIZATION_ID`. Managed ephemeral capabilities are wired to the Daytona adapter rather than the local container adapter; Spectra's ephemeral runner selects it for the pinned runner id when the host capability placement is `managed`.
+
 ## Lifecycles
 
 | Lifecycle | Meaning | Required fields |
@@ -126,7 +132,7 @@ Example capability file:
       "resetModes": ["none", "fresh", "verified-reset"],
       "approvedImages": ["sha256:1111111111111111"],
       "approvedRuntimeRefs": ["ghcr.io/kasitek/evals-runtime:agent"],
-      "postgresImage": "postgres:16-alpine",
+      "postgresImage": "pgvector/pgvector:pg16",
       "postgresImageDigest": "sha256:2222222222222222",
       "approvedConnections": ["conn-crm-test"],
       "availableSecretRefs": ["vault:test-api-key"],
@@ -535,6 +541,16 @@ and grading use the same normalized `TrialExecution` and redacted `RuntimeEviden
   sends the versioned invocation payload (`protocolVersion`, `scopeId`, `taskId`, turns, cwd, network),
   redacts outputs/tool calls, enforces timeout/cost limits, supports cancellation and marks unavailable
   observations explicitly.
+- **`AgnoAgentOSClient` and `AgnoAgentOSTargetAdapter`** (`packages/targets/src/agno-agentos.ts`) —
+  deploy and execute stored Agno AgentOS components through the real API: health, `/components`
+  create/config-version/PATCH flows with idempotent published configs, and multipart
+  `POST /agents/{id}/runs` requests (`message`, `stream=false`, `session_id`). Responses map final
+  content, transcript messages, tool calls with args/results, reported token/cost metrics, external
+  run/session ids and redacted errors. Spectra's Agno ephemeral environment runner uses this client to
+  deploy a pinned Agno profile and execute trials; workspace-resolved provider credentials and the
+  short-lived per-trial OTLP scope token are passed only as host-local lease runtime env (never stored
+  in definitions, leases or evidence). Connected/persistent Agno server execution still fails closed
+  until a server-side reset capability exists.
 - **`NexusAgentServerRuntimeAdapter`** — wraps the existing agent-server target adapter with isolated
   workspace and evidence semantics.
 
@@ -659,26 +675,61 @@ The server loads host files from `.runtime/host-capabilities.json` and `.runtime
 
 ## Limits and unverified items
 
-The following remain fail-closed or unverified until exercised on real infrastructure; the issue
-definition-of-done items that depend on them are left unchecked:
+The automated suites remain hermetic and make no paid provider calls. In addition to those suites,
+the following live checks were exercised on 2026-12-22 on a local development host with local Podman,
+a local Nexus Agent Server image, a persistent test-only Nexus server (Postgres 17 + pgvector,
+`NEXUS_EVALUATION_TEST_CAPABILITIES=true`) and an authorized host OpenRouter credential:
 
-- Real container rehearsal and local source builds were not run against a real approved runtime image
-  in the development environment used for this change (Docker daemon unavailable; Podman present but
-  no approved evals runtime image/credentials). The script and adapter fail closed on missing
-  digest/config.
-- Postgres-backed store integration tests require `EVALS_TEST_DATABASE_URL` (not set in this
-  environment); SQLite tests and migrations are covered locally.
-- Live test accounts (model provider, API-key tool, OAuth MCP server), real external writes/cleanup
-  receipts and paid inference are not exercised by deterministic tests. Use approved test accounts and
-  dedicated test projects/inboxes; cleanup failures quarantine the account and block release.
-- Hosted Spectra UI/workflows, sign-in, private runner pairing and browser journeys live in `kastek`
-  #119 and are not verified here; evals-side host protocol tests cover negotiation, lease, quota,
-  secret-reference redaction, cancellation and fencing.
-- Live Codex/OpenCode binaries, real Agno/HTTP agents and real Nexus image smoke tests are not run
-  here; adapter conformance tests use deterministic command/HTTP doubles and mark unavailable
-  observations explicitly.
-- Persistent-server workflows are implemented and unit/API-tested against a loopback Nexus-compatible
-  test server; a live persistent Nexus run and the DB-backed `0068` migration integration require an
-  approved Nexus runtime image and `DATABASE_URL` PostgreSQL instance (not available in the
-  development environment). Nexus test-scope server tests skip the DB cases without `DATABASE_URL`.
+- **Live ephemeral Nexus + Agent Profile:** hosted Spectra created an ephemeral environment and
+  pinned Nexus profile revision, leased an isolated Podman runtime + per-lease Postgres, deployed the
+  profile, ran a real `openai/gpt-4o-mini` trial that invoked the `calculate` tool (`19 * 23 = 437`),
+  captured native ATIF v2 evidence, released/cleaned the lease and left zero Podman
+  containers/volumes/networks. The run detail UI rendered the environment provenance and 3-step
+  native ATIF v2 trajectory.
+- **Live persistent Nexus staging + regression:** profiles r1 (`ALPHA`) and r2 (`BETA`) were deployed
+  to the persistent test server with verified reset between trials (`resetStatus: "reset"`,
+  `cleanupStatus: "cleaned"`, no active quarantines). Baseline comparison reported 1 regressed case
+  (`ALPHA` -> `BETA`) and rendered in `Compare & regressions`.
+- **Live Codex 0.179.0 and OpenCode 2.6.3:** both standalone runtimes executed real coding tasks in
+  isolated workspaces through `evals run` and hosted Spectra, produced native ATIF v2 trajectories
+  with real tool calls, modified only `greet.js` in workspace diff, and passed an independent
+  `node verify.mjs` verifier whose exit code/output was captured and rendered. Host auth/config seed
+  files remained baseline files and were excluded from diffs.
+- **Live Agno 3.3.5 AgentOS + OTLP through Spectra's environment worker:** a real Agno AgentOS
+  container (Agno 3.3.5, OpenInference instrumentation, OTLP JSON exporter) was leased as an
+  ephemeral environment, had the pinned `runtimeKind=agno` profile deployed through `/components`,
+  and ran real `openai/gpt-4o-mini` trials. The final run (`64ccdbbf-a9bf-4487-9b36-216b00d68e58`)
+  invoked the `multiply` tool (`21 * 19 = 399`), exported 4 OTLP spans with the per-trial bearer
+  token into `trial_otlp`, produced ATIF v2 converted evidence and a 4-step trajectory rendered in
+  Spectra, released the lease with `cleanupStatus: "cleaned"`, left zero Podman
+  containers/volumes/networks or quarantines, and persisted neither the provider key nor the OTLP
+  token. An earlier live run (`366d0f3d-b20d-42d8-9ab3-5e2ee3923b01`) had exposed the OTLP
+  multi-flush overwrite issue fixed by emitting one buffered batch per request.
+- **Live Daytona cloud sandbox:** against a real Daytona account/API key, `DaytonaSandboxHostAdapter`
+  created a `daytona-small` sandbox through `/sandbox`, uploaded a workspace file through the
+  toolbox `/files/upload-v2`, executed `cat`/`uname` through `/process/execute`, and verified
+  destroy (delete + 404); the Spectra managed host capability (`daytona-live-runner`) selected the
+  Daytona adapter for an ephemeral environment (`8ad5942b-53e9-4b73-b01c-8f5151fad5fe`), created a
+  real sandbox and cleaned the lease/quarantine state, leaving the Daytona sandbox list empty. Server
+  environments fail closed after provisioning because Daytona returns a sandbox workdir rather than
+  an HTTP server endpoint.
+
+Still unverified or fail-closed, and intentionally not claimed as live-tested:
+
+- Connected and persistent Agno AgentOS execution is implemented at the installer/client level only;
+  the Spectra worker fails closed for persistent Agno environments that lack a verified-reset
+  capability, and no Agno server-side reset/namespace isolation contract has been exercised.
+- Daytona execution of an HTTP agent server inside the sandbox (starting a server and exposing a
+  reachable endpoint) is not implemented; the live checks cover sandbox lifecycle, file sync,
+  bounded command execution, destroy verification and Spectra adapter selection/cleanup.
+- Evals' own Postgres-backed store integration tests still require `EVALS_TEST_DATABASE_URL`;
+  SQLite tests/migrations are covered locally, while the persistent Nexus server used local
+  Postgres 17 above.
+- Real external test accounts (API-key tools, OAuth MCP servers), external write/cleanup receipts and
+  paid inference budgets remain opt-in; cleanup failures quarantine the account/lease and block
+  release.
+- Hosted private-runner pairing/browser journeys and Modal cloud sandboxes are out of scope for this
+  note; evals-side host protocol tests cover negotiation, leases, quotas, redaction, cancellation and
+  fencing.
+- Resumed Codex sessions and intentionally interrupted OpenCode captures remain opt-in live checks.
 

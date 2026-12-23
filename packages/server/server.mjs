@@ -42,9 +42,11 @@ const TARGET_ADAPTER_CAPABILITIES = {
   "http-json": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true, outcomeState: true },
   "cli-process": { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: true, approvals: false, cost: true },
   "model-direct": { transcript: true, toolCalls: false, multiTurn: true, mcpEndpoint: false, approvals: false, cost: true },
+  codex: { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: false, approvals: false, cost: true },
+  opencode: { transcript: true, toolCalls: true, multiTurn: true, mcpEndpoint: false, approvals: false, cost: true },
 };
 const TARGET_CONFIG_KEYS = new Set([
-  "id", "title", "adapter", "baseUrl", "apiKey", "agentId", "deploymentId", "model", "provider",
+  "id", "title", "adapter", "baseUrl", "version", "apiKey", "agentId", "deploymentId", "model", "provider",
   "command", "args", "cwd", "env", "headers", "request", "response", "timeoutMs", "pricing",
   "secrets", "options", "mode", "transports", "effectClasses", "destinationBinding",
 ]);
@@ -65,7 +67,7 @@ function normalizeTargetPayload(input) {
     return { error: "title is required" };
   }
   if (!Object.prototype.hasOwnProperty.call(TARGET_ADAPTER_CAPABILITIES, config.adapter)) {
-    return { error: "adapter must be fixture, agent-server, http-json, cli-process, or model-direct" };
+    return { error: "adapter must be fixture, agent-server, http-json, cli-process, model-direct, codex, or opencode" };
   }
   if (["agent-server", "http-json", "model-direct"].includes(config.adapter) && !config.baseUrl) {
     return { error: `${config.adapter} requires baseUrl` };

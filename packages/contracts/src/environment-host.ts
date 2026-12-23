@@ -167,6 +167,9 @@ export interface EnvironmentPreparationRequest {
   runtimeDigest?: string;
   connectionRef?: string;
   resetMode: EnvironmentResetMode;
+  /** Portable network policy resolved from the environment definition. */
+  network?: "none" | "approved-only";
+  allowedDestinations?: string[];
   resourceLimits?: {
     cpu?: number;
     memoryMb?: number;
@@ -176,6 +179,8 @@ export interface EnvironmentPreparationRequest {
     maxCostUsd?: number;
   };
   scope: EnvironmentDerivedScope;
+  /** Host-local runtime env for this lease (for example per-trial OTLP correlation). Never persisted. */
+  runtimeEnv?: Record<string, string>;
   signal?: AbortSignal;
 }
 
