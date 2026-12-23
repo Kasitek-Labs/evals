@@ -140,6 +140,7 @@ describe("Daytona cloud sandbox host adapter", () => {
     });
     const discovered = await adapter.discover();
     expect(discovered).toMatchObject({ placement: "managed", available: true, lifecycles: ["ephemeral"], runnerId: "daytona-ci" });
+    expect(discovered.adapters).toEqual(["codex", "opencode"]);
     expect(discovered.capabilities).toEqual(expect.arrayContaining(["container", "file-sync", "network-allowlist", "timeout-cap", "cost-cap", "verified-destroy"]));
 
     const prepared = await adapter.prepare(request());
@@ -213,5 +214,22 @@ describe("Daytona cloud sandbox host adapter", () => {
     expect(cleanup.failures.join(" ")).toMatch(/delete failed|destroy could not be verified/);
     expect(cleanup.resources[0]?.cleanupStatus).toBe("failed");
     expect(cleanup.resources[0]?.lastError).toMatch(/delete failed|destroy could not be verified/);
+  });
+
+  it("sends explicit resource limits when no snapshot or runtimeRef is provided", async () => {
+    const fake = await startFakeDaytona();
+    const adapter = createDaytonaSandboxAdapter({
+      apiKey: "daytona-test-key",
+      apiBaseUrl: fake.apiBaseUrl,
+      toolboxBaseUrl: fake.toolboxBaseUrl,
+      pollIntervalMs: 5,
+    });
+    await adapter.prepare(request({
+      runtimeRef: undefined,
+      resourceLimits: { cpu: 2, memoryMb: 2048, diskMb: 4096, timeoutSeconds: 120 },
+    }));
+    expect(fake.state.created).toHaveLength(1);
+    expect(fake.state.created[0]).not.toHaveProperty("snapshot");
+    expect(fake.state.created[0]).toMatchObject({ cpu: 2, memory: 2, disk: 4 });
   });
 });

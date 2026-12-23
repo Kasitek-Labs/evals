@@ -6,7 +6,11 @@ import type {
 import { ConnectedEnvironmentHostAdapter } from "./connected-environment-adapter.js";
 import { EnvironmentHostManager } from "./environment-host.js";
 import { LocalContainerHostAdapter } from "./local-container-adapter.js";
-import { DaytonaSandboxHostAdapter, type DaytonaSandboxAdapterOptions } from "./daytona-sandbox-adapter.js";
+import {
+  DAYTONA_SUPPORTED_ADAPTERS,
+  DaytonaSandboxHostAdapter,
+  type DaytonaSandboxAdapterOptions,
+} from "./daytona-sandbox-adapter.js";
 import type { EvalStore } from "./store/types.js";
 
 /**
@@ -89,13 +93,16 @@ export function createBuiltInEnvironmentHostAdapters(input: {
       : undefined
   );
   if (daytonaOptions) {
+    const supportedSet = new Set<string>(DAYTONA_SUPPORTED_ADAPTERS);
     for (const capability of managedEphemeralCapabilities) {
+      const capabilityAdapters = daytonaOptions.adapters ?? capability.adapters.filter((id) => supportedSet.has(id));
+      if (capabilityAdapters.length === 0) continue;
       const snapshot = daytonaOptions.snapshot
         ?? (capability.approvedRuntimeRefs?.length === 1 ? capability.approvedRuntimeRefs[0] : undefined);
       adapters.push(new DaytonaSandboxHostAdapter({
         ...daytonaOptions,
         runnerId: daytonaOptions.runnerId ?? capability.runnerId,
-        adapters: daytonaOptions.adapters ?? capability.adapters,
+        adapters: capabilityAdapters,
         ...(snapshot ? { snapshot } : {}),
       }));
     }

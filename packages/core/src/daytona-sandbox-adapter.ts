@@ -50,6 +50,13 @@ interface DaytonaSandbox {
 const DEFAULT_API_BASE = "https://app.daytona.io/api";
 const DEFAULT_TOOLBOX_BASE = "https://proxy.app.daytona.io/toolbox";
 
+/**
+ * Adapters that execute inside a Daytona sandbox via file sync and toolbox commands.
+ * Server-hosted runtimes (nexus-agent-server, agno) require an HTTP endpoint and are
+ * intentionally excluded until a preview-URL/endpoint contract exists.
+ */
+export const DAYTONA_SUPPORTED_ADAPTERS = ["codex", "opencode"] as const;
+
 function safeLabelValue(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
 }
@@ -159,7 +166,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     return {
       runnerId: this.options.runnerId ?? "daytona-cloud",
       placement: "managed",
-      adapters: this.options.adapters ?? ["nexus-agent-server", "codex", "opencode", "agno"],
+      adapters: this.options.adapters ?? [...DAYTONA_SUPPORTED_ADAPTERS],
       lifecycles: ["ephemeral"],
       capabilities: ["container", "file-sync", "network-allowlist", "timeout-cap", "cost-cap", "verified-destroy"],
       available: true,
@@ -182,7 +189,11 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
     if (request.runtimeDigest && !isValidDigest(request.runtimeDigest)) {
       throw new DaytonaSandboxError("requested runtimeDigest is not an immutable sha256 digest", "DAYTONA_DIGEST_INVALID");
     }
-    const snapshot = this.options.snapshot ?? request.runtimeRef ?? "daytona-small";
+    const hasExplicitResources =
+      request.resourceLimits?.cpu !== undefined ||
+      request.resourceLimits?.memoryMb !== undefined ||
+      request.resourceLimits?.diskMb !== undefined;
+    const snapshot = this.options.snapshot ?? request.runtimeRef ?? (hasExplicitResources ? undefined : "daytona-small");
     if (this.options.snapshot && request.runtimeRef && request.runtimeRef !== this.options.snapshot) {
       throw new DaytonaSandboxError(`requested runtime ${request.runtimeRef} does not match approved Daytona snapshot ${this.options.snapshot}`, "DAYTONA_SNAPSHOT_UNAPPROVED");
     }
@@ -199,7 +210,7 @@ export class DaytonaSandboxHostAdapter implements EnvironmentHostAdapter {
       method: "POST",
       body: JSON.stringify({
         name: `evals-${safeLabelValue(request.scope.scopeId).slice(0, 24)}-${randomUUID().slice(0, 8)}`,
-        snapshot,
+        ...(snapshot ? { snapshot } : {}),
         public: false,
         networkBlockAll: network === "none",
         ...(network === "approved-only"

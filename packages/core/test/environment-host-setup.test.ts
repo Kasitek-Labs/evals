@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { EvaluationEnvironmentRecord, EvaluationHostCapability } from "@kasitek/evals-contracts";
 import { SqliteEvalStore } from "../src/store/sqlite.js";
 import { saveEvaluationEnvironment } from "../src/evaluation-environments.js";
-import { createBuiltInEnvironmentHostManager } from "../src/environment-host-setup.js";
+import { createBuiltInEnvironmentHostAdapters, createBuiltInEnvironmentHostManager } from "../src/environment-host-setup.js";
 import { deriveEnvironmentScope } from "../src/environment-scope.js";
 
 const servers: Server[] = [];
@@ -143,6 +143,55 @@ describe("built-in environment host setup", () => {
     const released = await manager.release({ leaseId: prepared.id, owner: "tester", epoch: prepared.leaseEpoch });
     expect(released.lease.cleanupStatus).toBe("cleaned");
     expect(fake.state.sandboxes.size).toBe(0);
+    await store.close();
+  });
+
+  it("excludes HTTP server adapters (agno, nexus-agent-server) from Daytona discovery", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "evals-host-setup-filter-"));
+    dirs.push(dir);
+    const store = new SqliteEvalStore({ path: join(dir, "evals.db") });
+    await store.init();
+    const serverOnlyAdapters = createBuiltInEnvironmentHostAdapters({
+      store,
+      workspaceId: "ws-test",
+      actor: "tester",
+      capabilities: [{
+        runnerId: "daytona-server-only",
+        placement: "managed",
+        workspaceId: "ws-test",
+        lifecycles: ["ephemeral"],
+        adapters: ["agno", "nexus-agent-server"],
+        capabilities: ["container", "file-sync", "verified-destroy"],
+        available: true,
+        resetModes: ["fresh"],
+        approvedRuntimeRefs: ["daytona-small"],
+      }],
+      bindings: [],
+      daytona: { apiKey: "daytona-test-key" },
+    });
+    expect(serverOnlyAdapters.some((adapter) => adapter.provider === "daytona")).toBe(false);
+
+    const mixedAdapters = createBuiltInEnvironmentHostAdapters({
+      store,
+      workspaceId: "ws-test",
+      actor: "tester",
+      capabilities: [{
+        runnerId: "daytona-mixed",
+        placement: "managed",
+        workspaceId: "ws-test",
+        lifecycles: ["ephemeral"],
+        adapters: ["agno", "nexus-agent-server", "codex", "opencode"],
+        capabilities: ["container", "file-sync", "verified-destroy"],
+        available: true,
+        resetModes: ["fresh"],
+        approvedRuntimeRefs: ["daytona-small"],
+      }],
+      bindings: [],
+      daytona: { apiKey: "daytona-test-key" },
+    });
+    const daytona = mixedAdapters.find((adapter) => adapter.provider === "daytona");
+    expect(daytona).toBeDefined();
+    expect((await daytona!.discover()).adapters).toEqual(["codex", "opencode"]);
     await store.close();
   });
 });
