@@ -13,7 +13,7 @@ environments  targets
 
 - `@kasitek/evals-contracts` — public types and JSON schemas. No runtime dependencies.
 - `@kasitek/evals-core` — suite loading, validation, redaction, grading, scoring, statistics, Run Bundles, runner, comparison.
-- `@kasitek/evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp`.
+- `@kasitek/evals-environments` — per-trial environment providers: `none`, `temp-dir`, `mock-http`, `mock-mcp` (stash tools by default, plus an opt-in synthetic Linear projects fixture; see [Mock MCP synthetic Linear fixture](mock-mcp-fixtures.md)).
 - `@kasitek/evals-targets` — target adapters: fixture, HTTP JSON, KasiTek Server, CLI process, model direct.
 - `@kasitek/evals-cli` — the `evals` binary.
 - `@kasitek/evals-server` (`packages/server`) — headless HTTP API served by `evals serve`; no browser assets, redirects or SPA fallback.

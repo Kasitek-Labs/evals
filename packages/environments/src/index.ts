@@ -12,6 +12,7 @@ export * from "./none.js";
 export * from "./temp-dir.js";
 export * from "./mock-http.js";
 export * from "./mock-mcp.js";
+export * from "./synthetic-linear.js";
 
 export class EnvironmentRegistry {
   private readonly providers = new Map<string, EnvironmentProvider>();

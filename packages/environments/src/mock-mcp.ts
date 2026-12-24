@@ -1,6 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ServerTeardown, closeOnAbort } from "./server-teardown.js";
+import {
+  SYNTHETIC_LINEAR_LIST_PROJECTS_TOOL,
+  callSyntheticLinearListProjects,
+  createSyntheticLinearRuntime,
+  parseSyntheticLinearSeed,
+  syntheticLinearSourceSnapshot,
+  type SyntheticLinearRuntime,
+} from "./synthetic-linear.js";
 import type {
   EnvironmentHandle,
   EnvironmentOutcome,
@@ -81,6 +89,8 @@ const TOOLS = [
   },
 ] as const;
 
+const SYNTHETIC_LINEAR_TOOL_NAME = String(SYNTHETIC_LINEAR_LIST_PROJECTS_TOOL.name);
+
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
@@ -107,6 +117,18 @@ function errorResult(message: string): { content: Array<{ type: "text"; text: st
 
 function okResult(value: unknown): { content: Array<{ type: "text"; text: string }>; isError: false } {
   return { content: [{ type: "text", text: JSON.stringify(value) }], isError: false };
+}
+
+function okStructuredResult(value: unknown): {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent: JsonValue;
+  isError: false;
+} {
+  return {
+    content: [{ type: "text", text: JSON.stringify(value) }],
+    structuredContent: structuredClone(value) as JsonValue,
+    isError: false,
+  };
 }
 
 type IdFactory = (kind: "project" | "item" | "todo") => string;
@@ -184,7 +206,12 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
   readonly kind = "mock-mcp" as const;
 
   async prepare(context: EnvironmentPrepareContext): Promise<EnvironmentHandle> {
-    const seed = (context.environment.seed ?? {}) as Partial<MockState>;
+    const rawSeed = (context.environment.seed ?? {}) as JsonObject;
+    const syntheticLinearConfig = parseSyntheticLinearSeed(rawSeed);
+    const syntheticLinear = syntheticLinearConfig
+      ? createSyntheticLinearRuntime(syntheticLinearConfig)
+      : undefined;
+    const seed = rawSeed as unknown as Partial<MockState>;
     const state: MockState = {
       projects: clone(seed.projects ?? []),
       items: clone(seed.items ?? []),
@@ -236,15 +263,27 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
         return;
       }
       if (message.method === "tools/list") {
-        reply({ tools: TOOLS });
+        reply({
+          tools: syntheticLinear
+            ? [...TOOLS, SYNTHETIC_LINEAR_LIST_PROJECTS_TOOL]
+            : [...TOOLS],
+        });
         return;
       }
       if (message.method === "tools/call") {
         const params = message.params ?? {};
         const name = String(params.name ?? "");
         const args = (params.arguments ?? {}) as Record<string, unknown>;
-        const knownTool = (TOOLS as readonly { name: string }[]).some((tool) => tool.name === name);
-        const outcome = executeTool(state, name, args, nextId);
+        const knownStashTool = (TOOLS as readonly { name: string }[]).some((tool) => tool.name === name);
+        const knownSyntheticLinearTool =
+          syntheticLinear !== undefined && name === SYNTHETIC_LINEAR_TOOL_NAME;
+        const knownTool = knownStashTool || knownSyntheticLinearTool;
+        let outcome: { result: unknown; isError: boolean };
+        if (knownSyntheticLinearTool && syntheticLinear !== undefined) {
+          outcome = callSyntheticLinearListProjects(syntheticLinear, args as JsonObject);
+        } else {
+          outcome = executeTool(state, name, args, nextId);
+        }
         if (!knownTool) {
           unexpectedCalls.push({ toolName: name, arguments: structuredClone(args) as JsonObject });
         }
@@ -258,7 +297,13 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
           ...(knownTool ? {} : { unexpected: true }),
           committed: knownTool && !outcome.isError,
         });
-        reply(outcome.isError ? errorResult(String(outcome.result)) : okResult(outcome.result));
+        reply(
+          outcome.isError
+            ? errorResult(String(outcome.result))
+            : knownSyntheticLinearTool
+              ? okStructuredResult(outcome.result)
+              : okResult(outcome.result),
+        );
         return;
       }
       unexpectedCalls.push({ method: message.method });
@@ -302,6 +347,7 @@ export class MockMcpEnvironmentProvider implements EnvironmentProvider {
         return {
           state: {
             ...clone(state),
+            ...(syntheticLinear ? { source: syntheticLinearSourceSnapshot(syntheticLinear) } : {}),
             toolCallCount: sideEffects.length,
             unexpectedCallCount: unexpectedCalls.length,
             unexpectedCalls: structuredClone(unexpectedCalls),
