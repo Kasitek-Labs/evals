@@ -1,0 +1,11 @@
+{
+  "packages": [
+    "packages/contracts",
+    "packages/core",
+    "packages/environments",
+    "packages/targets",
+    "packages/host",
+    "packages/server",
+    "packages/cli"
+  ]
+}

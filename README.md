@@ -212,6 +212,7 @@ Spectra includes optional, privacy-first anonymous product telemetry to measure 
 - [Secure server pairing](docs/server-pairing.md)
 - [Regression plans and controlled comparisons](docs/regression-plans.md)
 - [Evaluation environments](docs/evaluation-environments.md)
+- [Release and consumer updates](docs/releasing.md)
 - [Run results](results/README.md)
 - [Security policy](SECURITY.md)
 
