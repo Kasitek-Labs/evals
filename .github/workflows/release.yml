@@ -5,31 +5,117 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag to publish (for example v0.2.0)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
-  verify:
+  validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.tag }}
+      release_sha: ${{ steps.source.outputs.sha }}
+      release_version: ${{ steps.metadata.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Resolve release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "Release tag must look like vX.Y.Z; received '${TAG}'" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG"
+
+      - name: Check out tagged release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Verify checked-out commit is the tagged source
+        id: source
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+          SHA="$(git rev-parse HEAD)"
+          TAG_SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          if [ "$SHA" != "$TAG_SHA" ]; then
+            echo "Checked-out commit ${SHA} does not match tag ${TAG} (${TAG_SHA})" >&2
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Validated tagged source ${TAG} at ${SHA}"
+
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm verify
 
-  github-release:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+      - name: Validate release inventory, tag, versions, dependencies, and changelog
+        id: metadata
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/release.mjs validate --tag "$TAG" | tee release-validation.json
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Validated ${TAG} for public package version ${VERSION} at ${GITHUB_SHA}"
+
+      - name: Reuse existing CI evidence for the exact release commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          SHA: ${{ steps.source.outputs.sha }}
+        run: node scripts/check-release-ci.mjs --sha "$SHA" --tag "$TAG" --dispatch-missing
+
+  pack:
+    needs: validate
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out validated tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.release_tag }}
+          fetch-depth: 0
+      - name: Verify checkout matches validated commit
+        env:
+          EXPECTED_SHA: ${{ needs.validate.outputs.release_sha }}
+          TAG: ${{ needs.validate.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          test "$ACTUAL_SHA" = "$(git rev-parse "refs/tags/${TAG}^{commit}")"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -37,48 +123,70 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Pack workspace tarballs
-        run: |
-          mkdir -p release-artifacts
-          for dir in packages/contracts packages/core packages/environments packages/targets packages/server packages/cli; do
-            (cd "$dir" && pnpm pack --pack-destination ../../release-artifacts)
-          done
-          (cd release-artifacts && sha256sum *.tgz > SHA256SUMS.txt)
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Pack each public package once and verify packed declarations
+        env:
+          TAG: ${{ needs.validate.outputs.release_tag }}
+        run: node scripts/release.mjs pack --tag "$TAG" --out release-artifacts
+      - name: Run clean host import and CLI fixture smoke from packed artifacts
+        run: node scripts/check-release-artifacts.mjs --dir release-artifacts
+      - uses: actions/upload-artifact@v4
         with:
-          generate_release_notes: true
-          files: |
-            release-artifacts/*.tgz
-            release-artifacts/SHA256SUMS.txt
+          name: release-artifacts-${{ needs.validate.outputs.release_sha }}
+          path: release-artifacts/
+          retention-days: 14
+          if-no-files-found: error
 
   publish-npm:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [validate, pack]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - name: Check out validated tag for release tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.release_tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: Publish @kasitek/evals-* packages in topological order
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts-${{ needs.validate.outputs.release_sha }}
+          path: release-artifacts
+      - name: Publish packed tarballs in dependency order
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ needs.validate.outputs.release_tag }}
         run: |
-          for pkg in packages/contracts packages/core packages/environments packages/targets packages/server packages/cli; do
-            NAME=$(node -p "require('./${pkg}/package.json').name")
-            VERSION=$(node -p "require('./${pkg}/package.json').version")
-            if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
-              echo "${NAME}@${VERSION} is already published on npm; skipping."
-            else
-              pnpm --filter "${NAME}" publish --access public --provenance --no-git-checks
-            fi
-          done
+          set -euo pipefail
+          echo "Publishing validated tagged source ${TAG} at ${{ needs.validate.outputs.release_sha }}"
+          node scripts/release.mjs publish --tag "$TAG" --dir release-artifacts
+
+  github-release:
+    needs: [validate, pack, publish-npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts-${{ needs.validate.outputs.release_sha }}
+          path: release-artifacts
+      - name: Verify existing tarball checksums
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          sha256sum -c SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.validate.outputs.release_tag }}
+          name: ${{ needs.validate.outputs.release_tag }}
+          body_path: release-artifacts/RELEASE_NOTES.md
+          files: |
+            release-artifacts/*.tgz
+            release-artifacts/SHA256SUMS.txt
