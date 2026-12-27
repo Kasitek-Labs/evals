@@ -19,6 +19,8 @@ export interface EvalsServerOptions {
 export interface StartEvalsServerOptions extends EvalsServerOptions {
   port?: number;
   host?: string;
+  fetchImpl?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface CapabilityDiscovery {
@@ -55,6 +57,37 @@ export interface PairingCreatedCode {
   publicJwk: Record<string, unknown>;
 }
 
+export interface SpectraEnrollmentInspection {
+  enrollmentId: string;
+  product: "spectra";
+  issuer: string;
+  workspaceId: string;
+  workspaceName: string;
+  name: string;
+  expectedServerUrl: string | null;
+  requestedPermissions: string[];
+  expiresAt: string;
+  approvalUrl: string;
+}
+
+export interface SpectraEnrollmentResult {
+  enrollmentId: string;
+  status: "awaiting_confirmation";
+  product: "spectra";
+  issuer: string;
+  workspaceId: string;
+  workspaceName: string;
+  name: string;
+  serverId: string;
+  serverName: string;
+  serverUrl: string;
+  keyThumbprint: string;
+  approvedPermissions: string[];
+  requestedPermissions: string[];
+  approvalUrl: string;
+  expiresAt: string;
+}
+
 export interface PairingStatus {
   schemaVersion: string;
   enabled: boolean;
@@ -72,6 +105,17 @@ export interface PairingStatus {
     expiresAt: string;
     usedAt: string | null;
     revokedAt: string | null;
+  }>;
+  pendingEnrollments?: Array<{
+    enrollmentId: string;
+    issuer: string;
+    workspaceId: string;
+    serverUrl: string;
+    approvedPermissions: string[];
+    expiresAt: string;
+    claimedAt: string | null;
+    consumedAt: string | null;
+    pairingId: string | null;
   }>;
   pairings: Array<{
     pairingId: string;
@@ -91,6 +135,7 @@ export interface PairingStatus {
     revokedAt: string | null;
     revokedReason: string | null;
     lastUsedAt: string | null;
+    enrollmentId?: string;
   }>;
 }
 
@@ -110,6 +155,22 @@ export function createPairingContext(root: string, options?: Record<string, unkn
 export function claimPairing(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function authenticatePairingRequest(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
 export function identifyPairingServer(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function inspectSpectraEnrollment(options: { issuer: string; token: string; fetchImpl?: typeof fetch; now?: string | Date }): Promise<SpectraEnrollmentInspection>;
+export function enrollWithSpectra(
+  root: string,
+  input: {
+    issuer: string;
+    token: string;
+    permissions?: string | string[];
+    serverUrl?: string;
+    serverName?: string;
+    fetchImpl?: typeof fetch;
+    now?: string | Date;
+    serverVersion?: string;
+    env?: NodeJS.ProcessEnv;
+  },
+  deps?: { fetchImpl?: typeof fetch; now?: string | Date; serverVersion?: string; env?: NodeJS.ProcessEnv },
+): Promise<SpectraEnrollmentResult>;
 export function pairingStatus(root: string): Promise<PairingStatus>;
 export function revokeLocalPairing(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function revokePendingPairingCode(root: string, options?: Record<string, unknown>): Promise<Record<string, unknown>>;

@@ -327,6 +327,7 @@ function usage(): string {
   evals health --target <file> [--json]
   evals serve [--port 4320] [--host 127.0.0.1] [--data-dir DIR] [--public-url URL]
   evals pairing init --issuer URL --workspace ID --permissions read,run[,write,manage] [--ttl SECONDS] [--server-url URL] [--data-dir DIR] [--json]
+  evals pairing enroll --issuer URL [--permissions read,run[,write,manage]] [--server-url URL] [--name NAME] [--data-dir DIR] [--token-stdin] [--yes] [--json]
   evals pairing status [--data-dir DIR] [--json]
   evals pairing revoke <pairingId> [--reason TEXT] [--data-dir DIR] [--json]
   evals pairing revoke-code <codeId> [--data-dir DIR] [--json]
@@ -2979,10 +2980,84 @@ async function healthCommand(parsed: Parsed): Promise<number> {
   return result.ok ? 0 : 1;
 }
 
+async function readEnrollmentTokenFromStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+  }
+  const token = Buffer.concat(chunks).toString("utf8").trim();
+  if (!token) throw new CliError("enrollment token read from stdin is empty", 2);
+  return token;
+}
+
+async function promptHiddenEnrollmentToken(): Promise<string> {
+  if (!process.stdin.isTTY) {
+    throw new CliError("enrollment token required: pass --token-stdin or set EVALS_ENROLL_TOKEN", 2);
+  }
+  const stdin = process.stdin;
+  const stderr = process.stderr;
+  stderr.write("Enrollment token: ");
+  const wasRaw = Boolean(stdin.isRaw);
+  stdin.setRawMode?.(true);
+  stdin.resume();
+  return await new Promise<string>((resolveToken, rejectToken) => {
+    let value = "";
+    const finish = (err?: Error) => {
+      stdin.off("data", onData);
+      stdin.setRawMode?.(wasRaw);
+      stdin.pause();
+      stderr.write("\n");
+      if (err) rejectToken(err);
+      else resolveToken(value.trim());
+    };
+    const onData = (buffer: Buffer | string) => {
+      const text = buffer.toString("utf8");
+      for (const ch of text) {
+        if (ch === "\u0003") {
+          finish(new CliError("enrollment cancelled", 130));
+          return;
+        }
+        if (ch === "\r" || ch === "\n") {
+          if (!value.trim()) {
+            finish(new CliError("enrollment token is empty", 2));
+            return;
+          }
+          finish();
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          value = value.slice(0, -1);
+          continue;
+        }
+        value += ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
+async function confirmEnrollmentPrompt(): Promise<boolean> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = (await rl.question("Proceed with enrollment? [y/N] ")).trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
+}
+
+function scrubEnrollmentSecret(message: string, token: string): string {
+  let text = String(message ?? "");
+  if (token) text = text.split(token).join("[redacted]");
+  return text.replace(/spe_[A-Za-z0-9._~-]+/g, "[redacted]");
+}
+
 async function pairingCommand(parsed: Parsed): Promise<number> {
   const action = parsed.positionals[0] ?? "status";
   const root = resolve(flag(parsed.flags, "data-dir") ?? process.env.EVALS_DATA_DIR ?? process.cwd());
   const server = await import("@kasitek/evals-server");
+  let enrollmentToken = "";
   try {
     if (action === "init") {
       const issuer = flag(parsed.flags, "issuer");
@@ -3013,6 +3088,65 @@ async function pairingCommand(parsed: Parsed): Promise<number> {
       }
       return 0;
     }
+    if (action === "enroll") {
+      const issuer = flag(parsed.flags, "issuer") ?? process.env.EVALS_ENROLL_ISSUER?.trim();
+      if (!issuer) throw new CliError("pairing enroll requires --issuer URL", 2);
+      const tokenStdin = has(parsed.flags, "token-stdin");
+      const envToken = process.env.EVALS_ENROLL_TOKEN?.trim();
+      enrollmentToken = tokenStdin
+        ? await readEnrollmentTokenFromStdin()
+        : envToken
+          ? envToken
+          : await promptHiddenEnrollmentToken();
+      const status = await server.pairingStatus(root);
+      const serverUrl = flag(parsed.flags, "server-url") ?? status.publicUrl ?? process.env.EVALS_PUBLIC_URL?.trim();
+      if (!serverUrl) {
+        throw new server.PairingError(400, "SERVER_URL_REQUIRED", "A reachable server URL is required (pass --server-url or set EVALS_PUBLIC_URL)");
+      }
+      const inspected = await server.inspectSpectraEnrollment({ issuer, token: enrollmentToken });
+      const permissionsFlag = flag(parsed.flags, "permissions");
+      const approvedPermissions = server.normalizePairingPermissions(permissionsFlag ?? inspected.requestedPermissions);
+      const serverName = flag(parsed.flags, "name") ?? flag(parsed.flags, "server-name");
+      if (!jsonMode(parsed.flags)) {
+        console.log(`product: ${inspected.product}`);
+        console.log(`workspace: ${inspected.workspaceName} (${inspected.workspaceId})`);
+        if (inspected.name) console.log(`requested name: ${inspected.name}`);
+        console.log(`requested permissions: ${inspected.requestedPermissions.join(", ")}`);
+        console.log(`approved permissions: ${approvedPermissions.join(", ")}`);
+        console.log(`server URL: ${serverUrl}`);
+        console.log(`expires: ${inspected.expiresAt}`);
+      }
+      if (!has(parsed.flags, "yes")) {
+        if (!process.stdin.isTTY) {
+          throw new CliError("pairing enroll requires --yes in non-interactive mode", 2);
+        }
+        const confirmed = await confirmEnrollmentPrompt();
+        if (!confirmed) {
+          if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: false, error: { code: "ENROLLMENT_CANCELLED", message: "Enrollment cancelled" } }));
+          else console.error("enrollment cancelled");
+          return 1;
+        }
+      }
+      const result = await server.enrollWithSpectra(root, {
+        issuer,
+        token: enrollmentToken,
+        permissions: approvedPermissions,
+        serverUrl,
+        ...(serverName ? { serverName } : {}),
+        serverVersion: server.SERVER_VERSION,
+      });
+      if (jsonMode(parsed.flags)) {
+        console.log(JSON.stringify({ ok: true, data: result }));
+      } else {
+        console.log(`enrolled ${result.serverName} (${result.serverId}) for ${result.workspaceName} (${result.workspaceId})`);
+        console.log(`status: ${result.status}`);
+        console.log(`permissions: ${result.approvedPermissions.join(", ")}`);
+        console.log(`server URL: ${result.serverUrl}`);
+        console.log(`expires: ${result.expiresAt}`);
+        console.log(`approve in Spectra: ${result.approvalUrl}`);
+      }
+      return 0;
+    }
     if (action === "status" || action === "list") {
       const result = await server.pairingStatus(root);
       if (jsonMode(parsed.flags)) {
@@ -3023,6 +3157,13 @@ async function pairingCommand(parsed: Parsed): Promise<number> {
         console.log(`pending codes: ${result.pendingCodes.length}`);
         for (const entry of result.pendingCodes) {
           console.log(`  ${entry.id}  ${entry.usedAt ? "used" : entry.revokedAt ? "revoked" : "pending"}  expires ${entry.expiresAt}  workspace ${entry.workspaceId}  permissions ${entry.permissions.join(",")}`);
+        }
+        const pendingEnrollments = result.pendingEnrollments ?? [];
+        if (pendingEnrollments.length > 0) {
+          console.log(`pending enrollments: ${pendingEnrollments.length}`);
+          for (const entry of pendingEnrollments) {
+            console.log(`  ${entry.enrollmentId}  ${entry.consumedAt ? "consumed" : "awaiting_confirmation"}  expires ${entry.expiresAt}  workspace ${entry.workspaceId}  permissions ${entry.approvedPermissions.join(",")}`);
+          }
         }
         console.log(`pairings: ${result.pairings.length}`);
         for (const entry of result.pairings) {
@@ -3060,13 +3201,17 @@ async function pairingCommand(parsed: Parsed): Promise<number> {
       }
       return 0;
     }
-    throw new CliError("usage: evals pairing init|status|revoke|revoke-code|rotate-key", 2);
+    throw new CliError("usage: evals pairing init|enroll|status|revoke|revoke-code|rotate-key", 2);
   } catch (error) {
     if (error instanceof Error && error.name === "PairingError") {
       const status = error as Error & { code?: string; statusCode?: number };
-      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: false, error: { code: status.code ?? "PAIRING_ERROR", message: error.message } }));
-      else console.error(error.message);
+      const message = scrubEnrollmentSecret(error.message, enrollmentToken);
+      if (jsonMode(parsed.flags)) console.log(JSON.stringify({ ok: false, error: { code: status.code ?? "PAIRING_ERROR", message } }));
+      else console.error(message);
       return 1;
+    }
+    if (error instanceof Error && enrollmentToken) {
+      error.message = scrubEnrollmentSecret(error.message, enrollmentToken);
     }
     throw error;
   }

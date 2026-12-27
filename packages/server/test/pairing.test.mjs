@@ -16,9 +16,12 @@ import {
 import {
   createEvalsServer,
   createPairingCode,
+  enrollWithSpectra,
+  inspectSpectraEnrollment,
   pairingStatus,
   revokeLocalPairing,
   rotateServerIdentityKey,
+  startEvalsServer,
 } from "../server.mjs";
 
 const cleanups = [];
@@ -691,5 +694,493 @@ describe("evaluation server pairing", () => {
     const proxied = await jsonFetch(`${baseUrl}/api/suites`, { headers: { authorization: `DPoP ${accessToken}`, dpop: proof } });
     expect(proxied.response.status).toBe(200);
     await rm(root, { recursive: true, force: true });
+  });
+});
+
+async function startEnrollmentIssuer(options = {}) {
+  const key = await makeKey();
+  const kid = options.kid ?? "enroll-issuer-1";
+  const enrollments = new Map();
+  const calls = { discovery: 0, jwks: 0, inspect: 0, claim: 0, lastClaimJwt: null, lastClaimBody: null };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    const parsedBody = rawBody ? JSON.parse(rawBody) : {};
+
+    if (url.pathname === "/.well-known/spectra-server-pairing") {
+      calls.discovery += 1;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        issuer: issuer.origin,
+        jwks_uri: `${issuer.origin}/.well-known/spectra-server-pairing/jwks`,
+        ...(options.discoveryProduct !== undefined ? { product: options.discoveryProduct } : { product: "spectra" }),
+        ...(options.omitEnrollmentDiscovery
+          ? {}
+          : {
+              enrollment_protocol_version: options.enrollmentProtocolVersion ?? "1.0",
+              enrollment_inspect_url: `${issuer.origin}/api/server-enrollments/inspect`,
+              enrollment_claim_url: `${issuer.origin}/api/server-enrollments/claim`,
+              enrollment_token_ttl_seconds: options.enrollmentTokenTtlSeconds ?? 300,
+            }),
+      }));
+      return;
+    }
+    if (url.pathname === "/.well-known/spectra-server-pairing/jwks") {
+      calls.jwks += 1;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ keys: [{ kty: "EC", crv: "P-256", x: key.publicJwk.x, y: key.publicJwk.y, kid, alg: "ES256", use: "sig" }] }));
+      return;
+    }
+    if (url.pathname === "/api/server-enrollments/inspect" && request.method === "POST") {
+      calls.inspect += 1;
+      const entry = enrollments.get(parsedBody.token);
+      if (!entry) {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { code: "ENROLLMENT_INVALID", message: `bad token ${parsedBody.token}` } }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        enrollmentId: entry.enrollmentId,
+        product: entry.product,
+        issuer: issuer.origin,
+        workspaceId: entry.workspaceId,
+        workspaceName: entry.workspaceName,
+        name: entry.name,
+        expectedServerUrl: entry.expectedServerUrl,
+        requestedPermissions: entry.requestedPermissions,
+        expiresAt: entry.expiresAt,
+        approvalUrl: `${issuer.origin}/servers?enrollment=${entry.enrollmentId}`,
+      }));
+      return;
+    }
+    if (url.pathname === "/api/server-enrollments/claim" && request.method === "POST") {
+      calls.claim += 1;
+      calls.lastClaimBody = parsedBody;
+      calls.lastClaimJwt = parsedBody.claimJwt;
+      const entry = enrollments.get(parsedBody.token);
+      if (!entry) {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { code: "ENROLLMENT_INVALID", message: `unknown ${parsedBody.token}` } }));
+        return;
+      }
+      entry.status = "awaiting_confirmation";
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        enrollmentId: entry.enrollmentId,
+        status: "awaiting_confirmation",
+        approvalUrl: `${issuer.origin}/servers?enrollment=${entry.enrollmentId}`,
+        expiresAt: entry.expiresAt,
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const issuer = {
+    origin: `http://127.0.0.1:${address.port}`,
+    key,
+    kid,
+    calls,
+    addEnrollment(overrides = {}) {
+      const token = overrides.token ?? `spe_${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      const entry = {
+        token,
+        enrollmentId: overrides.enrollmentId ?? randomUUID(),
+        product: overrides.product ?? "spectra",
+        workspaceId: overrides.workspaceId ?? "11111111-1111-4111-8111-111111111111",
+        workspaceName: overrides.workspaceName ?? "Acme Spectra",
+        name: overrides.name ?? "Local Eval Server",
+        expectedServerUrl: overrides.expectedServerUrl ?? null,
+        requestedPermissions: overrides.requestedPermissions ?? ["read", "run"],
+        expiresAt: overrides.expiresAt ?? new Date(Date.now() + 300_000).toISOString(),
+      };
+      enrollments.set(token, entry);
+      return entry;
+    },
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+  cleanups.push(() => issuer.close());
+  return issuer;
+}
+
+describe("cloud-initiated Spectra server enrollment", () => {
+  it("advertises enrollment capabilities on /api/pairing/identity while preserving existing fields", async () => {
+    const { root, baseUrl } = await startEvalsRoot();
+    const before = await jsonFetch(`${baseUrl}/api/pairing/identity`);
+    expect(before.response.status).toBe(200);
+    expect(before.body).toMatchObject({
+      protocolVersion: "1.0",
+      enabled: false,
+      pairingEnabled: false,
+      serverId: null,
+      publicJwk: null,
+      keyThumbprint: null,
+      rotationProofs: [],
+      enrollmentSupported: true,
+      enrollmentProtocolVersion: "1.0",
+      modes: ["enrollment", "code"],
+      interactiveApprovalSupported: false,
+      permissions: ["read", "run", "write", "manage"],
+    });
+
+    const issuer = await startEnrollmentIssuer();
+    const enrollment = issuer.addEnrollment({ expectedServerUrl: baseUrl });
+    const enrolled = await enrollWithSpectra(root, { issuer: issuer.origin, token: enrollment.token, serverUrl: baseUrl });
+    const after = await jsonFetch(`${baseUrl}/api/pairing/identity`);
+    expect(after.response.status).toBe(200);
+    expect(after.body).toMatchObject({
+      protocolVersion: "1.0",
+      enabled: true,
+      pairingEnabled: true,
+      serverId: enrolled.serverId,
+      serverUrl: baseUrl,
+      publicUrl: baseUrl,
+      keyThumbprint: enrolled.keyThumbprint,
+      enrollmentSupported: true,
+      enrollmentProtocolVersion: "1.0",
+      modes: ["enrollment", "code"],
+      interactiveApprovalSupported: false,
+      permissions: ["read", "run", "write", "manage"],
+    });
+    expect(after.body.publicJwk).toBeTruthy();
+  });
+
+  it("enrolls, activates via browser DPoP claim, survives restart, handles idempotent retry and blocks revoked access", async () => {
+    const issuer = await startEnrollmentIssuer();
+    const { root, server, baseUrl } = await startEvalsRoot();
+    const enrollment = issuer.addEnrollment({ requestedPermissions: ["read", "run"] });
+
+    // Missing serverUrl fails clearly.
+    await expect(enrollWithSpectra(root, { issuer: issuer.origin, token: enrollment.token, env: {} })).rejects.toMatchObject({
+      statusCode: 400,
+      code: "SERVER_URL_REQUIRED",
+    });
+
+    // Bad token errors never leak plaintext token bytes.
+    const badToken = `spe_secret_${randomUUID().replace(/-/g, "")}`;
+    await expect(inspectSpectraEnrollment({ issuer: issuer.origin, token: badToken })).rejects.toSatisfy((error) => {
+      return !String(error.message).includes(badToken);
+    });
+
+    const inspected = await inspectSpectraEnrollment({ issuer: issuer.origin, token: enrollment.token });
+    expect(inspected).toMatchObject({
+      enrollmentId: enrollment.enrollmentId,
+      product: "spectra",
+      issuer: issuer.origin,
+      workspaceId: enrollment.workspaceId,
+      workspaceName: enrollment.workspaceName,
+      requestedPermissions: ["read", "run"],
+      approvalUrl: `${issuer.origin}/servers?enrollment=${enrollment.enrollmentId}`,
+    });
+
+    const enrolled = await enrollWithSpectra(root, {
+      issuer: issuer.origin,
+      token: enrollment.token,
+      serverUrl: baseUrl,
+      serverName: "Dev Eval Node",
+    }, { serverVersion: "0.2.0" });
+    expect(enrolled.status).toBe("awaiting_confirmation");
+    expect(enrolled.approvedPermissions).toEqual(["read", "run"]);
+    expect(enrolled.serverName).toBe("Dev Eval Node");
+
+    // Verify ES256 claimJwt header and payload byte-for-byte against Contract 2.4.
+    const claimJwt = issuer.calls.lastClaimJwt;
+    expect(typeof claimJwt).toBe("string");
+    const [headerB64] = claimJwt.split(".");
+    const claimHeader = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf8"));
+    expect(claimHeader.alg).toBe("ES256");
+    expect(claimHeader.typ).toBe("spectra-enrollment-claim+jwt");
+    expect(typeof claimHeader.kid).toBe("string");
+    expect(claimHeader.jwk).toBeTruthy();
+    const verifiedClaim = await jwtVerify(claimJwt, await importJWK(claimHeader.jwk, "ES256"), {
+      issuer: enrolled.serverId,
+      audience: issuer.origin,
+    });
+    expect(verifiedClaim.payload).toMatchObject({
+      type: "spectra-enrollment-claim",
+      product: "spectra",
+      iss: enrolled.serverId,
+      sub: enrollment.enrollmentId,
+      aud: issuer.origin,
+      server_id: enrolled.serverId,
+      server_name: "Dev Eval Node",
+      server_url: baseUrl,
+      key_thumbprint: enrolled.keyThumbprint,
+      approved_permissions: ["read", "run"],
+      server_version: "0.2.0",
+      capabilities: { protocolVersion: "1.0", modes: ["enrollment", "code"] },
+    });
+    expect(verifiedClaim.payload.exp - verifiedClaim.payload.iat).toBe(300);
+
+    // State stores only SHA-256 tokenHash, never plaintext enrollment token.
+    const stateRaw = await readFile(join(root, ".runtime", "pairing", "state.json"), "utf8");
+    expect(stateRaw.includes(enrollment.token)).toBe(false);
+    const parsedState = JSON.parse(stateRaw);
+    expect(parsedState.consumedEnrollmentTokens).toContain(sha256(enrollment.token));
+    expect(parsedState.pendingEnrollments).toHaveLength(1);
+    expect(parsedState.pendingEnrollments[0].tokenHash).toBe(sha256(enrollment.token));
+
+    // Re-running enrollWithSpectra for the same enrollmentId updates idempotently.
+    await enrollWithSpectra(root, { issuer: issuer.origin, token: enrollment.token, serverUrl: baseUrl, serverName: "Dev Eval Node" });
+    const stateAfterReenroll = JSON.parse(await readFile(join(root, ".runtime", "pairing", "state.json"), "utf8"));
+    expect(stateAfterReenroll.pendingEnrollments).toHaveLength(1);
+    expect(stateAfterReenroll.consumedEnrollmentTokens.filter((h) => h === sha256(enrollment.token))).toHaveLength(1);
+
+    // Browser direct activation via POST /api/pairing/claim with { enrollmentId, pairingToken } + DPoP proof.
+    const dpopKey = await makeKey();
+    const accountId = "22222222-2222-4222-8222-222222222222";
+    const pairingId = randomUUID();
+    const nonce = `nonce-${randomUUID()}`;
+    const iat = Math.floor(Date.now() / 1000);
+    const pairingToken = await signIssuerJwt(issuer, {
+      aud: [enrolled.serverId, baseUrl],
+      sub: accountId,
+      account_id: accountId,
+      ory_issuer: "ory-test",
+      ory_subject: "ory-subject-enroll",
+      email: "owner@example.com",
+      name: "Owner",
+      workspace_id: enrollment.workspaceId,
+      product: "spectra",
+      token_use: "pairing",
+      enrollment_id: enrollment.enrollmentId,
+      pairing: pairingId,
+      nonce,
+      server_id: enrolled.serverId,
+      server_url: baseUrl,
+      server_key_thumbprint: enrolled.keyThumbprint,
+      permissions: ["read", "run"],
+      cnf: { jkt: dpopKey.thumbprint, jwk: dpopKey.publicJwk },
+      jti: `pairing-${randomUUID()}`,
+      iat,
+      exp: iat + 300,
+    });
+    const claimHtu = `${baseUrl}/api/pairing/claim`;
+    const claimProof1 = await makeDpopProof(dpopKey, { method: "POST", url: claimHtu, accessToken: pairingToken });
+    const firstClaim = await jsonFetch(claimHtu, {
+      method: "POST",
+      headers: { "content-type": "application/json", dpop: claimProof1 },
+      body: JSON.stringify({ enrollmentId: enrollment.enrollmentId, pairingToken }),
+    });
+    expect(firstClaim.response.status).toBe(200);
+    expect(firstClaim.body.pairing.pairingId).toBe(pairingId);
+    expect(firstClaim.body.pairing.enrollmentId).toBe(enrollment.enrollmentId);
+    const receiptCheck = await jwtVerify(firstClaim.body.receipt, await importJWK(claimHeader.jwk, "ES256"), {
+      issuer: enrolled.serverId,
+      audience: issuer.origin,
+    });
+    expect(receiptCheck.payload.enrollment_id).toBe(enrollment.enrollmentId);
+    expect(receiptCheck.payload.pairing).toBe(pairingId);
+    expect(receiptCheck.payload.workspace).toBe(enrollment.workspaceId);
+
+    // Replaying the same DPoP proof fails with PAIRING_REPLAY.
+    const replayed = await jsonFetch(claimHtu, {
+      method: "POST",
+      headers: { "content-type": "application/json", dpop: claimProof1 },
+      body: JSON.stringify({ enrollmentId: enrollment.enrollmentId, pairingToken }),
+    });
+    expect(replayed.response.status).toBe(401);
+    expect(replayed.body.error.code).toBe("PAIRING_REPLAY");
+
+    // Idempotent retry with fresh DPoP proof succeeds without duplicating pairings.
+    const claimProof2 = await makeDpopProof(dpopKey, { method: "POST", url: claimHtu, accessToken: pairingToken });
+    const retryClaim = await jsonFetch(claimHtu, {
+      method: "POST",
+      headers: { "content-type": "application/json", dpop: claimProof2 },
+      body: JSON.stringify({ enrollmentId: enrollment.enrollmentId, pairingToken }),
+    });
+    expect(retryClaim.response.status).toBe(200);
+    expect(retryClaim.body.pairing.pairingId).toBe(pairingId);
+    expect((await pairingStatus(root)).pairings).toHaveLength(1);
+
+    // Competing claim with a different pairingId is rejected.
+    const competingToken = await signIssuerJwt(issuer, {
+      ...decodeJwt(pairingToken),
+      pairing: randomUUID(),
+      jti: `pairing-${randomUUID()}`,
+    });
+    const competingProof = await makeDpopProof(dpopKey, { method: "POST", url: claimHtu, accessToken: competingToken });
+    const competing = await jsonFetch(claimHtu, {
+      method: "POST",
+      headers: { "content-type": "application/json", dpop: competingProof },
+      body: JSON.stringify({ enrollmentId: enrollment.enrollmentId, pairingToken: competingToken }),
+    });
+    expect(competing.response.status).toBe(409);
+    expect(competing.body.error.code).toBe("PAIRING_ENROLLMENT_CONSUMED");
+
+    // Authenticated API request works and enforces ceiling.
+    const accessToken = await signIssuerJwt(issuer, accessPayload({
+      issuer,
+      serverId: enrolled.serverId,
+      serverUrl: baseUrl,
+      serverKeyThumbprint: enrolled.keyThumbprint,
+      workspaceId: enrollment.workspaceId,
+      pairingId,
+      accountId,
+      permissions: ["read", "run", "write"],
+      dpopKey,
+      overrides: { ory_subject: "ory-subject-enroll" },
+    }));
+    const readProof = await makeDpopProof(dpopKey, { method: "GET", url: `${baseUrl}/api/suites`, accessToken });
+    const readRes = await jsonFetch(`${baseUrl}/api/suites`, { headers: { authorization: `DPoP ${accessToken}`, dpop: readProof } });
+    expect(readRes.response.status).toBe(200);
+    const writeProof = await makeDpopProof(dpopKey, { method: "POST", url: `${baseUrl}/api/suites`, accessToken });
+    const writeRes = await jsonFetch(`${baseUrl}/api/suites`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `DPoP ${accessToken}`, dpop: writeProof },
+      body: JSON.stringify({ suite: { id: "blocked" } }),
+    });
+    expect(writeRes.response.status).toBe(403);
+    expect(writeRes.body.error.code).toBe("PAIRING_PERMISSION_DENIED");
+
+    // Restart survival: close original server and spin up a fresh instance on the same root.
+    await new Promise((resolve) => server.close(() => resolve()));
+    const restarted = createEvalsServer({ root, autoImport: false });
+    await new Promise((resolve) => restarted.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise((resolve) => restarted.close(() => resolve())));
+    const restartedUrl = `http://127.0.0.1:${restarted.address().port}`;
+    const afterRestartProof = await makeDpopProof(dpopKey, { method: "GET", url: `${baseUrl}/api/suites`, accessToken });
+    const afterRestart = await jsonFetch(`${restartedUrl}/api/suites`, { headers: { authorization: `DPoP ${accessToken}`, dpop: afterRestartProof } });
+    expect(afterRestart.response.status).toBe(200);
+
+    // Revocation blocks subsequent access immediately.
+    await revokeLocalPairing(root, { pairingId, actor: "admin", reason: "rotated out" });
+    const revokedProof = await makeDpopProof(dpopKey, { method: "GET", url: `${baseUrl}/api/suites`, accessToken });
+    const revokedRes = await jsonFetch(`${restartedUrl}/api/suites`, { headers: { authorization: `DPoP ${accessToken}`, dpop: revokedProof } });
+    expect(revokedRes.response.status).toBe(401);
+    expect(revokedRes.body.error.code).toBe("PAIRING_REVOKED");
+  });
+
+  it("rejects wrong product, expired enrollment, excessive permissions, wrong workspace, wrong enrollment_id and unpinned keys", async () => {
+    // Wrong product in discovery.
+    const badDiscoveryIssuer = await startEnrollmentIssuer({ discoveryProduct: "nexus" });
+    const badDiscoveryEnrollment = badDiscoveryIssuer.addEnrollment();
+    await expect(inspectSpectraEnrollment({ issuer: badDiscoveryIssuer.origin, token: badDiscoveryEnrollment.token })).rejects.toMatchObject({
+      statusCode: 401,
+      code: "PAIRING_PRODUCT_MISMATCH",
+    });
+
+    // Wrong product in inspect response.
+    const issuer = await startEnrollmentIssuer();
+    const { root, baseUrl } = await startEvalsRoot();
+    const wrongProductInspect = issuer.addEnrollment({ product: "nexus" });
+    await expect(inspectSpectraEnrollment({ issuer: issuer.origin, token: wrongProductInspect.token })).rejects.toMatchObject({
+      statusCode: 401,
+      code: "PAIRING_PRODUCT_MISMATCH",
+    });
+
+    // Expired enrollment fails inspect and claim.
+    const expiredEnrollment = issuer.addEnrollment({ expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const enrolledExpired = await enrollWithSpectra(root, { issuer: issuer.origin, token: expiredEnrollment.token, serverUrl: baseUrl });
+    const statePath = join(root, ".runtime", "pairing", "state.json");
+    const stateObj = JSON.parse(await readFile(statePath, "utf8"));
+    stateObj.pendingEnrollments[0].expiresAt = new Date(Date.now() - 5_000).toISOString();
+    await writeFile(statePath, `${JSON.stringify(stateObj, null, 2)}\n`, "utf8");
+    const dpopKey = await makeKey();
+    const accountId = "22222222-2222-4222-8222-222222222222";
+    const iat = Math.floor(Date.now() / 1000);
+    const makeEnrollToken = (overrides = {}, signer = issuer) => signIssuerJwt(signer, {
+      aud: [enrolledExpired.serverId, baseUrl],
+      sub: accountId,
+      account_id: accountId,
+      ory_issuer: "ory-test",
+      ory_subject: "ory-subject-1",
+      email: "owner@example.com",
+      name: "Owner",
+      workspace_id: expiredEnrollment.workspaceId,
+      product: "spectra",
+      token_use: "pairing",
+      enrollment_id: expiredEnrollment.enrollmentId,
+      pairing: randomUUID(),
+      nonce: `nonce-${randomUUID()}`,
+      server_id: enrolledExpired.serverId,
+      server_url: baseUrl,
+      server_key_thumbprint: enrolledExpired.keyThumbprint,
+      permissions: ["read", "run"],
+      cnf: { jkt: dpopKey.thumbprint, jwk: dpopKey.publicJwk },
+      jti: `pairing-${randomUUID()}`,
+      iat,
+      exp: iat + 300,
+      ...overrides,
+    });
+    const sendClaim = async (enrollmentId, token) => {
+      const proof = await makeDpopProof(dpopKey, { method: "POST", url: `${baseUrl}/api/pairing/claim`, accessToken: token });
+      return jsonFetch(`${baseUrl}/api/pairing/claim`, {
+        method: "POST",
+        headers: { "content-type": "application/json", dpop: proof },
+        body: JSON.stringify({ enrollmentId, pairingToken: token }),
+      });
+    };
+    const expRes = await sendClaim(expiredEnrollment.enrollmentId, await makeEnrollToken());
+    expect(expRes.response.status).toBe(401);
+    expect(expRes.body.error.code).toBe("PAIRING_ENROLLMENT_EXPIRED");
+
+    // Active enrollment rejection matrix.
+    const validEnrollment = issuer.addEnrollment({ requestedPermissions: ["read", "run"] });
+    const enrolled = await enrollWithSpectra(root, { issuer: issuer.origin, token: validEnrollment.token, serverUrl: baseUrl });
+    const baseOverrides = {
+      aud: [enrolled.serverId, baseUrl],
+      server_id: enrolled.serverId,
+      server_url: baseUrl,
+      server_key_thumbprint: enrolled.keyThumbprint,
+      enrollment_id: validEnrollment.enrollmentId,
+    };
+    const wrongIssuer = await startEnrollmentIssuer({ kid: issuer.kid });
+    const cases = [
+      { label: "wrong product", token: await makeEnrollToken({ ...baseOverrides, product: "nexus" }), status: 401, code: "PAIRING_PRODUCT_MISMATCH" },
+      { label: "excessive permissions", token: await makeEnrollToken({ ...baseOverrides, permissions: ["read", "run", "write"] }), status: 403, code: "PAIRING_PERMISSION_DENIED" },
+      { label: "wrong workspace", token: await makeEnrollToken({ ...baseOverrides, workspace_id: "33333333-3333-4333-8333-333333333333" }), status: 401, code: "PAIRING_WORKSPACE_MISMATCH" },
+      { label: "wrong enrollment_id", token: await makeEnrollToken({ ...baseOverrides, enrollment_id: randomUUID() }), status: 401, code: "PAIRING_ENROLLMENT_MISMATCH" },
+      { label: "unpinned signing key", token: await makeEnrollToken(baseOverrides, { ...wrongIssuer, origin: issuer.origin }), status: 401, code: "PAIRING_TOKEN_INVALID" },
+    ];
+    for (const scenario of cases) {
+      const res = await sendClaim(validEnrollment.enrollmentId, scenario.token);
+      expect(res.response.status, scenario.label).toBe(scenario.status);
+      expect(res.body.error.code, scenario.label).toBe(scenario.code);
+    }
+    expect((await pairingStatus(root)).pairings).toHaveLength(0);
+  });
+
+  it("runs one-time startup enrollment idempotently without logging the token", async () => {
+    const issuer = await startEnrollmentIssuer();
+    const enrollment = issuer.addEnrollment({ requestedPermissions: ["read", "run"] });
+    const root = await mkdtemp(join(tmpdir(), "evals-startup-enroll-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const logged = [];
+    const origLog = console.log;
+    const origErr = console.error;
+    console.log = (...args) => { logged.push(args.join(" ")); };
+    console.error = (...args) => { logged.push(args.join(" ")); };
+    try {
+      const env = {
+        ...process.env,
+        EVALS_ENROLL_TOKEN: enrollment.token,
+        EVALS_ENROLL_ISSUER: issuer.origin,
+        EVALS_ENROLL_PERMISSIONS: "read,run",
+        EVALS_PUBLIC_URL: "http://127.0.0.1:4399",
+      };
+      const server1 = await startEvalsServer({ host: "127.0.0.1", port: 0, root, env });
+      await new Promise((resolve) => server1.close(() => resolve()));
+      expect(issuer.calls.inspect).toBe(1);
+      expect(issuer.calls.claim).toBe(1);
+      expect(logged.some((line) => line.includes(`${issuer.origin}/servers?enrollment=${enrollment.enrollmentId}`))).toBe(true);
+      expect(logged.some((line) => line.includes(enrollment.token))).toBe(false);
+
+      // Restart with the exact same env vars skips enroll completely.
+      const server2 = await startEvalsServer({ host: "127.0.0.1", port: 0, root, env });
+      await new Promise((resolve) => server2.close(() => resolve()));
+      expect(issuer.calls.inspect).toBe(1);
+      expect(issuer.calls.claim).toBe(1);
+      expect(logged.some((line) => line.includes("already consumed"))).toBe(true);
+      expect(logged.some((line) => line.includes(enrollment.token))).toBe(false);
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+    }
   });
 });
