@@ -20,12 +20,20 @@ import { calculateJwkThumbprint, compactVerify, decodeJwt, decodeProtectedHeader
 export const PAIRING_PROTOCOL_VERSION = "1.0";
 export const PAIRING_PERMISSIONS = Object.freeze(["read", "run", "write", "manage"]);
 export const MAX_PAIRING_TOKEN_TTL_SECONDS = 300;
+export const MAX_ENROLLMENT_TOKEN_TTL_SECONDS = 300;
 export const MAX_PAIRING_CODE_TTL_SECONDS = 600;
 export const DEFAULT_PAIRING_CODE_TTL_SECONDS = 300;
 export const DPOP_MAX_AGE_SECONDS = 120;
 export const DPOP_CLOCK_SKEW_SECONDS = 15;
 export const PAIRING_DISCOVERY_PATH = "/.well-known/spectra-server-pairing";
 export const PAIRING_JWKS_PATH = "/.well-known/spectra-server-pairing/jwks";
+export const ENROLLMENT_CLAIM_TYP = "spectra-enrollment-claim+jwt";
+export const ENROLLMENT_TOKEN_PREFIX = "spe_";
+export const DEFAULT_SERVER_VERSION = "0.2.0";
+const MAX_PENDING_ENROLLMENTS = 100;
+const MAX_CONSUMED_ENROLLMENT_TOKENS = 500;
+const EXPIRED_ENROLLMENT_RETENTION_MS = 60 * 60_000;
+const CONSUMED_ENROLLMENT_RETENTION_MS = 24 * 60 * 60_000;
 
 export class PairingError extends Error {
   constructor(statusCode, code, message) {
@@ -142,6 +150,8 @@ function defaultState() {
     identity: null,
     rotationProofs: [],
     pendingCodes: [],
+    pendingEnrollments: [],
+    consumedEnrollmentTokens: [],
     pairings: [],
     replay: [],
   };
@@ -156,6 +166,10 @@ function normalizeState(raw) {
     schemaVersion: PAIRING_PROTOCOL_VERSION,
     rotationProofs: Array.isArray(raw.rotationProofs) ? raw.rotationProofs : [],
     pendingCodes: Array.isArray(raw.pendingCodes) ? raw.pendingCodes : [],
+    pendingEnrollments: Array.isArray(raw.pendingEnrollments) ? raw.pendingEnrollments : [],
+    consumedEnrollmentTokens: Array.isArray(raw.consumedEnrollmentTokens)
+      ? raw.consumedEnrollmentTokens.filter((entry) => typeof entry === "string" && /^[0-9a-f]{64}$/i.test(entry))
+      : [],
     pairings: Array.isArray(raw.pairings) ? raw.pairings : [],
     replay: Array.isArray(raw.replay) ? raw.replay : [],
   };
@@ -248,8 +262,70 @@ function sha256Base64url(value) {
   return createHash("sha256").update(value).digest("base64url");
 }
 
-function sha256Hex(value) {
+export function sha256Hex(value) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function scrubEnrollmentToken(message, token) {
+  let text = String(message ?? "");
+  if (token) text = text.split(token).join("[redacted]");
+  return text.replace(/spe_[A-Za-z0-9._~-]+/g, "[redacted]");
+}
+
+function normalizeEnrollmentToken(token) {
+  if (typeof token !== "string") {
+    throw new PairingError(400, "PAIRING_ENROLLMENT_TOKEN_INVALID", "An enrollment token starting with spe_ is required");
+  }
+  const trimmed = token.trim();
+  if (
+    !trimmed.startsWith(ENROLLMENT_TOKEN_PREFIX)
+    || trimmed.length < 16
+    || trimmed.length > 256
+    || !/^spe_[A-Za-z0-9._~-]+$/.test(trimmed)
+  ) {
+    throw new PairingError(400, "PAIRING_ENROLLMENT_TOKEN_INVALID", "Enrollment token format is invalid (expected spe_...)");
+  }
+  return trimmed;
+}
+
+function pruneEnrollments(state, nowDate) {
+  const nowMs = nowDate.getTime();
+  const activePairingIds = new Set(
+    (state.pairings ?? [])
+      .filter((entry) => entry && entry.status === "active" && typeof entry.pairingId === "string")
+      .map((entry) => entry.pairingId),
+  );
+  let entries = (state.pendingEnrollments ?? []).filter((entry) => {
+    if (!entry || typeof entry !== "object" || typeof entry.enrollmentId !== "string") return false;
+    if (entry.consumedAt) {
+      if (entry.pairingId && activePairingIds.has(entry.pairingId)) return true;
+      const consumedMs = Date.parse(entry.consumedAt);
+      return Number.isFinite(consumedMs) && consumedMs + CONSUMED_ENROLLMENT_RETENTION_MS > nowMs;
+    }
+    const expiresMs = Date.parse(entry.expiresAt);
+    return Number.isFinite(expiresMs) && expiresMs + EXPIRED_ENROLLMENT_RETENTION_MS > nowMs;
+  });
+  if (entries.length > MAX_PENDING_ENROLLMENTS) {
+    const rank = (entry) => {
+      if (!entry.consumedAt) return Date.parse(entry.expiresAt) > nowMs ? 3 : 0;
+      return entry.pairingId && activePairingIds.has(entry.pairingId) ? 2 : 1;
+    };
+    entries = entries
+      .slice()
+      .sort((a, b) => rank(a) - rank(b) || Date.parse(a.claimedAt ?? a.expiresAt ?? 0) - Date.parse(b.claimedAt ?? b.expiresAt ?? 0))
+      .slice(-MAX_PENDING_ENROLLMENTS);
+  }
+  state.pendingEnrollments = entries;
+  const deduped = [];
+  const seen = new Set();
+  for (let index = (state.consumedEnrollmentTokens ?? []).length - 1; index >= 0; index -= 1) {
+    const hash = state.consumedEnrollmentTokens[index];
+    if (typeof hash !== "string" || !/^[0-9a-f]{64}$/i.test(hash) || seen.has(hash)) continue;
+    seen.add(hash);
+    deduped.push(hash);
+    if (deduped.length >= MAX_CONSUMED_ENROLLMENT_TOKENS) break;
+  }
+  state.consumedEnrollmentTokens = deduped.reverse();
 }
 
 function safeEqualHex(left, right) {
@@ -339,8 +415,8 @@ function importJwkForNode(jwk) {
   return jwk;
 }
 
-async function signCompactJwt(payload, { alg = "ES256", typ = "JWT", kid, privateJwk }) {
-  const header = { alg, typ, ...(kid ? { kid } : {}) };
+async function signCompactJwt(payload, { alg = "ES256", typ = "JWT", kid, jwk, privateJwk }) {
+  const header = { alg, typ, ...(kid ? { kid } : {}), ...(jwk ? { jwk } : {}) };
   const encodedHeader = base64url(JSON.stringify(header));
   const encodedPayload = base64url(JSON.stringify(payload));
   const signingInput = `${encodedHeader}.${encodedPayload}`;
@@ -684,6 +760,17 @@ export async function pairingStatus(root) {
       usedAt: entry.usedAt,
       revokedAt: entry.revokedAt ?? null,
     })),
+    pendingEnrollments: state.pendingEnrollments.map((entry) => ({
+      enrollmentId: entry.enrollmentId,
+      issuer: entry.issuer,
+      workspaceId: entry.workspaceId,
+      serverUrl: entry.serverUrl,
+      approvedPermissions: entry.approvedPermissions,
+      expiresAt: entry.expiresAt,
+      claimedAt: entry.claimedAt ?? null,
+      consumedAt: entry.consumedAt ?? null,
+      pairingId: entry.pairingId ?? null,
+    })),
     pairings: state.pairings.map((entry) => ({
       pairingId: entry.pairingId,
       serverId: entry.serverId,
@@ -702,34 +789,48 @@ export async function pairingStatus(root) {
       revokedAt: entry.revokedAt ?? null,
       revokedReason: entry.revokedReason ?? null,
       lastUsedAt: entry.lastUsedAt ?? null,
+      ...(entry.enrollmentId ? { enrollmentId: entry.enrollmentId } : {}),
     })),
   };
 }
 
 export async function identifyPairingServer(root, options = {}) {
   const state = await withIdentityThumbprints(await loadPairingState(root));
+  const serverUrl = state.publicUrl ?? (options.requestUrl ? canonicalServerUrlForRequest(state, options.requestUrl, options.headers ?? {}, options.env ?? process.env) : null);
+  const capabilities = {
+    enrollmentSupported: true,
+    enrollmentProtocolVersion: PAIRING_PROTOCOL_VERSION,
+    modes: ["enrollment", "code"],
+    interactiveApprovalSupported: false,
+    permissions: [...PAIRING_PERMISSIONS],
+  };
   if (!state.identity || !state.serverId) {
     return {
       protocolVersion: PAIRING_PROTOCOL_VERSION,
       enabled: false,
+      pairingEnabled: false,
       serverId: null,
       serverName: state.serverName,
-      serverUrl: state.publicUrl ?? (options.requestUrl ? canonicalServerUrlForRequest(state, options.requestUrl, options.headers ?? {}, options.env ?? process.env) : null),
+      serverUrl,
+      publicUrl: serverUrl,
       publicJwk: null,
       keyThumbprint: null,
       rotationProofs: [],
+      ...capabilities,
     };
   }
-  const serverUrl = state.publicUrl ?? (options.requestUrl ? canonicalServerUrlForRequest(state, options.requestUrl, options.headers ?? {}, options.env ?? process.env) : null);
   return {
     protocolVersion: PAIRING_PROTOCOL_VERSION,
     enabled: Boolean(state.enabled),
+    pairingEnabled: Boolean(state.enabled),
     serverId: state.serverId,
     serverName: state.serverName,
     serverUrl,
+    publicUrl: serverUrl,
     publicJwk: state.identity.publicJwk,
     keyThumbprint: state.identity.keyThumbprint,
     rotationProofs: state.rotationProofs.map((entry) => ({ proof: entry.proof, fromThumbprint: entry.fromThumbprint, toThumbprint: entry.toThumbprint, createdAt: entry.createdAt })),
+    ...capabilities,
   };
 }
 
@@ -767,6 +868,29 @@ export async function createPairingContext(root, options = {}) {
 
 const issuerCache = new Map();
 
+function validateSameOriginEndpointUrl(rawValue, issuerUrl, code, label) {
+  let endpointUrl;
+  try { endpointUrl = new URL(rawValue); } catch { throw new PairingError(503, code, `${label} URL is invalid`); }
+  const loopback = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(endpointUrl.hostname);
+  if (endpointUrl.origin !== issuerUrl.origin || (endpointUrl.protocol !== "https:" && !(endpointUrl.protocol === "http:" && loopback))) {
+    throw new PairingError(503, code, `${label} URL must share the approved issuer origin and use HTTPS except on loopback`);
+  }
+  if (endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash) {
+    throw new PairingError(503, code, `${label} URL is unsafe`);
+  }
+  return endpointUrl.toString();
+}
+
+function validateSafeHttpUrl(rawValue, code, label) {
+  let parsed;
+  try { parsed = new URL(String(rawValue ?? "")); } catch { throw new PairingError(502, code, `${label} is invalid`); }
+  const loopback = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(parsed.hostname);
+  if ((parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) || parsed.username || parsed.password) {
+    throw new PairingError(502, code, `${label} must use HTTPS except on loopback`);
+  }
+  return parsed.toString();
+}
+
 async function discoverIssuer(issuer, fetchImpl) {
   const normalized = validateIssuerUrl(issuer);
   const cached = issuerCache.get(normalized);
@@ -787,21 +911,336 @@ async function discoverIssuer(issuer, fetchImpl) {
   if (!payload || typeof payload !== "object" || typeof payload.issuer !== "string" || typeof payload.jwks_uri !== "string") {
     throw new PairingError(503, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer discovery response is invalid");
   }
+  if (payload.product !== undefined && payload.product !== "spectra") {
+    throw new PairingError(401, "PAIRING_PRODUCT_MISMATCH", "Pairing issuer discovery does not belong to Spectra");
+  }
   if (validateIssuerUrl(payload.issuer) !== normalized) {
     throw new PairingError(401, "PAIRING_ISSUER_MISMATCH", "Pairing issuer discovery does not match the approved issuer");
   }
-  let jwksUrl;
-  try { jwksUrl = new URL(payload.jwks_uri); } catch { throw new PairingError(503, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer JWKS URL is invalid"); }
   const issuerUrl = new URL(normalized);
-  if (jwksUrl.origin !== issuerUrl.origin || (jwksUrl.protocol !== "https:" && !(jwksUrl.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]", "::1"].includes(jwksUrl.hostname)))) {
-    throw new PairingError(503, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer JWKS URL must share the approved issuer origin");
-  }
-  if (jwksUrl.username || jwksUrl.password || jwksUrl.search || jwksUrl.hash) {
-    throw new PairingError(503, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer JWKS URL is unsafe");
-  }
-  const value = { issuer: normalized, jwksUrl: jwksUrl.toString(), keys: null, keysExpiresAt: 0 };
+  const jwksUrl = validateSameOriginEndpointUrl(payload.jwks_uri, issuerUrl, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer JWKS");
+  const enrollmentInspectUrl = typeof payload.enrollment_inspect_url === "string"
+    ? validateSameOriginEndpointUrl(payload.enrollment_inspect_url, issuerUrl, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer enrollment inspect")
+    : null;
+  const enrollmentClaimUrl = typeof payload.enrollment_claim_url === "string"
+    ? validateSameOriginEndpointUrl(payload.enrollment_claim_url, issuerUrl, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer enrollment claim")
+    : null;
+  const enrollmentProtocolVersion = typeof payload.enrollment_protocol_version === "string"
+    ? payload.enrollment_protocol_version.trim()
+    : null;
+  const enrollmentTokenTtlSeconds = payload.enrollment_token_ttl_seconds === undefined
+    ? null
+    : Number(payload.enrollment_token_ttl_seconds);
+  const value = {
+    issuer: normalized,
+    jwksUrl,
+    enrollmentProtocolVersion,
+    enrollmentInspectUrl,
+    enrollmentClaimUrl,
+    enrollmentTokenTtlSeconds,
+    keys: null,
+    keysExpiresAt: 0,
+  };
   issuerCache.set(normalized, { value, expiresAt: Date.now() + 60_000 });
   return value;
+}
+
+function assertEnrollmentDiscovery(discovery) {
+  if (discovery.enrollmentProtocolVersion !== PAIRING_PROTOCOL_VERSION) {
+    throw new PairingError(503, "PAIRING_ENROLLMENT_UNSUPPORTED", `Pairing issuer does not support enrollment protocol ${PAIRING_PROTOCOL_VERSION}`);
+  }
+  if (!discovery.enrollmentInspectUrl || !discovery.enrollmentClaimUrl) {
+    throw new PairingError(503, "PAIRING_ENROLLMENT_UNSUPPORTED", "Pairing issuer discovery does not advertise enrollment endpoints");
+  }
+  if (
+    discovery.enrollmentTokenTtlSeconds !== null
+    && (!Number.isFinite(discovery.enrollmentTokenTtlSeconds) || discovery.enrollmentTokenTtlSeconds <= 0 || discovery.enrollmentTokenTtlSeconds > MAX_ENROLLMENT_TOKEN_TTL_SECONDS)
+  ) {
+    throw new PairingError(503, "PAIRING_ENROLLMENT_UNSUPPORTED", "Pairing issuer enrollment token TTL is invalid");
+  }
+}
+
+async function postEnrollmentJson(url, body, token, fetchImpl, failureCode, fallbackMessage) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    throw new PairingError(503, "PAIRING_ISSUER_UNAVAILABLE", fallbackMessage);
+  }
+  let payload = null;
+  try { payload = await response.json(); } catch { payload = null; }
+  if (!response.ok) {
+    const rawCode = payload && typeof payload === "object" && payload.error && typeof payload.error === "object"
+      ? payload.error.code
+      : payload && typeof payload === "object" ? payload.code : undefined;
+    const rawMessage = payload && typeof payload === "object" && payload.error && typeof payload.error === "object"
+      ? payload.error.message
+      : payload && typeof payload === "object" && typeof payload.error === "string"
+        ? payload.error
+        : payload && typeof payload === "object" ? payload.message : undefined;
+    const safeMessage = rawMessage ? scrubEnrollmentToken(rawMessage, token) : fallbackMessage;
+    const safeCode = typeof rawCode === "string" && /^[A-Z0-9_]{2,64}$/.test(rawCode) ? rawCode : failureCode;
+    const status = response.status >= 400 && response.status < 500 ? response.status : 503;
+    throw new PairingError(status, safeCode, safeMessage);
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new PairingError(502, failureCode, fallbackMessage);
+  }
+  return payload;
+}
+
+function validateInspectedEnrollment(payload, discovery, nowDate) {
+  if (payload.product !== undefined && payload.product !== "spectra") {
+    throw new PairingError(401, "PAIRING_PRODUCT_MISMATCH", "Enrollment target product is not spectra");
+  }
+  if (payload.product !== "spectra") {
+    throw new PairingError(401, "PAIRING_PRODUCT_MISMATCH", "Enrollment response must identify product spectra");
+  }
+  const enrollmentId = typeof payload.enrollmentId === "string" ? payload.enrollmentId.trim() : "";
+  if (!enrollmentId || enrollmentId.length > 128) {
+    throw new PairingError(502, "PAIRING_ENROLLMENT_INVALID", "Enrollment inspection response is missing enrollmentId");
+  }
+  if (typeof payload.issuer !== "string" || validateIssuerUrl(payload.issuer) !== discovery.issuer) {
+    throw new PairingError(401, "PAIRING_ISSUER_MISMATCH", "Enrollment issuer does not match the approved issuer");
+  }
+  const workspaceId = typeof payload.workspaceId === "string" ? payload.workspaceId.trim() : "";
+  if (!workspaceId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(workspaceId)) {
+    throw new PairingError(502, "PAIRING_ENROLLMENT_INVALID", "Enrollment inspection response is missing a valid workspaceId");
+  }
+  const workspaceName = typeof payload.workspaceName === "string" && payload.workspaceName.trim()
+    ? payload.workspaceName.trim()
+    : workspaceId;
+  const name = typeof payload.name === "string" ? payload.name.trim() : "";
+  const expectedServerUrl = payload.expectedServerUrl === null || payload.expectedServerUrl === undefined
+    ? null
+    : normalizeServerUrl(payload.expectedServerUrl);
+  const requestedPermissions = normalizePairingPermissions(payload.requestedPermissions);
+  const expiresAt = typeof payload.expiresAt === "string" ? payload.expiresAt.trim() : "";
+  const expiresMs = Date.parse(expiresAt);
+  if (!expiresAt || Number.isNaN(expiresMs)) {
+    throw new PairingError(502, "PAIRING_ENROLLMENT_INVALID", "Enrollment inspection response has an invalid expiresAt");
+  }
+  if (expiresMs <= nowDate.getTime()) {
+    throw new PairingError(401, "PAIRING_ENROLLMENT_EXPIRED", "Enrollment token has expired");
+  }
+  const approvalUrl = validateSafeHttpUrl(payload.approvalUrl, "PAIRING_ENROLLMENT_INVALID", "Enrollment approvalUrl");
+  return {
+    enrollmentId,
+    product: "spectra",
+    issuer: discovery.issuer,
+    workspaceId,
+    workspaceName,
+    name,
+    expectedServerUrl,
+    requestedPermissions,
+    expiresAt: new Date(expiresMs).toISOString(),
+    approvalUrl,
+  };
+}
+
+function assertExpectedServerUrlMatches(expectedServerUrl, serverUrl) {
+  if (!expectedServerUrl) return;
+  const expected = new URL(expectedServerUrl);
+  const actual = new URL(serverUrl);
+  const expectedPath = expected.pathname.replace(/\/+$/, "");
+  const matches = expectedPath ? normalizeServerUrl(expectedServerUrl) === serverUrl : expected.origin === actual.origin;
+  if (!matches) {
+    throw new PairingError(400, "PAIRING_SERVER_MISMATCH", `Server URL ${serverUrl} does not match the enrollment's expected server URL ${expectedServerUrl}`);
+  }
+}
+
+export async function inspectSpectraEnrollment({ issuer, token, fetchImpl = globalThis.fetch, now } = {}) {
+  if (!fetchImpl) throw new PairingError(503, "PAIRING_UNAVAILABLE", "No fetch implementation is available");
+  const nowDate = normalizeTime(now);
+  const normalizedToken = normalizeEnrollmentToken(token);
+  const discovery = await discoverIssuer(issuer, fetchImpl);
+  assertEnrollmentDiscovery(discovery);
+  const payload = await postEnrollmentJson(
+    discovery.enrollmentInspectUrl,
+    { token: normalizedToken },
+    normalizedToken,
+    fetchImpl,
+    "PAIRING_ENROLLMENT_INSPECT_FAILED",
+    "Enrollment inspection failed",
+  );
+  return validateInspectedEnrollment(payload, discovery, nowDate);
+}
+
+export async function enrollWithSpectra(root, input = {}, deps = {}) {
+  const fetchImpl = deps.fetchImpl ?? input.fetchImpl ?? globalThis.fetch;
+  if (!fetchImpl) throw new PairingError(503, "PAIRING_UNAVAILABLE", "No fetch implementation is available");
+  const nowDate = normalizeTime(deps.now ?? input.now);
+  const env = deps.env ?? input.env ?? process.env;
+  const serverVersion = typeof (deps.serverVersion ?? input.serverVersion) === "string" && (deps.serverVersion ?? input.serverVersion).trim()
+    ? String(deps.serverVersion ?? input.serverVersion).trim()
+    : DEFAULT_SERVER_VERSION;
+  const normalizedToken = normalizeEnrollmentToken(input.token);
+  const tokenHash = sha256Hex(normalizedToken);
+  const issuer = validateIssuerUrl(input.issuer);
+  const requestedServerName = typeof input.serverName === "string" && input.serverName.trim()
+    ? input.serverName.trim().slice(0, 120)
+    : undefined;
+
+  const currentState = await loadPairingState(root);
+  const rawServerUrl = input.serverUrl ?? currentState.publicUrl ?? env.EVALS_PUBLIC_URL?.trim();
+  if (!rawServerUrl || !String(rawServerUrl).trim()) {
+    throw new PairingError(400, "SERVER_URL_REQUIRED", "A reachable server URL is required (pass --server-url or set EVALS_PUBLIC_URL)");
+  }
+  const serverUrl = normalizeServerUrl(rawServerUrl);
+
+  const discovery = await discoverIssuer(issuer, fetchImpl);
+  assertEnrollmentDiscovery(discovery);
+  const inspectPayload = await postEnrollmentJson(
+    discovery.enrollmentInspectUrl,
+    { token: normalizedToken },
+    normalizedToken,
+    fetchImpl,
+    "PAIRING_ENROLLMENT_INSPECT_FAILED",
+    "Enrollment inspection failed",
+  );
+  const inspected = validateInspectedEnrollment(inspectPayload, discovery, nowDate);
+  assertExpectedServerUrlMatches(inspected.expectedServerUrl, serverUrl);
+
+  const approvedPermissions = normalizePairingPermissions(input.permissions ?? inspected.requestedPermissions);
+  const loadedKeys = await loadIssuerJwks(discovery, fetchImpl, true);
+  const pinnedKeys = loadedKeys
+    .filter((key) => key && typeof key === "object" && key.kty === "EC" && key.crv === "P-256")
+    .map((key) => {
+      const normalized = normalizePublicJwk(key);
+      return { ...normalized, ...(typeof key.kid === "string" && key.kid ? { kid: key.kid } : {}) };
+    });
+  if (pinnedKeys.length === 0) {
+    throw new PairingError(503, "PAIRING_ISSUER_UNAVAILABLE", "Pairing issuer published no ES256 signing keys");
+  }
+  const pinnedJwks = { keys: pinnedKeys };
+
+  const signingIdentity = await withStateLock(root, async (state) => {
+    const identity = await ensureIdentity(state, nowDate);
+    state.identity.keyThumbprint = await publicJwkThumbprint(identity.publicJwk);
+    return {
+      serverId: state.serverId,
+      serverName: requestedServerName ?? state.serverName,
+      kid: identity.kid,
+      publicJwk: identity.publicJwk,
+      privateJwk: identity.privateJwk,
+      keyThumbprint: state.identity.keyThumbprint,
+    };
+  });
+
+  const iat = epochSeconds(nowDate);
+  const claimJwt = await signCompactJwt({
+    type: "spectra-enrollment-claim",
+    product: "spectra",
+    iss: signingIdentity.serverId,
+    sub: inspected.enrollmentId,
+    aud: discovery.issuer,
+    server_id: signingIdentity.serverId,
+    server_name: signingIdentity.serverName,
+    server_url: serverUrl,
+    key_thumbprint: signingIdentity.keyThumbprint,
+    approved_permissions: approvedPermissions,
+    server_version: serverVersion,
+    capabilities: {
+      protocolVersion: PAIRING_PROTOCOL_VERSION,
+      modes: ["enrollment", "code"],
+    },
+    iat,
+    exp: iat + MAX_ENROLLMENT_TOKEN_TTL_SECONDS,
+    jti: randomUUID(),
+  }, {
+    alg: "ES256",
+    typ: ENROLLMENT_CLAIM_TYP,
+    kid: signingIdentity.kid,
+    jwk: signingIdentity.publicJwk,
+    privateJwk: signingIdentity.privateJwk,
+  });
+
+  const claimResponse = await postEnrollmentJson(
+    discovery.enrollmentClaimUrl,
+    { token: normalizedToken, claimJwt },
+    normalizedToken,
+    fetchImpl,
+    "PAIRING_ENROLLMENT_CLAIM_FAILED",
+    "Enrollment claim failed",
+  );
+  if (claimResponse.enrollmentId !== inspected.enrollmentId) {
+    throw new PairingError(502, "PAIRING_ENROLLMENT_INVALID", "Enrollment claim response returned a mismatched enrollmentId");
+  }
+  if (claimResponse.status !== "awaiting_confirmation") {
+    throw new PairingError(502, "PAIRING_ENROLLMENT_INVALID", "Enrollment claim response returned an unexpected status");
+  }
+  const approvalUrl = validateSafeHttpUrl(claimResponse.approvalUrl ?? inspected.approvalUrl, "PAIRING_ENROLLMENT_INVALID", "Enrollment approvalUrl");
+  const expiresAtRaw = typeof claimResponse.expiresAt === "string" && claimResponse.expiresAt.trim()
+    ? claimResponse.expiresAt.trim()
+    : inspected.expiresAt;
+  const expiresMs = Date.parse(expiresAtRaw);
+  if (Number.isNaN(expiresMs)) {
+    throw new PairingError(502, "PAIRING_ENROLLMENT_INVALID", "Enrollment claim response has an invalid expiresAt");
+  }
+  const expiresAt = new Date(expiresMs).toISOString();
+
+  await withStateLock(root, async (state) => {
+    state.enabled = true;
+    if (input.serverUrl || !state.publicUrl) state.publicUrl = serverUrl;
+    if (requestedServerName) state.serverName = requestedServerName;
+    const nowIso = nowDate.toISOString();
+    const existing = state.pendingEnrollments.find((entry) => entry.enrollmentId === inspected.enrollmentId);
+    if (existing) {
+      existing.tokenHash = tokenHash;
+      existing.issuer = discovery.issuer;
+      existing.workspaceId = inspected.workspaceId;
+      existing.serverUrl = serverUrl;
+      existing.approvedPermissions = approvedPermissions;
+      existing.jwks = pinnedJwks;
+      existing.expiresAt = expiresAt;
+      existing.claimedAt = existing.claimedAt ?? nowIso;
+    } else {
+      state.pendingEnrollments.push({
+        enrollmentId: inspected.enrollmentId,
+        tokenHash,
+        issuer: discovery.issuer,
+        workspaceId: inspected.workspaceId,
+        serverUrl,
+        approvedPermissions,
+        jwks: pinnedJwks,
+        expiresAt,
+        claimedAt: nowIso,
+        consumedAt: null,
+        pairingId: null,
+      });
+    }
+    if (!state.consumedEnrollmentTokens.some((hash) => safeEqualHex(hash, tokenHash))) {
+      state.consumedEnrollmentTokens.push(tokenHash);
+    }
+    pruneEnrollments(state, nowDate);
+  });
+
+  return {
+    enrollmentId: inspected.enrollmentId,
+    status: "awaiting_confirmation",
+    product: "spectra",
+    issuer: discovery.issuer,
+    workspaceId: inspected.workspaceId,
+    workspaceName: inspected.workspaceName,
+    name: inspected.name,
+    serverId: signingIdentity.serverId,
+    serverName: signingIdentity.serverName,
+    serverUrl,
+    keyThumbprint: signingIdentity.keyThumbprint,
+    approvedPermissions,
+    requestedPermissions: inspected.requestedPermissions,
+    approvalUrl,
+    expiresAt,
+  };
 }
 
 async function loadIssuerJwks(discovery, fetchImpl, forceRefresh = false) {
@@ -825,15 +1264,12 @@ async function loadIssuerJwks(discovery, fetchImpl, forceRefresh = false) {
   return discovery.keys;
 }
 
-async function verifyIssuerJwt(token, { issuer, fetchImpl, now, audience, clockTolerance = 5 }) {
-  const discovery = await discoverIssuer(issuer, fetchImpl);
+async function verifyJwtAgainstKeys(token, keys, { issuer, now, audience, clockTolerance = 5 }) {
   let header;
   try { header = decodeProtectedHeader(token); } catch { throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token header is invalid"); }
   if (header.alg !== "ES256") throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token algorithm must be ES256");
   if (!header.kid) throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token kid is required");
-  const pick = (keys) => keys.filter((key) => key.kid === header.kid);
-  let candidates = pick(await loadIssuerJwks(discovery, fetchImpl));
-  if (candidates.length === 0) candidates = pick(await loadIssuerJwks(discovery, fetchImpl, true));
+  const candidates = keys.filter((key) => key && typeof key === "object" && key.kty === "EC" && key.crv === "P-256" && key.kid === header.kid);
   if (candidates.length === 0) throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token signing key is unknown");
   let verified;
   let lastError;
@@ -842,7 +1278,7 @@ async function verifyIssuerJwt(token, { issuer, fetchImpl, now, audience, clockT
       const key = await importJWK({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, alg: "ES256" }, "ES256");
       verified = await jwtVerify(token, key, {
         algorithms: ["ES256"],
-        issuer: discovery.issuer,
+        issuer,
         audience,
         clockTolerance,
         currentDate: new Date(now),
@@ -856,7 +1292,24 @@ async function verifyIssuerJwt(token, { issuer, fetchImpl, now, audience, clockT
     const message = lastError instanceof Error && /expired/i.test(lastError.message) ? "Pairing token has expired" : "Pairing token is invalid";
     throw new PairingError(401, "PAIRING_TOKEN_INVALID", message);
   }
-  return { payload: verified.payload, discovery, header };
+  return { payload: verified.payload, header };
+}
+
+async function verifyIssuerJwt(token, { issuer, fetchImpl, now, audience, clockTolerance = 5 }) {
+  const discovery = await discoverIssuer(issuer, fetchImpl);
+  let header;
+  try { header = decodeProtectedHeader(token); } catch { throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token header is invalid"); }
+  if (header.alg !== "ES256") throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token algorithm must be ES256");
+  if (!header.kid) throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token kid is required");
+  let keys = await loadIssuerJwks(discovery, fetchImpl);
+  if (!keys.some((key) => key.kid === header.kid)) keys = await loadIssuerJwks(discovery, fetchImpl, true);
+  const { payload } = await verifyJwtAgainstKeys(token, keys, {
+    issuer: discovery.issuer,
+    now,
+    audience,
+    clockTolerance,
+  });
+  return { payload, discovery, header };
 }
 
 function validateTokenPermissions(value) {
@@ -905,19 +1358,252 @@ async function signServerJwt(state, payload, { typ, nowDate }) {
   });
 }
 
+function extractClaimPairingToken(options) {
+  const authorization = String(options.authorization ?? "").trim();
+  if (authorization) {
+    const match = /^DPoP\s+([A-Za-z0-9._~+/-]+=*)$/i.exec(authorization);
+    if (!match) throw new PairingError(401, "PAIRING_TOKEN_REQUIRED", "A DPoP pairing token is required");
+    return match[1];
+  }
+  if (typeof options.pairingToken === "string" && options.pairingToken.trim()) {
+    return options.pairingToken.trim();
+  }
+  throw new PairingError(401, "PAIRING_TOKEN_REQUIRED", "A DPoP pairing token is required");
+}
+
+function formatPairingResponse(record) {
+  return {
+    pairingId: record.pairingId,
+    serverId: record.serverId,
+    issuer: record.issuer,
+    workspaceId: record.workspaceId,
+    accountId: record.accountId,
+    oryIssuer: record.oryIssuer,
+    orySubject: record.orySubject,
+    email: record.email,
+    displayName: record.displayName,
+    permissions: record.permissions,
+    effectivePermissions: record.effectivePermissions,
+    jkt: record.jkt,
+    serverUrl: record.serverUrl,
+    activatedAt: record.activatedAt,
+    ...(record.enrollmentId ? { enrollmentId: record.enrollmentId } : {}),
+  };
+}
+
+async function claimEnrollmentPairing(root, state, options, pairingToken, nowDate) {
+  const enrollmentId = typeof options.enrollmentId === "string" ? options.enrollmentId.trim() : "";
+  if (!enrollmentId) {
+    recordPairingFailure(root, options.clientKey, nowDate);
+    throw new PairingError(400, "PAIRING_ENROLLMENT_INVALID", "enrollmentId is required");
+  }
+  const entry = state.pendingEnrollments.find((item) => item.enrollmentId === enrollmentId);
+  if (!entry) {
+    recordPairingFailure(root, options.clientKey, nowDate);
+    throw new PairingError(404, "PAIRING_ENROLLMENT_NOT_FOUND", "Enrollment request was not found on this evaluation server");
+  }
+  if (!entry.consumedAt && Date.parse(entry.expiresAt) <= nowDate.getTime()) {
+    throw new PairingError(401, "PAIRING_ENROLLMENT_EXPIRED", "Enrollment has expired");
+  }
+  let unverified;
+  try { unverified = decodeJwt(pairingToken); } catch { throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token payload is invalid"); }
+  if (unverified.iss !== entry.issuer) {
+    throw new PairingError(401, "PAIRING_ISSUER_MISMATCH", "Pairing token issuer does not match the enrolled issuer");
+  }
+  const pinnedKeys = Array.isArray(entry.jwks) ? entry.jwks : Array.isArray(entry.jwks?.keys) ? entry.jwks.keys : [];
+  const { payload } = await verifyJwtAgainstKeys(pairingToken, pinnedKeys, {
+    issuer: entry.issuer,
+    now: nowDate,
+    audience: state.serverId,
+  });
+  validateTokenTtl(payload, epochSeconds(nowDate));
+  if (payload.product !== undefined && payload.product !== "spectra") {
+    throw new PairingError(401, "PAIRING_PRODUCT_MISMATCH", "Token product is not spectra");
+  }
+  if (payload.token_use !== "pairing") {
+    throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Token is not a Spectra server pairing token");
+  }
+  if (payload.enrollment_id !== entry.enrollmentId) {
+    throw new PairingError(401, "PAIRING_ENROLLMENT_MISMATCH", "Pairing token enrollment does not match this server enrollment");
+  }
+  if (typeof payload.workspace_id === "string" && typeof payload.workspace === "string" && payload.workspace_id !== payload.workspace) {
+    throw new PairingError(401, "PAIRING_WORKSPACE_MISMATCH", "Pairing token workspace claims conflict");
+  }
+  const tokenWorkspace = typeof payload.workspace_id === "string" ? payload.workspace_id : payload.workspace;
+  if (tokenWorkspace !== entry.workspaceId) {
+    throw new PairingError(401, "PAIRING_WORKSPACE_MISMATCH", "Pairing token workspace does not match the enrolled workspace");
+  }
+  if (payload.server_id !== state.serverId || payload.server_key_thumbprint !== state.identity.keyThumbprint) {
+    throw new PairingError(401, "PAIRING_SERVER_MISMATCH", "Pairing token is bound to a different evaluation server");
+  }
+  const expectedServerUrl = entry.serverUrl ?? canonicalServerUrlForRequest(state, options.requestUrl, options.headers ?? {}, options.env ?? process.env);
+  if (payload.server_url !== expectedServerUrl) {
+    throw new PairingError(401, "PAIRING_SERVER_MISMATCH", "Pairing token audience URL does not match this evaluation server");
+  }
+  const audience = Array.isArray(payload.aud) ? payload.aud.map(String) : [String(payload.aud ?? "")];
+  if (!audience.includes(state.serverId) || !audience.includes(expectedServerUrl)) {
+    throw new PairingError(401, "PAIRING_SERVER_MISMATCH", "Pairing token audience is not bound to this evaluation server");
+  }
+  if (typeof payload.pairing !== "string" || !payload.pairing || typeof payload.nonce !== "string" || !payload.nonce) {
+    throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token binding claims are missing");
+  }
+  const tokenPermissions = validateTokenPermissions(payload.permissions);
+  if (!isPermissionSubset(tokenPermissions, entry.approvedPermissions)) {
+    throw new PairingError(403, "PAIRING_PERMISSION_DENIED", "Pairing token permissions exceed the locally approved permissions");
+  }
+  const identity = validateSubjectClaims(payload);
+  if (!payload.cnf || typeof payload.cnf !== "object" || typeof payload.cnf.jkt !== "string" || !payload.cnf.jwk) {
+    throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token is not DPoP-bound");
+  }
+  const cnfJwk = normalizePublicJwk(payload.cnf.jwk);
+  const cnfJkt = await publicJwkThumbprint(cnfJwk);
+  if (cnfJkt !== payload.cnf.jkt) {
+    throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token DPoP binding is invalid");
+  }
+  const expectedHtu = expectedHtuForRequest(state, options.requestUrl, options.headers ?? {}, options.env ?? process.env);
+  const localPermissions = intersectPermissions(entry.approvedPermissions, tokenPermissions);
+  if (localPermissions.length === 0) {
+    throw new PairingError(403, "PAIRING_PERMISSION_DENIED", "Pairing token grants no permissions allowed by the local ceiling");
+  }
+  if (entry.consumedAt) {
+    const existingPairing = state.pairings.find((item) => item.pairingId === entry.pairingId);
+    if (
+      entry.pairingId !== payload.pairing
+      || !existingPairing
+      || existingPairing.status !== "active"
+      || existingPairing.accountId !== identity.accountId
+      || existingPairing.workspaceId !== entry.workspaceId
+      || existingPairing.jkt !== cnfJkt
+    ) {
+      throw new PairingError(409, "PAIRING_ENROLLMENT_CONSUMED", "Enrollment has already been consumed by another pairing");
+    }
+    await verifyDpopProof({
+      proof: options.dpopProof,
+      method: options.method ?? "POST",
+      htu: expectedHtu,
+      accessToken: pairingToken,
+      expectedJkt: cnfJkt,
+      now: nowDate,
+      scope: `pairing-token:${payload.pairing}`,
+      consumeReplay: async (key, expiresAt) => consumeLocalReplay(state, key, expiresAt, nowDate),
+    });
+    const receiptExp = epochSeconds(nowDate) + MAX_PAIRING_TOKEN_TTL_SECONDS;
+    const receipt = await signServerJwt(state, {
+      aud: entry.issuer,
+      sub: existingPairing.pairingId,
+      exp: receiptExp,
+      jti: `receipt_${randomUUID()}`,
+      pairing: existingPairing.pairingId,
+      enrollment_id: entry.enrollmentId,
+      nonce: payload.nonce,
+      pairing_token_jti: payload.jti,
+      server_id: state.serverId,
+      server_url: existingPairing.serverUrl,
+      server_key_thumbprint: state.identity.keyThumbprint,
+      workspace: entry.workspaceId,
+      issuer: entry.issuer,
+      account_id: identity.accountId,
+      ory_issuer: identity.oryIssuer,
+      ory_subject: identity.orySubject,
+      email: identity.email,
+      name: identity.displayName,
+      dpop_jkt: cnfJkt,
+      permissions: existingPairing.permissions,
+      effective_permissions: existingPairing.effectivePermissions ?? localPermissions,
+    }, { typ: "spectra-pairing-receipt+jwt", nowDate });
+    return {
+      receipt,
+      pairing: formatPairingResponse(existingPairing),
+    };
+  }
+  if (state.pairings.some((item) => item.pairingId === payload.pairing)) {
+    throw new PairingError(409, "PAIRING_EXISTS", "This pairing has already been activated");
+  }
+  await verifyDpopProof({
+    proof: options.dpopProof,
+    method: options.method ?? "POST",
+    htu: expectedHtu,
+    accessToken: pairingToken,
+    expectedJkt: cnfJkt,
+    now: nowDate,
+    scope: `pairing-token:${payload.pairing}`,
+    consumeReplay: async (key, expiresAt) => consumeLocalReplay(state, key, expiresAt, nowDate),
+  });
+  const tokenReplayKey = `pairing-token-jti:${payload.jti}`;
+  if (!consumeLocalReplay(state, tokenReplayKey, new Date((payload.exp + 30) * 1000).toISOString(), nowDate)) {
+    throw new PairingError(409, "PAIRING_REPLAY", "Pairing token has already been used");
+  }
+  const serverUrl = expectedServerUrl;
+  const record = {
+    pairingId: payload.pairing,
+    enrollmentId: entry.enrollmentId,
+    serverId: state.serverId,
+    issuer: entry.issuer,
+    workspaceId: entry.workspaceId,
+    accountId: identity.accountId,
+    oryIssuer: identity.oryIssuer,
+    orySubject: identity.orySubject,
+    email: identity.email,
+    displayName: identity.displayName,
+    permissions: entry.approvedPermissions,
+    effectivePermissions: localPermissions,
+    jkt: cnfJkt,
+    tokenJti: payload.jti,
+    serverUrl,
+    status: "active",
+    createdAt: nowDate.toISOString(),
+    activatedAt: nowDate.toISOString(),
+    lastUsedAt: null,
+  };
+  const receiptExp = epochSeconds(nowDate) + MAX_PAIRING_TOKEN_TTL_SECONDS;
+  const receipt = await signServerJwt(state, {
+    aud: entry.issuer,
+    sub: payload.pairing,
+    exp: receiptExp,
+    jti: `receipt_${randomUUID()}`,
+    pairing: payload.pairing,
+    enrollment_id: entry.enrollmentId,
+    nonce: payload.nonce,
+    pairing_token_jti: payload.jti,
+    server_id: state.serverId,
+    server_url: serverUrl,
+    server_key_thumbprint: state.identity.keyThumbprint,
+    workspace: entry.workspaceId,
+    issuer: entry.issuer,
+    account_id: identity.accountId,
+    ory_issuer: identity.oryIssuer,
+    ory_subject: identity.orySubject,
+    email: identity.email,
+    name: identity.displayName,
+    dpop_jkt: cnfJkt,
+    permissions: entry.approvedPermissions,
+    effective_permissions: localPermissions,
+  }, { typ: "spectra-pairing-receipt+jwt", nowDate });
+  entry.consumedAt = nowDate.toISOString();
+  entry.pairingId = payload.pairing;
+  state.pairings.push(record);
+  pruneEnrollments(state, nowDate);
+  return {
+    receipt,
+    pairing: formatPairingResponse(record),
+  };
+}
+
 export async function claimPairing(root, options = {}) {
   const nowDate = normalizeTime(options.now);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (!fetchImpl) throw new PairingError(503, "PAIRING_UNAVAILABLE", "No fetch implementation is available");
-  const authorization = String(options.authorization ?? "");
-  const match = /^DPoP\s+([A-Za-z0-9._~+/-]+=*)$/i.exec(authorization.trim());
-  if (!match) throw new PairingError(401, "PAIRING_TOKEN_REQUIRED", "A DPoP pairing token is required");
-  const pairingToken = match[1];
+  if (!fetchImpl && options.enrollmentId === undefined) {
+    throw new PairingError(503, "PAIRING_UNAVAILABLE", "No fetch implementation is available");
+  }
+  const pairingToken = extractClaimPairingToken(options);
   assertPairingAttemptAllowed(root, options.clientKey, nowDate);
   return await withStateLock(root, async (state) => {
     await withIdentityThumbprints(state);
     await ensureIdentity(state, nowDate);
     await withIdentityThumbprints(state);
+    if (options.enrollmentId !== undefined && options.enrollmentId !== null && String(options.enrollmentId).trim() !== "") {
+      return await claimEnrollmentPairing(root, state, options, pairingToken, nowDate);
+    }
     let pending;
     try {
       pending = validatePairingCodeHash(state, options.code, nowDate);
@@ -925,7 +1611,7 @@ export async function claimPairing(root, options = {}) {
       recordPairingFailure(root, options.clientKey, nowDate);
       throw error;
     }
-    const header = decodeProtectedHeader(pairingToken);
+    decodeProtectedHeader(pairingToken);
     let unverified;
     try { unverified = decodeJwt(pairingToken); } catch { throw new PairingError(401, "PAIRING_TOKEN_INVALID", "Pairing token payload is invalid"); }
     if (unverified.iss !== pending.issuer) {
@@ -1039,22 +1725,7 @@ export async function claimPairing(root, options = {}) {
     state.pairings.push(record);
     return {
       receipt,
-      pairing: {
-        pairingId: record.pairingId,
-        serverId: record.serverId,
-        issuer: record.issuer,
-        workspaceId: record.workspaceId,
-        accountId: record.accountId,
-        oryIssuer: record.oryIssuer,
-        orySubject: record.orySubject,
-        email: record.email,
-        displayName: record.displayName,
-        permissions: record.permissions,
-        effectivePermissions: record.effectivePermissions,
-        jkt: record.jkt,
-        serverUrl: record.serverUrl,
-        activatedAt: record.activatedAt,
-      },
+      pairing: formatPairingResponse(record),
     };
   });
 }

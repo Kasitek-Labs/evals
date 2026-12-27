@@ -14,13 +14,16 @@ import {
   claimPairing,
   createPairingCode,
   createPairingContext,
+  enrollWithSpectra,
   identifyPairingServer,
+  inspectSpectraEnrollment,
   loadPairingState,
   pairingStatus,
   requiredPermissionFor,
   revokeLocalPairing,
   revokePendingPairingCode,
   rotateServerIdentityKey,
+  sha256Hex,
 } from "./pairing.mjs";
 
 export const API_VERSION = "1.0";
@@ -1198,6 +1201,8 @@ export function createEvalsServer(options = {}) {
         try {
           const result = await claimPairing(root, {
             code: input?.code,
+            enrollmentId: input?.enrollmentId,
+            pairingToken: input?.pairingToken,
             authorization: request.headers.authorization,
             dpopProof: request.headers.dpop,
             method: request.method,
@@ -4738,6 +4743,8 @@ export {
   claimPairing,
   authenticatePairingRequest,
   identifyPairingServer,
+  inspectSpectraEnrollment,
+  enrollWithSpectra,
   pairingStatus,
   revokeLocalPairing,
   revokePendingPairingCode,
@@ -4746,21 +4753,74 @@ export {
   requiredPermissionFor,
 } from "./pairing.mjs";
 
+function scrubTokenFromText(message, token) {
+  let text = String(message ?? "");
+  if (token) text = text.split(token).join("[redacted]");
+  return text.replace(/spe_[A-Za-z0-9._~-]+/g, "[redacted]");
+}
+
+async function maybeRunStartupEnrollment(root, { env = process.env, fetchImpl } = {}) {
+  const token = env.EVALS_ENROLL_TOKEN?.trim();
+  const issuer = env.EVALS_ENROLL_ISSUER?.trim();
+  if (!token || !issuer) return { status: "skipped", reason: "not_configured" };
+  try {
+    const tokenHash = sha256Hex(token);
+    const state = await loadPairingState(root);
+    if ((state.consumedEnrollmentTokens ?? []).includes(tokenHash)) {
+      console.log("enrollment skipped: startup enrollment token already consumed");
+      return { status: "skipped", reason: "already_consumed" };
+    }
+    const normalizedIssuer = issuer.replace(/\/+$/, "");
+    const configuredServerUrl = env.EVALS_PUBLIC_URL?.trim() ? env.EVALS_PUBLIC_URL.trim().replace(/\/+$/, "") : (state.publicUrl ?? null);
+    const hasMatchingActivePairing = (state.pairings ?? []).some((entry) =>
+      entry
+      && entry.status === "active"
+      && typeof entry.issuer === "string"
+      && entry.issuer.replace(/\/+$/, "") === normalizedIssuer
+      && (!configuredServerUrl || entry.serverUrl === configuredServerUrl),
+    );
+    if (hasMatchingActivePairing) {
+      console.log("enrollment skipped: matching active pairing already exists");
+      return { status: "skipped", reason: "active_pairing_exists" };
+    }
+    const result = await enrollWithSpectra(root, {
+      issuer,
+      token,
+      ...(env.EVALS_ENROLL_PERMISSIONS?.trim() ? { permissions: env.EVALS_ENROLL_PERMISSIONS.trim() } : {}),
+      ...(env.EVALS_PUBLIC_URL?.trim() ? { serverUrl: env.EVALS_PUBLIC_URL.trim() } : {}),
+    }, {
+      env,
+      serverVersion: SERVER_VERSION,
+      ...(fetchImpl ? { fetchImpl } : {}),
+    });
+    console.log(`enrollment awaiting confirmation for workspace ${result.workspaceName} (${result.workspaceId}) at ${result.serverUrl}`);
+    console.log(`approve enrollment: ${result.approvalUrl}`);
+    return { status: "enrolled", enrollmentId: result.enrollmentId, approvalUrl: result.approvalUrl };
+  } catch (error) {
+    const safeMessage = scrubTokenFromText(error instanceof Error ? error.message : String(error), token);
+    console.error(`enrollment failed: ${safeMessage}`);
+    return { status: "failed", error: safeMessage };
+  }
+}
+
 export async function startEvalsServer({
   port = Number(process.env.EVALS_UI_PORT ?? process.env.EVALS_API_PORT ?? 4320),
   host = "127.0.0.1",
   root = DEFAULT_DATA_DIR,
   cliPath,
   productTelemetry,
+  fetchImpl,
+  env = process.env,
 } = {}) {
   const telemetry = productTelemetry ?? new core.ProductTelemetryClient({
     product: "evals-cli",
     version: SERVER_VERSION,
-    deployment: core.detectTelemetryDeployment(process.env, "local"),
-    env: process.env,
+    deployment: core.detectTelemetryDeployment(env, "local"),
+    env,
   });
   const server = createEvalsServer({ root, ...(cliPath ? { cliPath } : {}), productTelemetry: telemetry });
   await new Promise((resolve) => server.listen(port, host, resolve));
+  await maybeRunStartupEnrollment(root, { env, fetchImpl });
   void telemetry.maybePrintNotice();
   void telemetry.emit("server.started", {
     command: "serve",
