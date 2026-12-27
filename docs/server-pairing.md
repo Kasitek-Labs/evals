@@ -30,7 +30,51 @@ The evaluation server identity and the Spectra token issuer are bound independen
   and pairing claims, while the evaluation server verifies Spectra's signature against the
   admin-approved issuer and its own local identity key thumbprint.
 
-## Admin workflow
+## Cloud-initiated enrollment
+
+Spectra administrators can connect an `evals serve` server with one generated setup
+command (**Connect server -> Setup command** or **Existing server**) without looking up
+workspace UUIDs or copying pairing codes back. Existing `spc_...` pairing codes and
+saved pairings remain supported.
+
+```bash
+read -r -s EVALS_ENROLL_TOKEN && export EVALS_ENROLL_TOKEN
+printf '%s\n' "$EVALS_ENROLL_TOKEN" | \
+  evals pairing enroll \
+    --issuer https://spectra.example.com \
+    --server-url https://evals.example.com \
+    --permissions read,run \
+    --data-dir ./spectra-workspace \
+    --token-stdin \
+    --yes
+```
+
+- Enrollment tokens (`spe_...`) are 256-bit random values with a 300-second TTL. Only
+  SHA-256 hashes are saved in `.runtime/pairing/state.json` (`pendingEnrollments` and
+  bounded `consumedEnrollmentTokens`); tokens are never printed, logged, or placed in
+  URLs. Token input precedence is `--token-stdin` > `EVALS_ENROLL_TOKEN` > hidden
+  no-echo TTY prompt.
+- `GET /api/pairing/identity` preserves all existing fields and advertises
+  `enrollmentSupported: true`, `enrollmentProtocolVersion: "1.0"`,
+  `modes: ["enrollment", "code"]`, `interactiveApprovalSupported: false`, and
+  `permissions: ["read", "run", "write", "manage"]`. Uninitialized servers report
+  `serverId: null` until first pairing or enrollment.
+- `evals pairing enroll` discovers `/.well-known/spectra-server-pairing`, inspects the
+  enrollment (`product === "spectra"`), displays destination workspace, product,
+  requested permissions, and server URL for confirmation (unless `--yes`), pins the
+  issuer JWKS, signs an ES256 `spectra-enrollment-claim+jwt`, and prints a non-secret
+  approval link (`<issuer>/servers?enrollment=<id>`).
+- `POST /api/pairing/claim` accepts either `{ code, pairingToken }` (legacy pairing
+  codes) or `{ enrollmentId, pairingToken }` (enrollment flow) with a browser `DPoP`
+  proof. Enrollment claims are idempotent for the matching active pairing (with a fresh
+  DPoP proof) and reject competing or expired claims.
+- **One-time startup enrollment** (optional for unattended deployments): set
+  `EVALS_ENROLL_TOKEN` and `EVALS_ENROLL_ISSUER` (plus optional
+  `EVALS_ENROLL_PERMISSIONS` and `EVALS_PUBLIC_URL`) when starting `evals serve`. Once
+  the token hash is recorded in `consumedEnrollmentTokens` or a matching active pairing
+  exists, subsequent restarts skip enrollment cleanly without duplicating connections.
+
+## Admin workflow (pairing codes)
 
 ```bash
 # Start the evaluation server (headless API, direct browser access via CORS).
@@ -192,6 +236,7 @@ Evaluation server (`evals serve`):
 | `EVALS_PUBLIC_URL` | Pinned public server URL for audience and DPoP `htu` validation behind proxies. |
 | `EVALS_TRUST_PROXY=1` | Trust `X-Forwarded-Proto`/`X-Forwarded-Host` for canonical URL derivation. |
 | `EVALS_REQUIRE_PAIRING=1` | Require pairing (or static SDK API token when configured) even before a code exists. |
+| `EVALS_ENROLL_TOKEN` / `EVALS_ENROLL_ISSUER` | Optional one-time startup enrollment credentials (`EVALS_ENROLL_PERMISSIONS` optional). |
 | `EVALS_API_TOKEN` / `EVALS_UI_TOKEN` | Static bearer auth preserved for SDK/CLI clients. |
 
 Spectra API: `SPECTRA_PAIRING_ISSUER`, `SPECTRA_PAIRING_ACCESS_TTL_SECONDS` (default 120, max 300),
