@@ -280,7 +280,7 @@ export const suiteSchema = {
     description: { type: "string", maxLength: 5_000 },
     suiteKind: { enum: ["regression", "capability"] },
     tags: stringArray,
-    tasks: { type: "array", minItems: 1, maxItems: 500, items: task },
+    tasks: { type: "array", minItems: 0, maxItems: 500, items: task },
   },
   additionalProperties: false,
 } as const;
