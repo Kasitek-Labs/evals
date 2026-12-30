@@ -111,6 +111,8 @@ export function requiredPermissionFor(method, pathname) {
   }
   if (
     (path === "/api/suites/plan" && verb === "POST")
+    || (path === "/api/suites/readiness" && verb === "POST")
+    || (/^\/api\/suites\/[^/]+\/readiness$/.test(path) && verb === "POST")
     || (path === "/api/targets/preview" && verb === "POST")
     || (path === "/api/datasets/preview" && verb === "POST")
     || (path === "/api/compare" && verb === "POST")

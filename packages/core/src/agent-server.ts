@@ -188,6 +188,35 @@ export class AgentServerClient {
     return payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
   }
 
+  async knowledgeBase(id: string): Promise<{ knowledgeBase?: Record<string, unknown>; stats?: Record<string, unknown> }> {
+    const { payload } = await this.request(`/v1/knowledge-bases/${encodeURIComponent(id)}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const knowledgeBase = value.knowledgeBase && typeof value.knowledgeBase === "object"
+      ? value.knowledgeBase as Record<string, unknown>
+      : undefined;
+    const stats = value.stats && typeof value.stats === "object"
+      ? value.stats as Record<string, unknown>
+      : undefined;
+    return {
+      ...(knowledgeBase ? { knowledgeBase } : {}),
+      ...(stats ? { stats } : {}),
+    };
+  }
+
+  async agentKnowledgeBases(
+    agentId: string,
+    versionId?: string,
+  ): Promise<{ versionId?: string; knowledgeBases: Record<string, unknown>[] }> {
+    const query = versionId ? `?versionId=${encodeURIComponent(versionId)}` : "";
+    const { payload } = await this.request(`/v1/agents/${encodeURIComponent(agentId)}/knowledge-bases${query}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.knowledgeBases) ? value.knowledgeBases : [];
+    return {
+      ...(stringValue(value.versionId) ? { versionId: stringValue(value.versionId)! } : {}),
+      knowledgeBases: rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object"),
+    };
+  }
+
   async createKnowledgeUploadSession(kbId: string, input: { filename: string; mimeType: string; sizeBytes: number }): Promise<Record<string, unknown>> {
     const { payload } = await this.request(`/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions`, {
       method: "POST",
@@ -241,6 +270,42 @@ export class AgentServerClient {
     const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     const rows = Array.isArray(value.tools) ? value.tools : [];
     return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async tool(id: string): Promise<{ tool?: Record<string, unknown>; versions: Record<string, unknown>[] }> {
+    const { payload } = await this.request(`/v1/tools/${encodeURIComponent(id)}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const tool = value.tool && typeof value.tool === "object" ? value.tool as Record<string, unknown> : undefined;
+    const versions = Array.isArray(value.versions)
+      ? value.versions.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
+      : [];
+    return { ...(tool ? { tool } : {}), versions };
+  }
+
+  async approvalPolicies(query: { scopeType?: string; scopeId?: string } = {}): Promise<Array<Record<string, unknown>>> {
+    const params = new URLSearchParams();
+    if (query.scopeType) params.set("scopeType", query.scopeType);
+    if (query.scopeId) params.set("scopeId", query.scopeId);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    const { payload } = await this.request(`/v1/approval-policies${suffix}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.policies) ? value.policies : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async httpConnections(): Promise<Array<Record<string, unknown>>> {
+    const { payload } = await this.request("/v1/http-connections");
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    const rows = Array.isArray(value.connections) ? value.connections : [];
+    return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async httpConnection(id: string): Promise<Record<string, unknown> | undefined> {
+    const { payload } = await this.request(`/v1/http-connections/${encodeURIComponent(id)}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.connection && typeof value.connection === "object"
+      ? value.connection as Record<string, unknown>
+      : undefined;
   }
 
   async models(): Promise<{ provider: string | null; current: string | null; models: Array<{ id: string; name?: string; free?: boolean; contextLength?: number }> }> {
@@ -313,6 +378,14 @@ export class AgentServerClient {
     const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     const rows = Array.isArray(value.connections) ? value.connections : [];
     return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
+  }
+
+  async mcpConnection(id: string): Promise<Record<string, unknown> | undefined> {
+    const { payload } = await this.request(`/v1/mcp/connections/${encodeURIComponent(id)}`);
+    const value = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+    return value.connection && typeof value.connection === "object"
+      ? value.connection as Record<string, unknown>
+      : undefined;
   }
 
   async mcpCatalogue(): Promise<Array<Record<string, unknown>>> {

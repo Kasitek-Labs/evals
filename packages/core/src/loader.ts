@@ -6,6 +6,7 @@ import { parse as parseJsonSource } from "json-source-map";
 import {
   isJsonObject,
   suiteSchema,
+  validateSuiteRequirements,
   type GraderSpec,
   type SuiteSpec,
   type SuiteValidationIssue,
@@ -137,7 +138,16 @@ export function validateSuite(raw: unknown): SuiteSpec {
       });
     }
   });
+  issues.push(...validateSuiteRequirements(suite));
   if (issues.length > 0) throw new SuiteValidationError("Suite failed semantic validation", issues);
+  // Normalize the accepted `requirementIds` input alias to canonical `requirementRefs`.
+  for (const task of suite.tasks) {
+    const rawTask = task as TaskSpec & { requirementIds?: string[] };
+    if (rawTask.requirementIds !== undefined) {
+      if (rawTask.requirementRefs === undefined) rawTask.requirementRefs = rawTask.requirementIds;
+      delete rawTask.requirementIds;
+    }
+  }
   return suite;
 }
 
