@@ -35,7 +35,7 @@ const capabilities: TargetCapabilities = {
   transcript: true,
   toolCalls: true,
   multiTurn: true,
-  mcpEndpoint: true,
+  mcpEndpoint: false,
   approvals: true,
   cost: true,
 };
@@ -344,17 +344,29 @@ export class AgentServerTargetAdapter implements TargetAdapter {
       const deployments = Array.isArray(getPath(detail.payload, "deployments"))
         ? getPath(detail.payload, "deployments") as unknown[]
         : [];
-      let version = versions.length > 0 ? jsonObject(versions[0]) : undefined;
+      const clientOptions = jsonObject(this.config.options);
+      const pinnedVersionId =
+        asString(clientOptions.nexusVersionId) ??
+        asString((this.config as { versionId?: unknown }).versionId);
+      let version: JsonObject | undefined;
       if (this.config.deploymentId) {
+        // A pinned deployment must resolve to its own version; never fall back
+        // to the newest published version when the pin cannot be resolved.
         const deployment = deployments
           .map((entry) => jsonObject(entry))
           .find((entry) => asString(entry.id) === this.config.deploymentId);
         const versionId = asString(deployment?.version_id ?? deployment?.versionId);
-        if (versionId) {
+        if (versionId && (!pinnedVersionId || pinnedVersionId === versionId)) {
           version = versions
             .map((entry) => jsonObject(entry))
-            .find((entry) => asString(entry.id) === versionId) ?? version;
+            .find((entry) => asString(entry.id) === versionId);
         }
+      } else if (pinnedVersionId) {
+        version = versions
+          .map((entry) => jsonObject(entry))
+          .find((entry) => asString(entry.id) === pinnedVersionId);
+      } else {
+        version = versions.length > 0 ? jsonObject(versions[0]) : undefined;
       }
       const config = jsonObject(version?.config);
       const toolDefinitions = toolDefinitionsFromConfig(config);

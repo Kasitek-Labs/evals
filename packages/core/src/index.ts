@@ -70,3 +70,5 @@ export * from "./environment-execution.js";
 export * from "./plan-environment.js";
 export * from "./verification.js";
 export * from "./product-telemetry.js";
+export * from "./readiness.js";
+export { canonicalizeSuiteSpec, taskRequirementRefs } from "@kasitek/evals-contracts";

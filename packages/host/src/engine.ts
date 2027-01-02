@@ -224,6 +224,12 @@ export async function executeHostedTrial(
     clock: { now: clock },
     ...(input.signal ? { signal: input.signal } : {}),
     ...(input.redaction ? { redact: (value: unknown) => redactValue(value, input.redaction) } : {}),
+    ...((input.rubricJudge ?? runtime.rubricJudge)
+      ? { rubricJudge: input.rubricJudge ?? runtime.rubricJudge }
+      : {}),
+    ...((input.judgeOptions ?? runtime.judgeOptions)
+      ? { judgeOptions: input.judgeOptions ?? runtime.judgeOptions }
+      : {}),
   };
   return evaluationEngine.executeTrial(input.plan, { taskId: input.taskId, trial: input.trial }, host);
 }

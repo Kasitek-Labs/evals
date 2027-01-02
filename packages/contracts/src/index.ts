@@ -3,7 +3,9 @@ import type { EffectClass, ExecutionMode, TargetTransport } from "./policy.js";
 import type { ProfileConnectionBinding, ProfileConnectionRequirement } from "./connections.js";
 import type { VerifierAssertionResult } from "./verification.js";
 import type { ReliabilitySummary } from "./reliability.js";
+import type { SuiteRequirement } from "./requirements.js";
 export * from "./environment-host.js";
+export * from "./requirements.js";
 
 export const SUITE_SCHEMA_VERSION = "1.0" as const;
 export const BUNDLE_SCHEMA_VERSION = "1.0" as const;
@@ -338,6 +340,8 @@ export interface TaskSpec {
   datasetRef?: DatasetTaskRef;
   /** External grader references resolved and appended at compilation time. */
   graderRefs?: GraderRef[];
+  /** Suite requirement ids needed by this task. Empty/absent means no resource dependencies. */
+  requirementRefs?: string[];
   scoring?: ScoringConfig;
   referenceSolution?: ReferenceSolution;
 }
@@ -349,6 +353,8 @@ export interface SuiteSpec {
   description?: string;
   suiteKind: SuiteKind;
   tags?: string[];
+  /** Resource/evidence dependencies shared by tasks through requirementRefs. */
+  requirements?: SuiteRequirement[];
   tasks: TaskSpec[];
 }
 

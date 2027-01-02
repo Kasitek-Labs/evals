@@ -2,6 +2,8 @@ import type {
   FrozenPlan,
   GraderResult,
   GraderSpec,
+  JudgeOptions,
+  RubricJudgeProvider,
   TargetAdapter,
   TargetCapabilities,
   TrialResult,
@@ -127,6 +129,9 @@ export interface HostRuntimeOptions {
   network: HostNetworkAdapter;
   credentials: HostCredentialAdapter;
   execution?: HostExecutionAdapter;
+  /** Optional host-supplied async rubric judge; providers are injected by the host. */
+  rubricJudge?: RubricJudgeProvider;
+  judgeOptions?: JudgeOptions;
 }
 
 export interface CompileHostedPlanInput {
@@ -155,6 +160,9 @@ export interface ExecuteHostedTrialInput {
   signal?: AbortSignal;
   now?: () => string;
   execution?: HostExecutionAdapter;
+  /** Per-trial rubric judge override; falls back to runtime.rubricJudge. */
+  rubricJudge?: RubricJudgeProvider;
+  judgeOptions?: JudgeOptions;
   /** Resolved secrets to strip from persisted execution/trajectory/verifier evidence. */
   redaction?: HostRedactionOptions;
 }

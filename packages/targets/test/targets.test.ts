@@ -603,7 +603,7 @@ describe("EVL-07 capability negotiation per adapter", () => {
   it("blocks the unavailable mock-mcp dependency only where mcpEndpoint is missing", () => {
     for (const { name, adapter } of adapters()) {
       const negotiation = negotiateCapabilities([unavailableDependency], adapter.capabilities);
-      expect(negotiation.admitted, name).toBe(name !== "model-direct");
+      expect(negotiation.admitted, name).toBe(!["model-direct", "agent-server"].includes(name));
     }
   });
 });

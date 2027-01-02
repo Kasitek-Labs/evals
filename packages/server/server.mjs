@@ -93,6 +93,394 @@ function publicTargetConfig(config) {
   return { ...rest, hasApiKey: Boolean(apiKey) };
 }
 
+const DIRECT_NATIVE_CAPABILITY_IDS = {
+  transcript: "transcript",
+  toolCalls: "tool_calls",
+  approvals: "approval_events",
+  multiTurn: "multi_turn",
+  mcpEndpoint: "mcp_endpoint",
+  cost: "cost",
+  outcomeState: "outcome_state",
+  judge: "judge",
+};
+
+function directUnresolvedInspection(input) {
+  const observedAt = input.observedAt ?? new Date().toISOString();
+  const warning = { code: input.code, message: input.reason };
+  return {
+    deployment: {
+      connectionId: input.connectionId ?? "",
+      agentId: input.agentId ?? "",
+      versionId: input.versionId ?? "",
+      deploymentId: input.deploymentId ?? "",
+    },
+    resolution: { resolved: false, code: input.code, reason: input.reason },
+    tools: [],
+    knowledge: [],
+    knowledgeBindingsVerified: false,
+    approvalPolicies: [],
+    approvalPoliciesVerified: false,
+    builtinTools: [],
+    capabilities: { ...core.NATIVE_AGENT_SERVER_CAPABILITIES },
+    warnings: [warning],
+    unverified: [warning],
+    limitations: [],
+    observedAt,
+  };
+}
+
+async function inspectDirectTargetConfig(root, { config, targetId, observedAt }) {
+  const adapter = typeof config?.adapter === "string" ? config.adapter : "";
+  if (adapter !== "agent-server") {
+    return directUnresolvedInspection({
+      code: "TARGET_NOT_NATIVE",
+      reason: `Target adapter "${adapter || "unknown"}" is not a native Agent Server deployment.`,
+      observedAt,
+    });
+  }
+  const agentId = typeof config.agentId === "string" ? config.agentId.trim() : "";
+  const pinnedVersionId = typeof config.versionId === "string" ? config.versionId.trim() : "";
+  const deploymentId = typeof config.deploymentId === "string" ? config.deploymentId.trim() : "";
+  const baseInput = { agentId, versionId: pinnedVersionId, deploymentId, observedAt };
+  if (!agentId) {
+    return directUnresolvedInspection({
+      ...baseInput,
+      connectionId: typeof config.connectionId === "string" ? config.connectionId.trim() : "",
+      code: "TARGET_CONFIG_INVALID",
+      reason: "Agent Server target requires agentId.",
+    });
+  }
+  let baseUrl = typeof config.baseUrl === "string" ? config.baseUrl.trim() : "";
+  let apiKey = typeof config.apiKey === "string" ? config.apiKey : "";
+  let connectionId = typeof config.connectionId === "string" ? config.connectionId.trim() : "";
+  const connections = await core.loadConnections(connectionsPath(root)).catch(() => []);
+  if (connectionId) {
+    const existing = connections.find((entry) => entry.id === connectionId);
+    if (existing) {
+      if (!baseUrl) baseUrl = existing.baseUrl;
+      if (!apiKey) apiKey = existing.apiKey;
+    }
+  }
+  if (!baseUrl || !apiKey) {
+    const normalized = baseUrl.replace(/\/+$/, "");
+    const match = normalized
+      ? connections.find((entry) => entry.baseUrl.replace(/\/+$/, "") === normalized)
+      : undefined;
+    if (match) {
+      if (!baseUrl) baseUrl = match.baseUrl;
+      if (!apiKey) apiKey = match.apiKey;
+      if (!connectionId) connectionId = match.id;
+    }
+  }
+  if (!baseUrl || !apiKey) {
+    return directUnresolvedInspection({
+      ...baseInput,
+      connectionId,
+      code: "CONNECTION_UNAVAILABLE",
+      reason: "Agent Server target requires a baseUrl and apiKey, or a matching connected agent server.",
+    });
+  }
+  if (!connectionId) connectionId = `target:${targetId}`;
+  const headers = config.headers && typeof config.headers === "object" && !Array.isArray(config.headers)
+    ? Object.fromEntries(
+        Object.entries(config.headers)
+          .filter(([, value]) => typeof value === "string")
+          .map(([key, value]) => [key, String(value)]),
+      )
+    : undefined;
+  try {
+    return await core.inspectAgentServerDeployment({
+      connection: {
+        id: connectionId,
+        baseUrl,
+        apiKey,
+        ...(headers && Object.keys(headers).length ? { headers } : {}),
+      },
+      connectionId,
+      agentId,
+      ...(pinnedVersionId ? { versionId: pinnedVersionId } : {}),
+      ...(deploymentId ? { deploymentId } : {}),
+      capabilities: { ...core.NATIVE_AGENT_SERVER_CAPABILITIES },
+      ...(observedAt ? { observedAt } : {}),
+    });
+  } catch (error) {
+    return directUnresolvedInspection({
+      ...baseInput,
+      connectionId,
+      code: "AGENT_INSPECTION_FAILED",
+      reason: `Agent Server deployment could not be inspected: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+}
+
+async function inspectDirectConnectionTarget(coreLib, resolved, observedAt) {
+  const connection = resolved.connection;
+  const agent = resolved.agent;
+  return await coreLib.inspectAgentServerDeployment({
+    connection: { id: connection.id, baseUrl: connection.baseUrl, apiKey: connection.apiKey },
+    connectionId: connection.id,
+    agentId: agent.id,
+    ...(agent.deploymentId ? { deploymentId: String(agent.deploymentId) } : {}),
+    capabilities: { ...coreLib.NATIVE_AGENT_SERVER_CAPABILITIES },
+    ...(observedAt ? { observedAt } : {}),
+  });
+}
+
+function resourcesSnapshotForInspection(inspection) {
+  return {
+    deployment: inspection.deployment,
+    resolution: inspection.resolution,
+    tools: inspection.tools,
+    knowledge: inspection.knowledge,
+    knowledgeBindingsVerified: inspection.knowledgeBindingsVerified,
+    approvalPolicies: inspection.approvalPolicies,
+    approvalPoliciesVerified: inspection.approvalPoliciesVerified,
+    builtinTools: inspection.builtinTools,
+    capabilities: inspection.capabilities,
+    limitations: inspection.limitations,
+    warnings: inspection.warnings,
+    unverified: inspection.unverified,
+    observedAt: inspection.observedAt,
+  };
+}
+
+function pinnedResourcesForInspection(inspection) {
+  return {
+    deployment: inspection.deployment,
+    resources: resourcesSnapshotForInspection(inspection),
+    observedAt: inspection.observedAt,
+    ...(inspection.limitations.length > 0 ? { limitations: inspection.limitations } : {}),
+  };
+}
+
+function directTargetResourcesPayload(targetId, targetKind, inspection) {
+  const evidenceCapabilities = Object.entries(inspection.capabilities)
+    .filter(([, enabled]) => enabled === true)
+    .map(([capability]) => {
+      const id = DIRECT_NATIVE_CAPABILITY_IDS[capability] ?? capability;
+      return { id, name: id };
+    });
+  return {
+    targetId,
+    kind: targetKind,
+    deployment: inspection.deployment,
+    resolution: inspection.resolution,
+    resources: {
+      tools: inspection.tools,
+      knowledge: inspection.knowledge,
+      knowledgeBindingsVerified: inspection.knowledgeBindingsVerified,
+      approvalPolicies: inspection.approvalPolicies,
+      approvalPoliciesVerified: inspection.approvalPoliciesVerified,
+      builtinTools: inspection.builtinTools,
+      evidenceCapabilities,
+      limitations: inspection.limitations,
+    },
+    observedAt: inspection.observedAt,
+    warnings: inspection.warnings,
+    unverified: inspection.unverified,
+    limitations: inspection.limitations,
+  };
+}
+
+async function directTargetById(root, id) {
+  const entry = (await listTargetsFor(root, true)).find((target) => target.id === id);
+  if (!entry) return { error: "target not found", statusCode: 404 };
+  if (!entry.path || entry.error) {
+    return { error: entry.error ?? "target not found", statusCode: entry.error ? 400 : 404 };
+  }
+  const targetAbs = resolve(root, entry.path);
+  if (!inside(join(root, "targets"), targetAbs)) {
+    return { error: "target is outside the allowed directory", statusCode: 400 };
+  }
+  try {
+    const config = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+    return { entry, config };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error), statusCode: 400 };
+  }
+}
+
+async function directSuiteById(root, id) {
+  const entry = (await listSuitesFor(root)).find((suite) => suite.id === id);
+  if (!entry?.path) return { error: "suite not found", statusCode: 404 };
+  const suiteAbs = resolve(root, entry.path);
+  if (!inside(join(root, "suites"), suiteAbs)) {
+    return { error: "suite is outside the allowed directory", statusCode: 400 };
+  }
+  try {
+    const loaded = await core.readSuiteFile(suiteAbs);
+    return { entry, suiteAbs, ...loaded };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      statusCode: 400,
+      ...(Array.isArray(error?.issues) ? { issues: error.issues } : {}),
+    };
+  }
+}
+
+function directDraftSuiteFromInput(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { error: "suite object is required" };
+  }
+  const raw = JSON.parse(JSON.stringify(input));
+  if (typeof raw.name === "string" && raw.title === undefined) raw.title = raw.name;
+  delete raw.name;
+  if (Array.isArray(raw.cases) && raw.cases.length > 0 && (!Array.isArray(raw.tasks) || raw.tasks.length === 0)) {
+    return { error: "suite.tasks are required; convert legacy cases to canonical tasks before readiness" };
+  }
+  delete raw.cases;
+  if (!Array.isArray(raw.tasks)) raw.tasks = [];
+  if (!raw.schemaVersion) raw.schemaVersion = "1.0";
+  if (!raw.suiteKind) raw.suiteKind = "capability";
+  if (typeof raw.id !== "string" || !raw.id.trim()) raw.id = "suite-draft";
+  if (typeof raw.title !== "string" || !raw.title.trim()) raw.title = "Suite draft";
+  try {
+    return { suite: core.validateSuite(raw) };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      ...(Array.isArray(error?.issues) ? { issues: error.issues } : {}),
+    };
+  }
+}
+
+function directSuiteRequiresAdmission(suite, adapter) {
+  if (adapter === "agent-server") return true;
+  if (Array.isArray(suite.requirements) && suite.requirements.length > 0) return true;
+  return (Array.isArray(suite.tasks) ? suite.tasks : []).some((task) => core.taskRequirementRefs(task).length > 0);
+}
+
+function directSelectionFromRunInput(input) {
+  const taskIds = Array.isArray(input.taskIds)
+    ? input.taskIds.map(String)
+    : Array.isArray(input.tasks)
+      ? input.tasks.map(String)
+      : [];
+  const tags = Array.isArray(input.tags) ? input.tags.map(String) : [];
+  const selection = {};
+  if (taskIds.length > 0) selection.taskIds = taskIds;
+  if (tags.length > 0) selection.tags = tags;
+  return Object.keys(selection).length > 0 ? selection : undefined;
+}
+
+function sendDirectReadinessConflict(response, code, message, readiness, blockers, extra = {}) {
+  return send(response, 409, {
+    error: { code, message, readiness },
+    code,
+    readiness,
+    ...(Array.isArray(blockers) && blockers.length > 0 ? { blockers } : {}),
+    ...extra,
+  });
+}
+
+const DIRECT_RUN_PROVENANCE_FILE = "direct-run.json";
+
+function directRunMetadata(run) {
+  return {
+    ...(Array.isArray(run.requestedTaskIds) ? { requestedTaskIds: run.requestedTaskIds } : {}),
+    ...(Array.isArray(run.executedTaskIds) ? { executedTaskIds: run.executedTaskIds } : {}),
+    ...(Array.isArray(run.skippedTasks) ? { skippedTasks: run.skippedTasks } : {}),
+    ...(run.coverage && typeof run.coverage === "object" ? { coverage: run.coverage } : {}),
+    ...(run.admission && typeof run.admission === "object" ? { admission: run.admission } : {}),
+    ...(run.pinnedResources && typeof run.pinnedResources === "object" ? { pinnedResources: run.pinnedResources } : {}),
+    ...(run.executionRecheck && typeof run.executionRecheck === "object" ? { executionRecheck: run.executionRecheck } : {}),
+  };
+}
+
+async function readDirectRunProvenance(bundleDir) {
+  try {
+    return directRunMetadata(await jsonFile(join(bundleDir, DIRECT_RUN_PROVENANCE_FILE)));
+  } catch {
+    return {};
+  }
+}
+
+function directStableResourcesSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const { observedAt: _observedAt, ...rest } = snapshot;
+  return rest;
+}
+
+function directResourcesDigest(snapshot) {
+  return core.sha256Json(JSON.parse(JSON.stringify(snapshot)));
+}
+
+function compareDirectRunRecheck({ checkedAt, pinnedResources, inspection, readiness }) {
+  const reasons = [];
+  const currentDeployment = inspection.deployment;
+  const currentResources = resourcesSnapshotForInspection(inspection);
+  const pinnedDeployment = pinnedResources?.deployment;
+  let resourcesChanged = false;
+  const pinnedStable = directStableResourcesSnapshot(pinnedResources?.resources);
+  if (pinnedStable) {
+    const currentStable = directStableResourcesSnapshot(currentResources);
+    if (directResourcesDigest(currentStable) !== directResourcesDigest(pinnedStable)) {
+      resourcesChanged = true;
+      reasons.push({
+        code: "RESOURCES_CHANGED",
+        message: "The deployed agent resources changed after the run was admitted.",
+      });
+    }
+  }
+  if (pinnedDeployment) {
+    if (pinnedDeployment.versionId && currentDeployment.versionId && pinnedDeployment.versionId !== currentDeployment.versionId) {
+      reasons.push({
+        code: "DEPLOYMENT_VERSION_CHANGED",
+        message: `Pinned version ${pinnedDeployment.versionId} no longer matches current version ${currentDeployment.versionId}.`,
+      });
+    }
+    if (pinnedDeployment.deploymentId && currentDeployment.deploymentId && pinnedDeployment.deploymentId !== currentDeployment.deploymentId) {
+      reasons.push({
+        code: "DEPLOYMENT_CHANGED",
+        message: `Pinned deployment ${pinnedDeployment.deploymentId} no longer matches current deployment ${currentDeployment.deploymentId}.`,
+      });
+    }
+    if (pinnedDeployment.configHash && currentDeployment.configHash && pinnedDeployment.configHash !== currentDeployment.configHash) {
+      reasons.push({
+        code: "DEPLOYMENT_CONFIG_CHANGED",
+        message: "The deployed agent configuration changed after the run was admitted.",
+      });
+    }
+  }
+  const blockedTaskIds = readiness.tasks.filter((task) => task.status !== "ready").map((task) => task.taskId);
+  if (blockedTaskIds.length > 0 || readiness.status !== "ready") {
+    for (const blocker of readiness.blockers) {
+      reasons.push({ code: blocker.code, message: blocker.message });
+    }
+    if (readiness.blockers.length === 0 && blockedTaskIds.length > 0) {
+      reasons.push({
+        code: "READINESS_BLOCKED",
+        message: `Tasks are no longer ready: ${blockedTaskIds.join(", ")}.`,
+      });
+    }
+  }
+  if (!inspection.resolution?.resolved && reasons.length === 0) {
+    reasons.push({
+      code: inspection.resolution?.code ?? "DEPLOYMENT_UNRESOLVED",
+      message: `Deployment could not be resolved: ${inspection.resolution?.reason ?? "unknown reason"}.`,
+    });
+  }
+  const deploymentChanged = Boolean(
+    pinnedDeployment &&
+      (pinnedDeployment.versionId !== currentDeployment.versionId ||
+        pinnedDeployment.deploymentId !== currentDeployment.deploymentId ||
+        pinnedDeployment.configHash !== currentDeployment.configHash),
+  );
+  const status = reasons.length > 0
+    ? deploymentChanged || resourcesChanged
+      ? "changed"
+      : "blocked"
+    : "ready";
+  return {
+    checkedAt,
+    status,
+    reasons,
+    deployment: currentDeployment,
+    resources: currentResources,
+  };
+}
+
 async function jsonFile(path) {
   return JSON.parse(await readFile(path, "utf8"));
 }
@@ -881,7 +1269,7 @@ async function profileDetailFor(root, profileId) {
   };
 }
 
-function launchRunProcess(options) {
+async function launchRunProcess(options) {
   const trials = Math.max(1, Math.min(50, Number(options.trials ?? 1) || 1));
   const concurrency = Math.max(1, Math.min(16, Number(options.concurrency ?? 4) || 4));
   const id = randomUUID();
@@ -899,6 +1287,29 @@ function launchRunProcess(options) {
   for (const tag of Array.isArray(options.tags) ? options.tags : []) args.push("--tag", String(tag));
   for (const task of Array.isArray(options.tasks) ? options.tasks : []) args.push("--task", String(task));
   for (const tag of Array.isArray(options.runTags) ? options.runTags : []) args.push("--tag-run", String(tag));
+  const metadata = options.metadata && typeof options.metadata === "object" ? options.metadata : {};
+  const persistedMetadata = directRunMetadata(metadata);
+  if (Object.keys(persistedMetadata).length > 0) {
+    // Direct runs have no queue: pin the admitted resource identity/provenance in
+    // the result bundle before dispatch, and fail closed if this write fails.
+    try {
+      await mkdir(out, { recursive: true });
+      await writeFile(
+        join(out, DIRECT_RUN_PROVENANCE_FILE),
+        `${JSON.stringify({
+          schemaVersion: "1.0",
+          persistedAt: new Date().toISOString(),
+          ...persistedMetadata,
+        }, null, 2)}\n`,
+        { encoding: "utf8", flag: "wx" },
+      );
+    } catch (error) {
+      throw Object.assign(
+        new Error(`failed to persist direct run provenance: ${error instanceof Error ? error.message : String(error)}`),
+        { statusCode: 500 },
+      );
+    }
+  }
   const child = spawnCli(options.root, args);
   const run = {
     id,
@@ -909,6 +1320,7 @@ function launchRunProcess(options) {
     child,
     profileId: options.profileId,
     connectionId: options.connectionId,
+    ...metadata,
   };
   options.runs.set(id, run);
   const append = (chunk) => {
@@ -1152,6 +1564,8 @@ export function createEvalsServer(options = {}) {
             "workspace",
             "suites",
             "targets",
+            "targetResources",
+            "suiteReadiness",
             "profiles",
             "connections",
             "datasets",
@@ -1267,6 +1681,63 @@ export function createEvalsServer(options = {}) {
       }
 
       if (url.pathname === "/api/suites" && request.method === "GET") return send(response, 200, { suites: await listSuitesFor(root, url.searchParams.get("enriched") === "1") });
+      // Native Agent Server readiness for the immutable direct workspace files.
+      if (url.pathname === "/api/suites/readiness" && request.method === "POST") {
+        const input = await body(request);
+        const targetId = String(input.targetId ?? "").trim();
+        if (!targetId) return send(response, 400, { error: "targetId is required" });
+        const draft = directDraftSuiteFromInput(input.suite);
+        if (draft.error) return send(response, 400, { error: draft.error, ...(draft.issues ? { issues: draft.issues } : {}) });
+        const target = await directTargetById(root, targetId);
+        if (target.error) return send(response, target.statusCode ?? 404, { error: target.error });
+        const observedAt = new Date().toISOString();
+        const inspection = await inspectDirectTargetConfig(root, {
+          config: target.config,
+          targetId: target.entry.id ?? targetId,
+          observedAt,
+        });
+        const selection = Array.isArray(input.taskIds) ? { taskIds: input.taskIds.map(String) } : undefined;
+        const readiness = core.evaluateSuiteReadiness({
+          suite: draft.suite,
+          targetId: target.entry.id ?? targetId,
+          inspection,
+          ...(selection ? { selection } : {}),
+          capabilities: { ...core.NATIVE_AGENT_SERVER_CAPABILITIES },
+          observedAt,
+        });
+        return send(response, 200, { readiness });
+      }
+      if (url.pathname.startsWith("/api/suites/") && url.pathname.endsWith("/readiness") && request.method === "POST") {
+        const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length, -"/readiness".length));
+        const input = await body(request);
+        const targetId = String(input.targetId ?? "").trim();
+        if (!targetId) return send(response, 400, { error: "targetId is required" });
+        const loaded = await directSuiteById(root, suiteId);
+        if (loaded.error) {
+          return send(response, loaded.statusCode ?? 404, {
+            error: loaded.error,
+            ...(loaded.issues ? { issues: loaded.issues } : {}),
+          });
+        }
+        const target = await directTargetById(root, targetId);
+        if (target.error) return send(response, target.statusCode ?? 404, { error: target.error });
+        const observedAt = new Date().toISOString();
+        const inspection = await inspectDirectTargetConfig(root, {
+          config: target.config,
+          targetId: target.entry.id ?? targetId,
+          observedAt,
+        });
+        const selection = Array.isArray(input.taskIds) ? { taskIds: input.taskIds.map(String) } : undefined;
+        const readiness = core.evaluateSuiteReadiness({
+          suite: loaded.suite,
+          targetId: target.entry.id ?? targetId,
+          inspection,
+          ...(selection ? { selection } : {}),
+          capabilities: { ...core.NATIVE_AGENT_SERVER_CAPABILITIES },
+          observedAt,
+        });
+        return send(response, 200, { readiness });
+      }
       if (url.pathname.startsWith("/api/suites/") && url.pathname.endsWith("/revisions") && request.method === "GET") {
         const suiteId = decodeURIComponent(url.pathname.slice("/api/suites/".length, -"/revisions".length));
         const store = await getStore();
@@ -1602,7 +2073,7 @@ export function createEvalsServer(options = {}) {
             concurrency: Math.max(1, Math.min(16, Number(input.concurrency ?? settings.concurrency ?? 4) || 4)),
           });
         }
-        const launched = launchRunProcess({
+        const launched = await launchRunProcess({
           root,
           resultsDir,
           runs,
@@ -1818,6 +2289,26 @@ export function createEvalsServer(options = {}) {
             example: false,
           },
         });
+      }
+      if (url.pathname.startsWith("/api/targets/") && url.pathname.endsWith("/resources") && request.method === "GET") {
+        const id = decodeURIComponent(url.pathname.slice("/api/targets/".length, -"/resources".length));
+        const target = await directTargetById(root, id);
+        if (target.error) return send(response, target.statusCode ?? 404, { error: target.error });
+        const observedAt = new Date().toISOString();
+        const inspection = await inspectDirectTargetConfig(root, {
+          config: target.config,
+          targetId: target.entry.id ?? id,
+          observedAt,
+        });
+        return send(
+          response,
+          200,
+          directTargetResourcesPayload(
+            target.entry.id ?? id,
+            String(target.entry.adapter ?? target.config.adapter ?? "unknown"),
+            inspection,
+          ),
+        );
       }
       if (url.pathname.startsWith("/api/targets/") && request.method === "GET") {
         const id = decodeURIComponent(url.pathname.slice("/api/targets/".length));
@@ -2704,7 +3195,7 @@ export function createEvalsServer(options = {}) {
         } catch (error) {
           return send(response, 400, { error: error instanceof Error ? error.message : String(error) });
         }
-        const launched = launchRunProcess({
+        const launched = await launchRunProcess({
           root,
           resultsDir,
           runs,
@@ -3474,6 +3965,9 @@ export function createEvalsServer(options = {}) {
         if (selections.length > 0) {
           const selected = [];
           const ids = new Set();
+          const combinedRequirements = [];
+          const requirementIds = new Set();
+          const requirementSignatureById = new Map();
           for (const selection of selections) {
             const sourcePath = resolve(root, String(selection.suitePath ?? ""));
             if (!inside(join(root, "suites"), sourcePath)) {
@@ -3482,11 +3976,40 @@ export function createEvalsServer(options = {}) {
             const data = parseData(await readFile(sourcePath, "utf8"), extname(sourcePath));
             const task = Array.isArray(data.tasks) ? data.tasks.find((candidate) => candidate.id === selection.taskId) : undefined;
             if (!task) throw Object.assign(new Error(`task not found: ${selection.taskId}`), { statusCode: 400 });
+            const requirementRemap = new Map();
+            for (const requirement of Array.isArray(data.requirements) ? data.requirements : []) {
+              if (!requirement || typeof requirement !== "object" || Array.isArray(requirement) || typeof requirement.id !== "string") continue;
+              const signature = JSON.stringify({
+                kind: requirement.kind,
+                label: requirement.label,
+                criteria: requirement.criteria,
+              });
+              let requirementId = requirement.id;
+              if (requirementIds.has(requirementId) && requirementSignatureById.get(requirementId) !== signature) {
+                let suffix = 2;
+                while (requirementIds.has(`${requirement.id}-${suffix}`)) suffix += 1;
+                requirementId = `${requirement.id}-${suffix}`;
+              }
+              if (!requirementIds.has(requirementId)) {
+                requirementIds.add(requirementId);
+                requirementSignatureById.set(requirementId, signature);
+                combinedRequirements.push({ ...requirement, id: requirementId });
+              }
+              if (requirementId !== requirement.id) requirementRemap.set(requirement.id, requirementId);
+            }
             let id = String(task.id);
             let suffix = 2;
             while (ids.has(id)) id = `${task.id}-${suffix++}`;
             ids.add(id);
-            selected.push({ ...task, id });
+            const selectedTask = { ...task, id };
+            if (requirementRemap.size > 0) {
+              for (const field of ["requirementRefs", "requirementIds"]) {
+                if (Array.isArray(selectedTask[field])) {
+                  selectedTask[field] = selectedTask[field].map((ref) => requirementRemap.get(String(ref)) ?? ref);
+                }
+              }
+            }
+            selected.push(selectedTask);
           }
           if (selected.length === 0) throw Object.assign(new Error("no tasks selected"), { statusCode: 400 });
           const runtimeDir = join(root, ".runtime", "suites");
@@ -3499,6 +4022,7 @@ export function createEvalsServer(options = {}) {
             description: "Tasks selected in the Spectra UI",
             suiteKind: "capability",
             tags: ["selected"],
+            ...(combinedRequirements.length > 0 ? { requirements: combinedRequirements } : {}),
             tasks: selected,
           }, null, 2), "utf8");
           suitePath = relative(root, combinedPath);
@@ -3509,16 +4033,173 @@ export function createEvalsServer(options = {}) {
         if (!(inside(join(root, "suites"), suiteAbs) || inside(join(root, ".runtime", "suites"), suiteAbs))) {
           throw Object.assign(new Error("suite is outside the allowed directory"), { statusCode: 400 });
         }
-        if (connectionId && agentId) {
-          const core = await coreModule();
-          await core.resolveAgentTarget(connectionId, agentId, connectionsPath(root));
+        const usingConnection = Boolean(connectionId && agentId);
+        let resolvedConnectionTarget = null;
+        if (usingConnection) {
+          const coreLib = await coreModule();
+          resolvedConnectionTarget = await coreLib.resolveAgentTarget(connectionId, agentId, connectionsPath(root));
         }
         let targetAbs;
+        let targetConfig;
         if (targetPath) {
           targetAbs = resolve(root, targetPath);
           if (!inside(join(root, "targets"), targetAbs)) throw Object.assign(new Error("target is outside the allowed directory"), { statusCode: 400 });
+          if (!usingConnection || !targetAbs) {
+            try {
+              targetConfig = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+            } catch (error) {
+              throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { statusCode: 400 });
+            }
+          }
         }
-        const launched = launchRunProcess({
+        let suiteSpec;
+        try {
+          suiteSpec = await core.loadSuite(suiteAbs);
+        } catch (error) {
+          const statusCode = 400;
+          throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), {
+            statusCode,
+            ...(Array.isArray(error?.issues) ? { issues: error.issues } : {}),
+          });
+        }
+        const effectiveAdapter = usingConnection
+          ? "agent-server"
+          : String(targetConfig?.adapter ?? "");
+        const admissionTargetId = usingConnection
+          ? String(resolvedConnectionTarget?.target?.id ?? `agent-${agentId}`)
+          : String(targetConfig?.id ?? basename(targetAbs ?? "").replace(/\.[^.]+$/, ""));
+        const inspectForAdmission = async (observedAt) => {
+          if (usingConnection) {
+            try {
+              const resolved = await core.resolveAgentTarget(connectionId, agentId, connectionsPath(root));
+              return await inspectDirectConnectionTarget(core, resolved, observedAt);
+            } catch (error) {
+              return directUnresolvedInspection({
+                connectionId,
+                agentId,
+                code: "CONNECTION_UNAVAILABLE",
+                reason: error instanceof Error ? error.message : String(error),
+                observedAt,
+              });
+            }
+          }
+          if (targetAbs) {
+            try {
+              const config = parseData(await readFile(targetAbs, "utf8"), extname(targetAbs));
+              return await inspectDirectTargetConfig(root, {
+                config,
+                targetId: String(config.id ?? admissionTargetId),
+                observedAt,
+              });
+            } catch (error) {
+              return directUnresolvedInspection({
+                agentId: String(targetConfig?.agentId ?? ""),
+                code: "TARGET_CONFIG_INVALID",
+                reason: error instanceof Error ? error.message : String(error),
+                observedAt,
+              });
+            }
+          }
+          return directUnresolvedInspection({
+            code: "TARGET_NOT_NATIVE",
+            reason: "No target configured for native readiness inspection.",
+            observedAt,
+          });
+        };
+        let launchTasks = Array.isArray(input.tasks)
+          ? input.tasks
+          : Array.isArray(input.taskIds)
+            ? input.taskIds.map(String)
+            : [];
+        let launchMetadata = {};
+        if (directSuiteRequiresAdmission(suiteSpec, effectiveAdapter)) {
+          const selection = directSelectionFromRunInput(input);
+          const observedAt = new Date().toISOString();
+          const inspection = await inspectForAdmission(observedAt);
+          const readiness = core.evaluateSuiteReadiness({
+            suite: suiteSpec,
+            targetId: admissionTargetId,
+            inspection,
+            ...(selection ? { selection } : {}),
+            capabilities: { ...core.NATIVE_AGENT_SERVER_CAPABILITIES },
+            observedAt,
+          });
+          const allowPartial = input.allowPartial === true;
+          const admission = core.admitSuiteSelection({
+            suite: suiteSpec,
+            readiness,
+            ...(selection ? { selection } : {}),
+            allowPartial,
+          });
+          if (!admission.admitted) {
+            const code = admission.errorCode ?? "READINESS_BLOCKED";
+            const message =
+              code === "NO_ELIGIBLE_TASKS"
+                ? "No eligible tasks are ready for this target"
+                : code === "EMPTY_SELECTION"
+                  ? "Suite has no tasks to run"
+                  : code === "INVALID_SELECTION"
+                    ? "Task selection is invalid"
+                    : "Suite is not ready for this target";
+            return sendDirectReadinessConflict(response, code, message, readiness, admission.blockers);
+          }
+          const pinnedResources = pinnedResourcesForInspection(inspection);
+          // The direct executor spawns the CLI immediately and has no queue.
+          // This second inspection is an immediate pre-launch recheck, not an
+          // execution-start check inside the CLI; a change after this check and
+          // before the spawned CLI/adapter request is a remaining TOCTOU window.
+          const recheckAt = new Date().toISOString();
+          const recheckInspection = await inspectForAdmission(recheckAt);
+          const recheckReadiness = core.evaluateSuiteReadiness({
+            suite: suiteSpec,
+            targetId: admissionTargetId,
+            inspection: recheckInspection,
+            selection: { taskIds: admission.executedTaskIds },
+            capabilities: { ...core.NATIVE_AGENT_SERVER_CAPABILITIES },
+            observedAt: recheckAt,
+          });
+          const executionRecheck = compareDirectRunRecheck({
+            checkedAt: recheckAt,
+            pinnedResources,
+            inspection: recheckInspection,
+            readiness: recheckReadiness,
+          });
+          if (executionRecheck.status !== "ready") {
+            const reasons = executionRecheck.reasons.length > 0
+              ? executionRecheck.reasons
+              : [{ code: "READINESS_BLOCKED", message: "Readiness changed before execution." }];
+            const message = reasons.map((reason) => `${reason.code}: ${reason.message}`).join("; ");
+            const code = executionRecheck.status === "changed" ? "READINESS_CHANGED" : "READINESS_BLOCKED";
+            return sendDirectReadinessConflict(
+              response,
+              code,
+              message,
+              recheckReadiness,
+              recheckReadiness.blockers,
+              { executionRecheck },
+            );
+          }
+          const coverage = {
+            selected: admission.originalTaskIds.length,
+            executed: admission.executedTaskIds.length,
+            skipped: admission.skippedTasks.length,
+            complete:
+              admission.skippedTasks.length === 0 &&
+              admission.executedTaskIds.length === admission.originalTaskIds.length,
+            skippedTaskIds: admission.skippedTasks.map((task) => task.taskId),
+          };
+          launchTasks = admission.executedTaskIds;
+          launchMetadata = {
+            requestedTaskIds: admission.originalTaskIds,
+            executedTaskIds: admission.executedTaskIds,
+            skippedTasks: admission.skippedTasks,
+            coverage,
+            admission,
+            pinnedResources,
+            executionRecheck,
+          };
+        }
+        const launched = await launchRunProcess({
           root,
           resultsDir,
           runs,
@@ -3528,12 +4209,13 @@ export function createEvalsServer(options = {}) {
           targetPath: targetAbs,
           trials: input.trials ?? 1,
           concurrency: input.concurrency ?? 4,
-          tasks: Array.isArray(input.tasks) ? input.tasks : [],
+          tasks: launchTasks,
           tags: Array.isArray(input.tags) ? input.tags : [],
           ...(input.experiment ? { experimentId: String(input.experiment) } : {}),
           ...(Array.isArray(input.runTags) ? { runTags: input.runTags } : {}),
+          metadata: launchMetadata,
         });
-        return send(response, 202, { id: launched.id });
+        return send(response, 202, { id: launched.id, ...directRunMetadata(launched.run) });
       }
       if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/status") && request.method === "GET") {
         const id = url.pathname.slice("/api/runs/".length, -"/status".length);
@@ -3545,6 +4227,7 @@ export function createEvalsServer(options = {}) {
           summary: run.summary,
           bundle: run.bundle,
           profileId: run.profileId,
+          ...directRunMetadata(run),
         });
       }
       if (url.pathname.startsWith("/api/runs/") && request.method === "GET") {
@@ -3558,6 +4241,7 @@ export function createEvalsServer(options = {}) {
           summary: run.summary,
           bundle: run.bundle,
           profileId: run.profileId,
+          ...directRunMetadata(run),
         });
       }
       if (url.pathname.startsWith("/api/runs/") && url.pathname.endsWith("/stop") && request.method === "POST") {
@@ -4671,6 +5355,8 @@ async function listResultsFor(root, enriched = false) {
     if (!entry.isDirectory()) continue;
     try {
       const summary = await jsonFile(join(root, "results", entry.name, "summary.json"));
+      const provenance = await readDirectRunProvenance(join(root, "results", entry.name));
+      const summaryWithProvenance = Object.keys(provenance).length > 0 ? { ...summary, ...provenance } : summary;
       let source;
       let runtime;
       let experimentId;
@@ -4698,7 +5384,8 @@ async function listResultsFor(root, enriched = false) {
       }
       out.push({
         bundle: entry.name,
-        summary,
+        summary: summaryWithProvenance,
+        ...provenance,
         ...(source ? { source } : {}),
         ...(runtime ? { runtime } : {}),
         ...(experimentId ? { experimentId } : {}),
@@ -4727,9 +5414,12 @@ async function resultDetailFor(root, bundle) {
     const info = await stat(path);
     files.push({ path: relative(dir, path).split(sep).join("/"), size: info.size });
   }
+  const provenance = await readDirectRunProvenance(dir);
+  const summary = await jsonFile(join(dir, "summary.json"));
   return {
     manifest: await jsonFile(join(dir, "manifest.json")),
-    summary: await jsonFile(join(dir, "summary.json")),
+    summary: Object.keys(provenance).length > 0 ? { ...summary, ...provenance } : summary,
+    ...provenance,
     suite: await jsonFile(join(dir, "suite.snapshot.json")).catch(() => null),
     trials: (await readFile(join(dir, "trials.jsonl"), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line)),
     files: files.sort((a, b) => a.path.localeCompare(b.path)),

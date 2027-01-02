@@ -54,6 +54,7 @@ const textGrader = {
     value: {},
     flags: { type: "string", maxLength: 10 },
     caseSensitive: { type: "boolean" },
+    trim: { type: "boolean" },
     scope: { enum: ["final", "all_assistant"] },
     ...graderBase,
   },
@@ -190,6 +191,110 @@ const referenceSolution = {
   additionalProperties: false,
 };
 
+const requirementId = {
+  type: "string",
+  pattern: "^[a-z0-9][a-z0-9._-]{0,119}$",
+};
+
+const toolRequirementCriteria = {
+  type: "object",
+  properties: {
+    toolId: { type: "string", minLength: 1, maxLength: 200 },
+    toolVersion: { type: "integer", minimum: 1 },
+    mcp: {
+      type: "object",
+      required: ["toolName"],
+      properties: {
+        connectionId: { type: "string", minLength: 1, maxLength: 200 },
+        serverName: { type: "string", minLength: 1, maxLength: 200 },
+        toolName: { type: "string", minLength: 1, maxLength: 200 },
+      },
+      additionalProperties: false,
+    },
+    inputSchema: { type: "object" },
+    requiredPermissions: {
+      type: "array",
+      items: { type: "string", minLength: 1, maxLength: 200 },
+      maxItems: 50,
+    },
+    requiresApproval: { type: "boolean" },
+  },
+  additionalProperties: false,
+};
+
+const knowledgeRequirementCriteria = {
+  type: "object",
+  required: ["knowledgeBaseId"],
+  properties: {
+    knowledgeBaseId: { type: "string", minLength: 1, maxLength: 200 },
+    requiredIndexVersion: { type: "integer", minimum: 1 },
+    requiredContentRevision: { type: "string", minLength: 1, maxLength: 200 },
+  },
+  additionalProperties: false,
+};
+
+const approvalPolicyRequirementCriteria = {
+  type: "object",
+  required: ["action"],
+  properties: {
+    toolId: { type: "string", minLength: 1, maxLength: 200 },
+    toolName: { type: "string", minLength: 1, maxLength: 200 },
+    action: { enum: ["allow", "ask", "deny"] },
+  },
+  additionalProperties: false,
+};
+
+const evidenceCapabilityRequirementCriteria = {
+  type: "object",
+  required: ["capability"],
+  properties: {
+    capability: {
+      enum: [
+        "transcript",
+        "tool_calls",
+        "approval_events",
+        "committed_effects",
+        "cost",
+        "multi_turn",
+        "mcp_endpoint",
+        "outcome_state",
+        "judge",
+      ],
+    },
+  },
+  additionalProperties: false,
+};
+
+const requirement = {
+  type: "object",
+  required: ["id", "kind", "label", "criteria"],
+  properties: {
+    id: requirementId,
+    kind: { enum: ["tool", "knowledge", "approval_policy", "evidence_capability"] },
+    label: { type: "string", minLength: 1, maxLength: 200 },
+    criteria: { type: "object" },
+  },
+  allOf: [
+    {
+      if: { properties: { kind: { const: "tool" } }, required: ["kind"] },
+      then: { properties: { criteria: toolRequirementCriteria } },
+    },
+    {
+      if: { properties: { kind: { const: "knowledge" } }, required: ["kind"] },
+      then: { properties: { criteria: knowledgeRequirementCriteria } },
+    },
+    {
+      if: { properties: { kind: { const: "approval_policy" } }, required: ["kind"] },
+      then: { properties: { criteria: approvalPolicyRequirementCriteria } },
+    },
+    {
+      if: { properties: { kind: { const: "evidence_capability" } }, required: ["kind"] },
+      then: { properties: { criteria: evidenceCapabilityRequirementCriteria } },
+    },
+  ],
+  additionalProperties: false,
+};
+
 const task = {
   type: "object",
   required: ["id", "title", "turns", "graders"],
@@ -263,6 +368,17 @@ const task = {
         additionalProperties: false,
       },
     },
+    requirementRefs: {
+      type: "array",
+      items: requirementId,
+      maxItems: 100,
+    },
+    // Input alias accepted by validateSuite/canonicalizeSuiteSpec; canonical output uses requirementRefs.
+    requirementIds: {
+      type: "array",
+      items: requirementId,
+      maxItems: 100,
+    },
     referenceSolution,
   },
   additionalProperties: false,
@@ -280,7 +396,8 @@ export const suiteSchema = {
     description: { type: "string", maxLength: 5_000 },
     suiteKind: { enum: ["regression", "capability"] },
     tags: stringArray,
-    tasks: { type: "array", minItems: 1, maxItems: 500, items: task },
+    requirements: { type: "array", maxItems: 200, items: requirement },
+    tasks: { type: "array", minItems: 0, maxItems: 500, items: task },
   },
   additionalProperties: false,
 } as const;
