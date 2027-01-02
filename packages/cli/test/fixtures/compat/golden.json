@@ -3881,6 +3881,8 @@
           "workspace",
           "suites",
           "targets",
+          "targetResources",
+          "suiteReadiness",
           "profiles",
           "connections",
           "datasets",

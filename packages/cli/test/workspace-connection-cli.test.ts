@@ -148,14 +148,14 @@ describe("evals CLI workspace connection workflow", () => {
     });
 
     const reauthPath = join(dir, "reauthorize.json");
-    await writeFile(reauthPath, JSON.stringify({ scopes: ["agents:read"], expiresAt: "2027-01-01T00:00:00.000Z" }), "utf8");
+    await writeFile(reauthPath, JSON.stringify({ scopes: ["agents:read"], expiresAt: "2099-01-01T00:00:00.000Z" }), "utf8");
     const reauthSecretFile = join(dir, "reauth-secret.txt");
     await writeFile(reauthSecretFile, "reauth-secret-value", "utf8");
     clearLogs();
     expect(await main(["workspace-connection", "reauthorize", "conn-agent-cli", reauthPath, "--secret-file", reauthSecretFile, "--db", db, "--json"])).toBe(0);
     const reauthorized = lastJson<{ data: { record: { secretVersion: number; expiresAt: string; revision: number } } }>();
     expect(reauthorized.data.record.secretVersion).toBe(3);
-    expect(reauthorized.data.record.expiresAt).toBe("2027-01-01T00:00:00.000Z");
+    expect(reauthorized.data.record.expiresAt).toBe("2099-01-01T00:00:00.000Z");
     expect(JSON.stringify(reauthorized)).not.toContain("reauth-secret-value");
 
     clearLogs();
